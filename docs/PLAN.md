@@ -57,7 +57,7 @@ It shows data as binary, hex, ASCII and BCD, with adjustable column widths, and 
 - **One display format at a time**, chosen by the user from a toolbar selector (with keyboard shortcuts):
   **Image · Binary · Hex · Octal · ASCII · BCD**. No side-by-side panes. Switching format keeps the current
   position and selection.
-- Each format has its own row width: in bits for Binary/Bitmap, in characters/digits for Hex, ASCII and BCD.
+- Each format remembers its own row width. Row width is always set in bits (any value), so frames line up the same way in every format.
   Configurable **group size** (spacing every N bits) and **start offset** (bit shift).
 - **Image** format (default, done): each pixel shows N bits (1–16). One bit per pixel gives black/white; with N bits
   the gray level is proportional to the N-bit value. Pixel size and polarity are adjustable. Frame structure and
@@ -128,7 +128,7 @@ from the view, not from typed numbers:
 - Shift-drag (or a toolbar button) adds more fields; each appears in a **Fields panel** with name, color,
   bit offset, length, and interpretation (unsigned/signed, big/little-endian, hex, BCD, ASCII).
   Values can be fine-tuned there, and edge handles on the highlighted field can be dragged to resize it.
-- Selection snaps to bits in Binary/Bitmap, to nibbles in Hex/BCD, to bytes in ASCII
+- Selection snaps to pixels in Image, to bits in Binary, to nibbles in Hex/BCD, to bytes in ASCII
   (hold Alt to select individual bits in any format).
 - Tools offer the defined fields in a dropdown, e.g. Sort → "Sort by: Field 1 (ID), then Field 2".
 - Fields are saved with the project file and stay valid when the row width changes only if they still fit.
