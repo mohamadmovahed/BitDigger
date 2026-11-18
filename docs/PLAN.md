@@ -57,7 +57,7 @@ It shows data as binary, hex, ASCII and BCD, with adjustable column widths, and 
 - **One display format at a time**, chosen by the user from a toolbar selector (with keyboard shortcuts):
   **Image · Binary · Hex · Octal · ASCII · BCD**. No side-by-side panes. Switching format keeps the current
   position and selection.
-- Each format remembers its own row width. Row width is always set in bits (any value), so frames line up the same way in every format.
+- One row (frame) width in bits, shared by all formats, so fields and sorted views stay valid when switching format. (Changed in M4 from per-format widths.)
   Configurable **group size** (spacing every N bits) and **start offset** (bit shift).
 - **Image** format (default, done): each pixel shows N bits (1–16). One bit per pixel gives black/white; with N bits
   the gray level is proportional to the N-bit value. Pixel size and polarity are adjustable. Frame structure and
@@ -131,7 +131,7 @@ from the view, not from typed numbers:
 - Selection snaps to pixels in Image, to bits in Binary, to nibbles in Hex/BCD, to bytes in ASCII
   (hold Alt to select individual bits in any format).
 - Tools offer the defined fields in a dropdown, e.g. Sort → "Sort by: Field 1 (ID), then Field 2".
-- Fields are saved with the project file and stay valid when the row width changes only if they still fit.
+- Fields are saved with the project file; a field that no longer fits the row width is shown as "outside the row".
 
 ### 3.4 Sort rows/frames
 - A **frame** is a row of the current width (or a frame found by a sync word, later).
@@ -194,7 +194,7 @@ BitDigger/
 
 ## 6. Milestones
 
-Status: M0–M3 done.
+Status: M0–M4 done.
 
 Measured search speed (4 cores, data in page cache): byte-aligned string and pattern search 440–560 MB/s;
 exact pattern at any bit 265 MB/s; ASCII strings at any bit 46 MB/s. The "≥ 1 GB/s unaligned" target in §7

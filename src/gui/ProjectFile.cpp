@@ -26,7 +26,18 @@ QJsonObject toJson(const ProjectState& state) {
             {"color", b.color.name()},
         });
     }
-    return QJsonObject{{"app", "BitDigger"}, {"version", kVersion}, {"bookmarks", marks}, {"view", state.view}};
+    QJsonArray fields;
+    for (const Field& f : state.fields) {
+        fields.append(QJsonObject{
+            {"name", f.name},
+            {"offset", QString::number(f.offset)},
+            {"length", QString::number(f.length)},
+            {"color", f.color.name()},
+            {"type", QString::fromLatin1(fieldTypeName(f.type).data(), static_cast<qsizetype>(fieldTypeName(f.type).size()))},
+        });
+    }
+    return QJsonObject{{"app", "BitDigger"}, {"version", kVersion}, {"bookmarks", marks},
+                       {"fields", fields},   {"view", state.view}};
 }
 
 bool writeFile(const QString& path, const QByteArray& bytes, QString* error) {
@@ -96,6 +107,25 @@ bool ProjectFile::load(const QString& dataFile, ProjectState& state, QString* er
             b.color = Qt::darkYellow;
         }
         state.bookmarks.push_back(std::move(b));
+    }
+    state.fields.clear();
+    for (const QJsonValue& v : root.value("fields").toArray()) {
+        const QJsonObject o = v.toObject();
+        Field f;
+        f.name = o.value("name").toString();
+        f.offset = o.value("offset").toString().toULongLong();
+        f.length = std::max<qulonglong>(1, o.value("length").toString().toULongLong());
+        f.color = QColor(o.value("color").toString());
+        if (!f.color.isValid()) {
+            f.color = Qt::darkCyan;
+        }
+        const QString type = o.value("type").toString();
+        for (FieldType t : kAllFieldTypes) {
+            if (type == QLatin1String(fieldTypeName(t).data(), static_cast<qsizetype>(fieldTypeName(t).size()))) {
+                f.type = t;
+            }
+        }
+        state.fields.push_back(std::move(f));
     }
     state.view = root.value("view").toObject();
     return true;

@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "core/FrameSort.h"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <random>
+
+using namespace bd;
+
+TEST_CASE("formatField", "[field]") {
+    MemorySource src({0xFF, 0xFE, 0x64, 0x0F, 'H', 'i'});
+    CHECK(formatField(src, 0, 16, FieldType::Unsigned) == "65534");
+    CHECK(formatField(src, 0, 16, FieldType::Signed) == "-2");
+    CHECK(formatField(src, 0, 16, FieldType::UnsignedLE) == "65279");
+    CHECK(formatField(src, 0, 16, FieldType::SignedLE) == "-257");
+    CHECK(formatField(src, 0, 12, FieldType::Hex) == "FFF");
+    CHECK(formatField(src, 0, 6, FieldType::Hex) == "FC"); // partial nibble left-aligned
+    CHECK(formatField(src, 0, 5, FieldType::Binary) == "11111");
+    CHECK(formatField(src, 32, 16, FieldType::Ascii) == "Hi");
+    CHECK(formatField(src, 16, 16, FieldType::Bcd) == "640F");
+    CHECK(formatField(src, 16, 16, FieldType::Tbcd) == "46F0");
+}
+
+TEST_CASE("fieldSortKey orders values naturally", "[field]") {
+    MemorySource src({0x80, 0x7F, 0x01, 0x00, 0x00, 0x02, 0x21, 0x43});
+    // Signed 8-bit: 0x80 = -128 < 0x7F = 127
+    CHECK(fieldSortKey(src, 0, 8, FieldType::Signed) < fieldSortKey(src, 8, 8, FieldType::Signed));
+    CHECK(fieldSortKey(src, 0, 8, FieldType::Unsigned) > fieldSortKey(src, 8, 8, FieldType::Unsigned));
+    // LE 16-bit: 01 00 = 1 < 00 02 = 512
+    CHECK(fieldSortKey(src, 16, 16, FieldType::UnsignedLE) < fieldSortKey(src, 32, 16, FieldType::UnsignedLE));
+    // TBCD 21 43 = "1234"
+    CHECK(fieldSortKey(src, 48, 16, FieldType::Tbcd) == 0x1234ull << 48);
+}
+
+namespace {
+/// 16-bit frames: [id:8][value:8]
+std::shared_ptr<MemorySource> frames(const std::vector<std::pair<int, int>>& f) {
+    std::vector<std::uint8_t> d;
+    for (auto [id, v] : f) {
+        d.push_back(static_cast<std::uint8_t>(id));
+        d.push_back(static_cast<std::uint8_t>(v));
+    }
+    return std::make_shared<MemorySource>(d);
+}
+} // namespace
+
+TEST_CASE("sortFrames sorts by one or more keys, stably", "[sort]") {
+    auto src = frames({{3, 1}, {1, 9}, {2, 5}, {1, 2}, {3, 0}});
+    FrameSortOptions o;
+    o.geometry = RowGeometry{src->bitSize(), 16, 0};
+    o.keys = {SortKey{0, 8, FieldType::Unsigned, false}};
+    std::shared_ptr<FrameOrder> order;
+    JobControl c;
+    auto r = sortFrames(*src, o, order, c);
+    REQUIRE(order);
+    CHECK_FALSE(r.cancelled);
+    REQUIRE(order->rowCount() == 5);
+    CHECK(order->frameAt(0) == 1); // id 1 (file order kept for equal keys)
+    CHECK(order->frameAt(1) == 3);
+    CHECK(order->frameAt(2) == 2);
+    CHECK(order->frameAt(3) == 0);
+    CHECK(order->frameAt(4) == 4);
+    CHECK(order->rowOfFrame(3) == 1);
+    CHECK(order->distinctKeys() == 3);
+
+    o.keys = {SortKey{0, 8, FieldType::Unsigned, false}, SortKey{8, 8, FieldType::Unsigned, true}};
+    JobControl c2;
+    sortFrames(*src, o, order, c2);
+    CHECK(order->frameAt(0) == 1); // id 1, value 9 first (descending)
+    CHECK(order->frameAt(1) == 3);
+    CHECK(order->frameAt(3) == 0); // id 3, value 1 before value 0
+}
+
+TEST_CASE("sortFrames unique keys keep the first frame of each key", "[sort]") {
+    auto src = frames({{3, 1}, {1, 9}, {2, 5}, {1, 2}, {3, 0}});
+    FrameSortOptions o;
+    o.geometry = RowGeometry{src->bitSize(), 16, 0};
+    o.keys = {SortKey{0, 8, FieldType::Unsigned, false}};
+    o.uniqueKeys = true;
+    std::shared_ptr<FrameOrder> order;
+    JobControl c;
+    sortFrames(*src, o, order, c);
+    REQUIRE(order->rowCount() == 3);
+    CHECK(order->frameAt(0) == 1);
+    CHECK(order->frameAt(1) == 2);
+    CHECK(order->frameAt(2) == 0);
+    CHECK(order->rowOfFrame(3) == 0); // dropped duplicate maps to its key's row
+    CHECK(order->rowOfFrame(4) == 2);
+}
+
+TEST_CASE("External merge sort gives the same order as in-memory sort", "[sort]") {
+    std::mt19937 rng(5);
+    std::vector<std::pair<int, int>> f;
+    for (int i = 0; i < 20'000; ++i) {
+        f.emplace_back(static_cast<int>(rng() % 50), static_cast<int>(rng() % 256));
+    }
+    auto src = frames(f);
+    FrameSortOptions o;
+    o.geometry = RowGeometry{src->bitSize(), 16, 0};
+    o.keys = {SortKey{0, 8, FieldType::Unsigned, false}, SortKey{8, 8, FieldType::Signed, false}};
+
+    std::shared_ptr<FrameOrder> memory;
+    JobControl c1;
+    sortFrames(*src, o, memory, c1);
+
+    o.memoryBudget = 1024 * sizeof(std::uint64_t) * 4; // 1024 records per run -> 20 runs on disk
+    std::shared_ptr<FrameOrder> external;
+    JobControl c2;
+    auto r = sortFrames(*src, o, external, c2);
+    REQUIRE(r.error.empty());
+    REQUIRE(external->rowCount() == memory->rowCount());
+    for (std::uint64_t i = 0; i < memory->rowCount(); ++i) {
+        REQUIRE(external->frameAt(i) == memory->frameAt(i));
+    }
+    CHECK(c2.done() == c2.total());
+}
+
+TEST_CASE("TempArray spills to a mapped file", "[sort]") {
+    TempArray a(100'000, 1024); // force the file-backed path
+    CHECK(a.onDisk());
+    for (std::uint64_t i = 0; i < a.size(); ++i) {
+        a[i] = i * 3;
+    }
+    CHECK(a[99'999] == 299'997);
+}

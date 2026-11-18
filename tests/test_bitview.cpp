@@ -3,6 +3,7 @@
 #include "gui/BitView.h"
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
+#include "core/FrameSort.h"
 
 #define CATCH_CONFIG_RUNNER
 #include <catch2/catch_session.hpp>
@@ -11,6 +12,7 @@
 #include <QApplication>
 #include <QImage>
 #include <QFile>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -215,6 +217,119 @@ TEST_CASE("ResultsPanel shows, filters, sorts and navigates string hits", "[gui]
     auto prev = panel.neighbour(8, -1);
     REQUIRE(prev);
     CHECK(prev->pos == set->store->at(3).pos); // wraps to the last hit
+}
+
+namespace {
+/// 16-bit frames [id:8][value:8]
+std::shared_ptr<const BitSource> idFrames(const std::vector<std::pair<int, int>>& f) {
+    std::vector<std::uint8_t> d;
+    for (auto [id, v] : f) {
+        d.push_back(static_cast<std::uint8_t>(id));
+        d.push_back(static_cast<std::uint8_t>(v));
+    }
+    return std::make_shared<MemorySource>(d);
+}
+
+std::shared_ptr<const FrameOrder> sortById(const BitSource& src, bool unique = false) {
+    FrameSortOptions o;
+    o.geometry = RowGeometry{src.bitSize(), 16, 0};
+    o.keys = {SortKey{0, 8, FieldType::Unsigned, false}};
+    o.uniqueKeys = unique;
+    std::shared_ptr<FrameOrder> order;
+    JobControl c;
+    sortFrames(src, o, order, c);
+    return order;
+}
+} // namespace
+
+TEST_CASE("BitView shows frames in sorted order and navigates by display row", "[gui][sort]") {
+    auto src = idFrames({{3, 0xA0}, {1, 0xB0}, {2, 0xC0}, {1, 0xD0}});
+    BitView view;
+    view.resize(600, 300);
+    view.setSource(src);
+    view.setFormat(DisplayFormat::Hex);
+    view.setRowBits(16);
+    view.setRowOrder(sortById(*src)); // rows: frame 1, 3, 2, 0
+    view.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&view));
+    CHECK_FALSE(view.grab().toImage().isNull());
+
+    QTest::keyClick(&view, Qt::Key_Home, Qt::ControlModifier);
+    CHECK(view.cursor() == 16); // first row shows frame 1
+    QTest::keyClick(&view, Qt::Key_Right);
+    QTest::keyClick(&view, Qt::Key_Down);
+    CHECK(view.cursor() == 3 * 16 + 4); // same column, next row = frame 3
+    QTest::keyClick(&view, Qt::Key_Down);
+    CHECK(view.cursor() == 2 * 16 + 4);
+    QTest::keyClick(&view, Qt::Key_End, Qt::ControlModifier);
+    CHECK(view.cursor() == 12); // last row = frame 0, last hex digit
+
+    // Selections stay bit ranges of the file.
+    view.goTo(16);
+    view.goTo(31, true);
+    CHECK(view.selectionText() == "01B0");
+
+    // Changing the frame width returns to file order.
+    QSignalSpy spy(&view, &BitView::rowOrderChanged);
+    view.setRowBits(8);
+    CHECK(view.rowOrder() == nullptr);
+    CHECK(spy.count() == 1);
+}
+
+TEST_CASE("BitView unique-key order maps hidden frames to their key's row", "[gui][sort]") {
+    auto src = idFrames({{3, 0xA0}, {1, 0xB0}, {2, 0xC0}, {1, 0xD0}});
+    BitView view;
+    view.resize(600, 300);
+    view.setSource(src);
+    view.setRowBits(16);
+    view.setRowOrder(sortById(*src, true)); // rows: frame 1, 2, 0
+    view.goTo(3 * 16 + 5); // frame 3 is hidden (duplicate of id 1)
+    CHECK(view.cursor() == 16 + 5); // same column in frame 1
+}
+
+TEST_CASE("Dragging across the ruler defines a field", "[gui][fields]") {
+    BitView view;
+    view.resize(800, 300);
+    view.setSource(pattern(256));
+    view.setFormat(DisplayFormat::Binary);
+    view.setRowBits(32);
+    view.setGroupBits(0);
+    view.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&view));
+
+    QWidget* ruler = view.childAt(QPoint(view.width() / 2, 3));
+    REQUIRE(ruler != nullptr);
+    REQUIRE(ruler != view.viewport());
+    QSignalSpy created(&view, &BitView::fieldCreated);
+    const double charW = QFontMetricsF(view.font()).horizontalAdvance('0');
+    int x0 = 0; // left edge of bit 0: one character before the first pixel that selects bit 1
+    for (int x = 21; x < ruler->width(); ++x) {
+        view.goTo(5);
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, QPoint(x, 2));
+        if (view.cursor() == 1) {
+            x0 = x - static_cast<int>(charW);
+            break;
+        }
+    }
+    REQUIRE(x0 > 0);
+    auto centre = [&](int bit) { return QPoint(x0 + static_cast<int>((bit + 0.5) * charW), ruler->height() - 4); };
+    QTest::mousePress(ruler, Qt::LeftButton, {}, centre(4));
+    QTest::mouseMove(ruler, centre(11));
+    QTest::mouseRelease(ruler, Qt::LeftButton, {}, centre(11));
+    REQUIRE(created.count() == 1);
+    CHECK(created.at(0).at(0).toULongLong() == 4);
+    CHECK(created.at(0).at(1).toULongLong() == 8);
+
+    // Show it and drag its right edge (between bits 11 and 12) to bit 15.
+    view.setFields({{4, 8, Qt::red, "f", false}});
+    QSignalSpy resized(&view, &BitView::fieldResized);
+    const QPoint edge(x0 + static_cast<int>(12 * charW), ruler->height() - 4);
+    QTest::mousePress(ruler, Qt::LeftButton, {}, edge);
+    QTest::mouseMove(ruler, centre(15));
+    QTest::mouseRelease(ruler, Qt::LeftButton, {}, centre(15));
+    REQUIRE(resized.count() == 1);
+    CHECK(resized.at(0).at(1).toULongLong() == 4);
+    CHECK(resized.at(0).at(2).toULongLong() == 12);
 }
 
 int main(int argc, char* argv[]) {

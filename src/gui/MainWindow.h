@@ -32,6 +32,7 @@ class BitView;
 class BookmarkModel;
 class BookmarkPanel;
 class InspectorPanel;
+class FieldPanel;
 class ResultsPanel;
 struct ResultSet;
 struct JobResult;
@@ -54,8 +55,18 @@ protected:
 
 private:
     struct FormatSettings {
-        int rowBits;
         int groupBits;
+    };
+
+    /// A background job: one at a time, shown in the status bar with progress and Cancel.
+    struct Task {
+        QString label;
+        JobControl* control = nullptr;
+        std::shared_ptr<void> owner; ///< keeps `control` alive
+        std::function<JobResult()> work;
+        std::function<void(const JobResult&, double seconds)> done;
+        std::shared_ptr<JobResult> result;
+        double seconds = 0;
     };
 
     void createActions();
@@ -96,6 +107,16 @@ private:
     void findStrings();
     void findPattern();
     void startJob(std::shared_ptr<ResultSet> set, std::function<JobResult(JobControl&)> run);
+    bool runTask(std::shared_ptr<Task> task);
+
+    // Fields and frame sorting
+    void addFieldFromSelection();
+    void addField(std::uint64_t offset, std::uint64_t length);
+    void updateFieldMarks();
+    void updateFieldValues();
+    void sortFrames();
+    void showFileOrder();
+    void showContextMenu(const QPoint& globalPos);
     void onJobTick();
     void onJobFinished();
     void cancelJob();
@@ -143,7 +164,12 @@ private:
 
     ResultsPanel* m_results = nullptr;
     QDockWidget* m_resultsDock = nullptr;
-    std::shared_ptr<ResultSet> m_job;
+    std::shared_ptr<Task> m_task;
+    int m_rowBits = 128; ///< frame width, shared by all formats
+    FieldPanel* m_fieldPanel = nullptr;
+    QDockWidget* m_fieldDock = nullptr;
+    QLabel* m_sortStatus = nullptr;
+    QToolButton* m_unsortButton = nullptr;
     std::thread m_jobThread;
     QTimer* m_jobTimer = nullptr;
     QProgressBar* m_jobProgress = nullptr;

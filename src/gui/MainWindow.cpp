@@ -4,6 +4,7 @@
 #include "core/FileSource.h"
 #include "gui/BitView.h"
 #include "gui/BookmarkPanel.h"
+#include "gui/FieldPanel.h"
 #include "gui/GotoDialog.h"
 #include "gui/InspectorPanel.h"
 #include "gui/ProjectFile.h"
@@ -30,6 +31,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QMenu>
 #include <QProgressBar>
 #include <QTimer>
 #include <QToolButton>
@@ -83,12 +85,12 @@ QString unitName(DisplayFormat f, std::uint64_t n) {
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     m_formatSettings = {
-        {DisplayFormat::Image, {512, 0}},
-        {DisplayFormat::Binary, {64, 8}},
-        {DisplayFormat::Hex, {128, 8}},
-        {DisplayFormat::Octal, {96, 24}},
-        {DisplayFormat::Ascii, {512, 0}},
-        {DisplayFormat::Bcd, {128, 8}},
+        {DisplayFormat::Image, {0}},
+        {DisplayFormat::Binary, {8}},
+        {DisplayFormat::Hex, {8}},
+        {DisplayFormat::Octal, {24}},
+        {DisplayFormat::Ascii, {0}},
+        {DisplayFormat::Bcd, {8}},
     };
 
     m_view = new BitView(this);
@@ -115,8 +117,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 }
 
 MainWindow::~MainWindow() {
-    if (m_job) {
-        m_job->control.cancel();
+    if (m_task) {
+        m_task->control->cancel();
     }
     if (m_jobThread.joinable()) {
         m_jobThread.join();
@@ -140,6 +142,8 @@ void MainWindow::createActions() {
     edit->addAction(tr("&Go to Offset..."), QKeySequence(tr("Ctrl+G")), this, &MainWindow::goToDialog);
     edit->addSeparator();
     edit->addAction(tr("Add &Bookmark"), QKeySequence(tr("Ctrl+B")), this, &MainWindow::addBookmark);
+    edit->addAction(tr("Add &Field from Selection"), QKeySequence(tr("Ctrl+D")), this,
+                    &MainWindow::addFieldFromSelection);
     edit->addAction(tr("&Next Bookmark"), QKeySequence(Qt::Key_F2), this, [this] { jumpToBookmark(1); });
     edit->addAction(tr("&Previous Bookmark"), QKeySequence(Qt::SHIFT | Qt::Key_F2), this,
                     [this] { jumpToBookmark(-1); });
@@ -155,6 +159,12 @@ void MainWindow::createActions() {
                       [this] { jumpToResult(-1); });
     search->addSeparator();
     search->addAction(tr("&Cancel Search"), this, &MainWindow::cancelJob);
+
+    // Frames
+    QMenu* frames = menuBar()->addMenu(tr("F&rames"));
+    frames->addAction(tr("Add &Field from Selection"), this, &MainWindow::addFieldFromSelection);
+    frames->addAction(tr("&Sort Frames by Fields..."), QKeySequence(tr("Ctrl+Shift+S")), this, &MainWindow::sortFrames);
+    frames->addAction(tr("Show &File Order"), QKeySequence(tr("Ctrl+Shift+U")), this, &MainWindow::showFileOrder);
 
     // View
     QMenu* view = menuBar()->addMenu(tr("&View"));
@@ -341,6 +351,38 @@ void MainWindow::createDocks() {
     m_bookmarkDock->setWidget(m_bookmarkPanel);
     addDockWidget(Qt::RightDockWidgetArea, m_bookmarkDock);
 
+    m_fieldPanel = new FieldPanel(this);
+    m_fieldDock = new QDockWidget(tr("Fields"), this);
+    m_fieldDock->setObjectName("fieldDock");
+    m_fieldDock->setWidget(m_fieldPanel);
+    addDockWidget(Qt::RightDockWidgetArea, m_fieldDock);
+    tabifyDockWidget(m_bookmarkDock, m_fieldDock); // Bookmarks and Fields share one area as tabs
+    m_fieldDock->raise();
+    connect(m_fieldPanel, &FieldPanel::fieldsChanged, this, [this] {
+        updateFieldMarks();
+        if (!m_restoringProject) {
+            saveProject();
+        }
+    });
+    connect(m_fieldPanel, &FieldPanel::selectionChanged, this, &MainWindow::updateFieldMarks);
+    connect(m_fieldPanel, &FieldPanel::addFromSelectionRequested, this, &MainWindow::addFieldFromSelection);
+    connect(m_fieldPanel, &FieldPanel::sortRequested, this, &MainWindow::sortFrames);
+    connect(m_view, &BitView::fieldCreated, this, &MainWindow::addField);
+    connect(m_view, &BitView::fieldResized, this, [this](int i, std::uint64_t offset, std::uint64_t length) {
+        m_fieldPanel->updateField(i, offset, length);
+    });
+    connect(m_view, &BitView::fieldClicked, this, [this](int i) {
+        m_fieldDock->show();
+        m_fieldPanel->selectField(i);
+    });
+    connect(m_view, &BitView::contextMenuRequested, this, &MainWindow::showContextMenu);
+    connect(m_view, &BitView::cursorChanged, this, &MainWindow::updateFieldValues);
+    connect(m_view, &BitView::rowOrderChanged, this, [this] {
+        const bool sorted = m_view->rowOrder() != nullptr;
+        m_sortStatus->setVisible(sorted);
+        m_unsortButton->setVisible(sorted);
+    });
+
     m_results = new ResultsPanel(this);
     m_resultsDock = new QDockWidget(tr("Results"), this);
     m_resultsDock->setObjectName("resultsDock");
@@ -380,6 +422,7 @@ void MainWindow::createDocks() {
             inspector->setShortcut(QKeySequence(tr("Ctrl+I")));
             menu->addAction(inspector);
             menu->addAction(m_bookmarkDock->toggleViewAction());
+            menu->addAction(m_fieldDock->toggleViewAction());
             QAction* results = m_resultsDock->toggleViewAction();
             results->setShortcut(QKeySequence(tr("Ctrl+R")));
             menu->addAction(results);
@@ -397,10 +440,19 @@ void MainWindow::createStatusBar() {
     statusBar()->addWidget(m_statusSelection);
     statusBar()->addWidget(m_statusValue, 1);
     statusBar()->addPermanentWidget(m_statusSize);
+    m_sortStatus = new QLabel(this);
+    m_unsortButton = new QToolButton(this);
+    m_unsortButton->setText(tr("Show file order"));
+    m_unsortButton->setAutoRaise(true);
+    statusBar()->addPermanentWidget(m_sortStatus);
+    statusBar()->addPermanentWidget(m_unsortButton);
+    m_sortStatus->hide();
+    m_unsortButton->hide();
+    connect(m_unsortButton, &QToolButton::clicked, this, &MainWindow::showFileOrder);
     m_jobProgress = new QProgressBar(this);
     m_jobProgress->setRange(0, 1000);
     m_jobProgress->setMaximumWidth(180);
-    m_jobProgress->setFormat(tr("Searching %p%"));
+    m_jobProgress->setFormat(tr("%p%"));
     m_jobCancel = new QToolButton(this);
     m_jobCancel->setText(tr("Cancel"));
     m_jobCancel->setAutoRaise(true);
@@ -420,9 +472,9 @@ void MainWindow::loadSettings() {
     QSettings s;
     for (auto& [format, fs] : m_formatSettings) {
         const QString key = "format/" + settingsKey(format);
-        fs.rowBits = std::clamp(s.value(key + "/rowBits", fs.rowBits).toInt(), 1, kMaxRowBits);
         fs.groupBits = std::clamp(s.value(key + "/groupBits", fs.groupBits).toInt(), 0, kMaxRowBits);
     }
+    m_rowBits = std::clamp(s.value("view/rowBits", m_rowBits).toInt(), 1, kMaxRowBits);
     m_recentFiles = s.value("recentFiles").toStringList();
     updateRecentMenu();
     const auto style = static_cast<OffsetStyle>(s.value("view/offsetStyle", 0).toInt());
@@ -462,10 +514,10 @@ void MainWindow::saveSettings() const {
     QSettings s;
     for (const auto& [format, fs] : m_formatSettings) {
         const QString key = "format/" + settingsKey(format);
-        s.setValue(key + "/rowBits", fs.rowBits);
         s.setValue(key + "/groupBits", fs.groupBits);
     }
     s.setValue("recentFiles", m_recentFiles);
+    s.setValue("view/rowBits", m_rowBits);
     s.setValue("view/offsetStyle", static_cast<int>(m_view->offsetStyle()));
     s.setValue("view/fontSize", m_view->font().pointSize());
     s.setValue("view/format", static_cast<int>(m_view->format()));
@@ -493,7 +545,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 void MainWindow::applyFormat(DisplayFormat format) {
     const FormatSettings& fs = m_formatSettings[format];
     m_view->setFormat(format);
-    m_view->setRowBits(static_cast<std::uint64_t>(fs.rowBits));
+    m_view->setRowBits(static_cast<std::uint64_t>(m_rowBits));
     m_view->setGroupBits(static_cast<std::uint64_t>(fs.groupBits));
 
     for (QAction* a : m_formatActions->actions()) {
@@ -531,7 +583,7 @@ void MainWindow::syncSpinBoxes() {
 }
 
 void MainWindow::onRowBitsChanged(int bits) {
-    m_formatSettings[m_view->format()].rowBits = bits;
+    m_rowBits = bits;
     m_view->setRowBits(static_cast<std::uint64_t>(bits));
     syncSpinBoxes();
 }
@@ -592,6 +644,7 @@ void MainWindow::closeFile() {
     m_filePath.clear();
     m_restoringProject = true;
     m_bookmarks->clear();
+    m_fieldPanel->setFields({});
     m_restoringProject = false;
     setWindowTitle(tr("BitDigger"));
     updateStatus();
@@ -888,7 +941,7 @@ void MainWindow::applyViewState(const QJsonObject& v) {
         }
     }
     FormatSettings& fs = m_formatSettings[format];
-    fs.rowBits = std::clamp(v.value("rowBits").toInt(fs.rowBits), 1, kMaxRowBits);
+    m_rowBits = std::clamp(v.value("rowBits").toInt(m_rowBits), 1, kMaxRowBits);
     fs.groupBits = std::clamp(v.value("groupBits").toInt(fs.groupBits), 0, kMaxRowBits);
     applyFormat(format);
     m_view->setShift(static_cast<std::uint64_t>(std::max(0, v.value("shift").toInt())));
@@ -901,10 +954,10 @@ void MainWindow::saveProject() {
         return;
     }
     // Only create a project file when there is something worth keeping; keep updating an existing one.
-    if (m_bookmarks->rowCount() == 0 && ProjectFile::existingPath(m_filePath).isEmpty()) {
+    if (m_bookmarks->rowCount() == 0 && m_fieldPanel->fields().empty() && ProjectFile::existingPath(m_filePath).isEmpty()) {
         return;
     }
-    ProjectState state{m_bookmarks->bookmarks(), viewState()};
+    ProjectState state{m_bookmarks->bookmarks(), m_fieldPanel->fields(), viewState()};
     QString error;
     if (ProjectFile::save(m_filePath, state, &error).isEmpty()) {
         statusBar()->showMessage(tr("Could not save bookmarks: %1").arg(error), 5000);
@@ -917,11 +970,13 @@ void MainWindow::loadProject() {
     QString error;
     if (ProjectFile::load(m_filePath, state, &error)) {
         m_bookmarks->setBookmarks(std::move(state.bookmarks));
+        m_fieldPanel->setFields(std::move(state.fields));
         applyViewState(state.view);
         statusBar()->showMessage(tr("Loaded project %1").arg(QDir::toNativeSeparators(ProjectFile::existingPath(m_filePath))),
                                  4000);
     } else {
         m_bookmarks->clear();
+        m_fieldPanel->setFields({});
         if (!error.isEmpty()) {
             statusBar()->showMessage(tr("Could not read project file: %1").arg(error), 5000);
         }
@@ -957,7 +1012,7 @@ QString shortTitle(const QString& s) {
 } // namespace
 
 bool MainWindow::jobRunning() const {
-    return m_job != nullptr;
+    return m_task != nullptr;
 }
 
 void MainWindow::findStrings() {
@@ -1002,40 +1057,72 @@ void MainWindow::findPattern() {
 }
 
 void MainWindow::startJob(std::shared_ptr<ResultSet> set, std::function<JobResult(JobControl&)> run) {
-    if (m_jobThread.joinable()) {
-        m_jobThread.join();
-    }
     set->source = m_source; // searched as displayed (bit order / inversion applied)
     set->color = hitColor(m_searchCount++);
     set->running = true;
-    m_job = set;
-    m_results->addResultSet(set);
-    m_resultsDock->show();
-    m_resultsDock->raise();
+
+    auto task = std::make_shared<Task>();
+    task->label = tr("Searching");
+    task->control = &set->control;
+    task->owner = set;
+    task->work = [set, run = std::move(run)] { return run(set->control); };
+    task->done = [this, set](const JobResult& result, double seconds) {
+        set->result = result;
+        set->seconds = seconds;
+        set->running = false;
+        const QString count = QLocale().toString(static_cast<qulonglong>(set->store->size()));
+        if (!result.error.empty()) {
+            QMessageBox::warning(this, tr("Search"), QString::fromStdString(result.error));
+        }
+        statusBar()->showMessage(result.cancelled ? tr("Search cancelled, %1 results").arg(count)
+                                                  : tr("Search finished: %1 results in %2 s").arg(count).arg(seconds, 0, 'f', 1),
+                                 5000);
+        m_results->refreshRunning();
+        m_view->refreshMarks();
+    };
+    if (runTask(task)) {
+        m_results->addResultSet(set);
+        m_resultsDock->show();
+        m_resultsDock->raise();
+    }
+}
+
+bool MainWindow::runTask(std::shared_ptr<Task> task) {
+    if (m_task) {
+        statusBar()->showMessage(tr("Another task is running; cancel it first"), 3000);
+        return false;
+    }
+    if (m_jobThread.joinable()) {
+        m_jobThread.join();
+    }
+    m_task = task;
+    task->result = std::make_shared<JobResult>();
+    m_jobProgress->setFormat(task->label + QStringLiteral(" %p%"));
     m_jobProgress->setValue(0);
     m_jobProgress->show();
     m_jobCancel->show();
     m_jobTimer->start();
 
-    m_jobThread = std::thread([this, set, run = std::move(run)] {
+    m_jobThread = std::thread([this, task] {
         const auto t0 = std::chrono::steady_clock::now();
         JobResult result;
         try {
-            result = run(set->control);
+            result = task->work();
         } catch (const std::exception& e) {
             result.error = e.what();
         }
-        set->seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        set->result = result;
+        task->seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        *task->result = result;
         QMetaObject::invokeMethod(this, &MainWindow::onJobFinished, Qt::QueuedConnection);
     });
+    return true;
 }
 
 void MainWindow::onJobTick() {
-    if (!m_job) {
+    if (!m_task) {
         return;
     }
-    m_jobProgress->setValue(static_cast<int>(m_job->control.fraction() * 1000));
+    m_jobProgress->setValue(static_cast<int>(m_task->control->fraction() * 1000));
     m_results->refreshRunning();
     m_view->refreshMarks();
 }
@@ -1047,27 +1134,16 @@ void MainWindow::onJobFinished() {
     m_jobTimer->stop();
     m_jobProgress->hide();
     m_jobCancel->hide();
-    if (m_job) {
-        m_job->running = false;
-        const QLocale loc;
-        const QString count = loc.toString(static_cast<qulonglong>(m_job->store->size()));
-        if (!m_job->result.error.empty()) {
-            QMessageBox::warning(this, tr("Search"), QString::fromStdString(m_job->result.error));
+    if (auto task = std::exchange(m_task, nullptr)) {
+        if (task->done) {
+            task->done(*task->result, task->seconds);
         }
-        statusBar()->showMessage(m_job->result.cancelled ? tr("Search cancelled, %1 results").arg(count)
-                                                         : tr("Search finished: %1 results in %2 s")
-                                                               .arg(count)
-                                                               .arg(m_job->seconds, 0, 'f', 1),
-                                 5000);
-        m_job.reset();
     }
-    m_results->refreshRunning();
-    m_view->refreshMarks();
 }
 
 void MainWindow::cancelJob() {
-    if (m_job) {
-        m_job->control.cancel();
+    if (m_task) {
+        m_task->control->cancel();
     }
 }
 
@@ -1078,6 +1154,167 @@ void MainWindow::jumpToResult(int direction) {
         return;
     }
     m_view->selectRange(hit->pos, hit->bits);
+}
+
+// ---- fields and frame sorting ----------------------------------------------------------------
+
+void MainWindow::addField(std::uint64_t offset, std::uint64_t length) {
+    Field f;
+    f.offset = offset;
+    f.length = std::max<std::uint64_t>(1, length);
+    f.color = m_fieldPanel->nextColor();
+    f.name = tr("Field %1").arg(m_fieldPanel->fields().size() + 1);
+    switch (m_view->format()) {
+    case DisplayFormat::Hex:
+        f.type = FieldType::Hex;
+        break;
+    case DisplayFormat::Ascii:
+        f.type = FieldType::Ascii;
+        break;
+    case DisplayFormat::Bcd:
+        f.type = m_view->bcdOptions().swapNibbles ? FieldType::Tbcd : FieldType::Bcd;
+        break;
+    case DisplayFormat::Binary:
+    case DisplayFormat::Image:
+        f.type = length > 64 ? FieldType::Hex : length <= 8 ? FieldType::Binary : FieldType::Unsigned;
+        break;
+    default:
+        f.type = FieldType::Unsigned;
+        break;
+    }
+    m_fieldDock->show();
+    m_fieldDock->raise();
+    m_fieldPanel->addField(f);
+    updateFieldValues();
+}
+
+void MainWindow::addFieldFromSelection() {
+    if (!m_source || m_source->bitSize() == 0) {
+        return;
+    }
+    const std::uint64_t rowBits = m_view->rowBits();
+    const std::uint64_t shift = m_view->shift();
+    const BitPos s = m_view->selectionStart();
+    const BitPos e = m_view->selectionEnd();
+    if (s < shift || (s - shift) / rowBits != (e - 1 - shift) / rowBits) {
+        statusBar()->showMessage(tr("Select bits inside one row to make a field (or drag across the ruler)"), 4000);
+        return;
+    }
+    addField((s - shift) % rowBits, e - s);
+}
+
+void MainWindow::updateFieldMarks() {
+    std::vector<BitView::FieldMark> marks;
+    const int selected = m_fieldPanel->selectedField();
+    int i = 0;
+    for (const Field& f : m_fieldPanel->fields()) {
+        marks.push_back({f.offset, f.length, f.color, f.name, i++ == selected});
+    }
+    m_view->setFields(std::move(marks));
+    updateFieldValues();
+}
+
+void MainWindow::updateFieldValues() {
+    if (!m_fieldPanel || m_fieldPanel->fields().empty()) {
+        return;
+    }
+    const std::uint64_t rowBits = m_view->rowBits();
+    const std::uint64_t shift = m_view->shift();
+    const BitPos cursor = m_view->cursor();
+    const BitPos frameStart = cursor >= shift ? shift + (cursor - shift) / rowBits * rowBits : shift;
+    m_fieldPanel->updateValues(m_source.get(), frameStart, rowBits, m_view->bcdOptions());
+}
+
+void MainWindow::sortFrames() {
+    if (!m_source || m_source->bitSize() == 0) {
+        return;
+    }
+    const auto& fields = m_fieldPanel->fields();
+    if (fields.empty()) {
+        QMessageBox::information(this, tr("Sort Frames"),
+                                 tr("Define at least one field first: drag across the ruler above the data, "
+                                    "or select bits in a row and press Ctrl+D."));
+        return;
+    }
+    SortDialog dialog(fields, std::max(0, m_fieldPanel->selectedField()), this);
+    if (dialog.exec() != QDialog::Accepted || dialog.keys().empty()) {
+        return;
+    }
+    FrameSortOptions options;
+    options.geometry = RowGeometry{m_source->bitSize(), m_view->rowBits(), m_view->shift()};
+    options.uniqueKeys = dialog.uniqueKeys();
+    QStringList names;
+    for (const SortDialog::Key& k : dialog.keys()) {
+        const Field& f = fields[static_cast<std::size_t>(k.field)];
+        if (f.offset + f.length > m_view->rowBits()) {
+            QMessageBox::warning(this, tr("Sort Frames"), tr("Field \"%1\" does not fit in the row width.").arg(f.name));
+            return;
+        }
+        options.keys.push_back({f.offset, f.length, f.type, k.descending});
+        names << f.name + (k.descending ? QStringLiteral(" ↓") : QString());
+    }
+
+    auto control = std::make_shared<JobControl>();
+    auto result = std::make_shared<std::shared_ptr<FrameOrder>>();
+    auto task = std::make_shared<Task>();
+    task->label = tr("Sorting");
+    task->control = control.get();
+    task->owner = control;
+    task->work = [source = m_source, options, control, result] {
+        return bd::sortFrames(*source, options, *result, *control);
+    };
+    const QString by = names.join(", ");
+    const bool unique = options.uniqueKeys;
+    task->done = [this, result, by, unique, geometry = options.geometry](const JobResult& r, double seconds) {
+        if (!r.error.empty()) {
+            QMessageBox::warning(this, tr("Sort Frames"), QString::fromStdString(r.error));
+            return;
+        }
+        if (r.cancelled || !*result) {
+            statusBar()->showMessage(tr("Sort cancelled"), 3000);
+            return;
+        }
+        if (m_view->rowBits() != geometry.rowBits || m_view->shift() != geometry.shift) {
+            statusBar()->showMessage(tr("Row width changed during the sort; result discarded"), 4000);
+            return;
+        }
+        const FrameOrder& order = **result;
+        const QLocale loc;
+        QString text = tr("Sorted by %1: %2 rows").arg(by, loc.toString(static_cast<qulonglong>(order.rowCount())));
+        if (!unique) {
+            text += tr(", %1 distinct keys").arg(loc.toString(static_cast<qulonglong>(order.distinctKeys())));
+        } else {
+            text += tr(" (one per key)");
+        }
+        m_view->setRowOrder(*result);
+        m_sortStatus->setText(text);
+        statusBar()->showMessage(tr("Sorted in %1 s").arg(seconds, 0, 'f', 1), 4000);
+    };
+    runTask(task);
+}
+
+void MainWindow::showFileOrder() {
+    m_view->setRowOrder(nullptr);
+}
+
+void MainWindow::showContextMenu(const QPoint& globalPos) {
+    QMenu menu(this);
+    const bool data = m_source && m_source->bitSize() > 0;
+    menu.addAction(tr("Copy"), QKeySequence::Copy, this, &MainWindow::copySelection)->setEnabled(data);
+    menu.addSeparator();
+    menu.addAction(tr("Add Bookmark"), QKeySequence(tr("Ctrl+B")), this, &MainWindow::addBookmark)->setEnabled(data);
+    menu.addAction(tr("Add Field from Selection"), QKeySequence(tr("Ctrl+D")), this, &MainWindow::addFieldFromSelection)
+        ->setEnabled(data);
+    menu.addAction(tr("Sort Frames by Fields..."), this, &MainWindow::sortFrames)->setEnabled(data);
+    if (m_view->rowOrder()) {
+        menu.addAction(tr("Show File Order"), this, &MainWindow::showFileOrder);
+    }
+    menu.addSeparator();
+    menu.addAction(tr("Inspect Selection"), this, [this] {
+        m_inspectorDock->show();
+        m_inspectorDock->raise();
+    });
+    menu.exec(globalPos);
 }
 
 } // namespace bd

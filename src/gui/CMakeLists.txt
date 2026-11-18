@@ -8,6 +8,7 @@ qt_add_library(bitdigger_gui STATIC
     ResultSet.h ResultSet.cpp
     ResultsPanel.h ResultsPanel.cpp
     SearchDialogs.h SearchDialogs.cpp
+    FieldPanel.h FieldPanel.cpp
 )
 target_include_directories(bitdigger_gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(bitdigger_gui PUBLIC bitdigger_core Qt6::Widgets)

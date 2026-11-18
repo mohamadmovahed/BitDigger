@@ -11,6 +11,9 @@ add_library(bitdigger_core STATIC
     ResultStore.h ResultStore.cpp
     Job.h Job.cpp
     Search.h StringFinder.cpp PatternSearch.cpp
+    Field.h Field.cpp
+    TempArray.h TempArray.cpp
+    FrameSort.h FrameSort.cpp
 )
 target_include_directories(bitdigger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(bitdigger_core PUBLIC cxx_std_20)

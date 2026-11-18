@@ -3,6 +3,7 @@
 
 #include "core/BitSource.h"
 #include "core/DisplayFormat.h"
+#include "core/FrameSort.h"
 #include "core/Offsets.h"
 #include "core/RowLayout.h"
 #include "core/ScrollMapper.h"
@@ -75,6 +76,21 @@ public:
     void setMarkProvider(MarkProvider provider);
     void refreshMarks() { viewport()->update(); }
 
+    /// Shows frames in a different order (sorted view); nullptr restores file order. Changing the row width,
+    /// shift or source clears the order.
+    void setRowOrder(std::shared_ptr<const FrameOrder> order);
+    const std::shared_ptr<const FrameOrder>& rowOrder() const { return m_order; }
+
+    /// Fields: bit ranges inside every frame, drawn as colored columns and as bands on the ruler.
+    struct FieldMark {
+        std::uint64_t offset = 0; ///< bit offset inside the frame
+        std::uint64_t length = 1;
+        QColor color;
+        QString name;
+        bool selected = false;
+    };
+    void setFields(std::vector<FieldMark> fields);
+
     /// Selects [start, start + length) and scrolls it into view.
     void selectRange(BitPos start, std::uint64_t length);
 
@@ -103,6 +119,13 @@ signals:
     void cursorChanged();
     void zoomChanged(int pointSize);
     void pixelSizeChanged(int size);
+    void rowOrderChanged();
+    /// Dragging across the ruler defines a new field (bit offset and length inside the frame).
+    void fieldCreated(std::uint64_t offset, std::uint64_t length);
+    /// A field's edge was dragged on the ruler.
+    void fieldResized(int index, std::uint64_t offset, std::uint64_t length);
+    void fieldClicked(int index);
+    void contextMenuRequested(const QPoint& globalPos);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -112,6 +135,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
     void changeEvent(QEvent* event) override;
 
 private:
@@ -134,8 +158,15 @@ private:
     void paintSelection(QPainter& p, bool translucent);
     void paintCursor(QPainter& p);
     void paintMarks(QPainter& p);
-    void paintMarkList(QPainter& p, const std::vector<Mark>& marks, BitPos visStart, BitPos visEnd,
-                       std::uint64_t lines);
+    void paintMarkRow(QPainter& p, const std::vector<Mark>& marks, std::uint64_t row);
+
+    // Display rows -> frames (identity unless sorted).
+    std::uint64_t rowCount() const;
+    std::uint64_t frameOfRow(std::uint64_t row) const;
+    std::uint64_t rowOfPos(BitPos pos) const;
+    BitPos rowStartOf(std::uint64_t row) const;
+    std::uint64_t rowBitsOf(std::uint64_t row) const;
+    void clearOrderSilently();
 
     /// TBCD display: units are shown swapped in pairs within a row. Maps an actual unit index to its displayed
     /// index and back (the mapping is its own inverse).
@@ -152,6 +183,15 @@ private:
     void onVerticalSlider(int value);
     void autoScroll();
     void paintRuler(QPainter& painter, const QRect& rect);
+    void paintFields(QPainter& p, bool overlay);
+    int rulerHeight() const;
+    /// Pixel span [x0, x1) of a field in the data area, or false when it does not fit the row.
+    bool fieldSpan(std::uint64_t offset, std::uint64_t length, qreal& x0, qreal& x1) const;
+    std::uint64_t unitAtX(int x) const;
+    void rulerMousePress(QMouseEvent* event);
+    void rulerMouseMove(QMouseEvent* event);
+    void rulerMouseRelease(QMouseEvent* event);
+    bool dragPreview(std::uint64_t& offset, std::uint64_t& length) const;
     template <typename Change> void relayout(Change&& change);
 
     friend class BitViewRuler;
@@ -177,6 +217,13 @@ private:
     BcdOptions m_bcdOptions;
     BcdTable m_bcdTable = makeBcdTable(BcdOptions{});
     std::vector<Mark> m_marks;
+    std::shared_ptr<const FrameOrder> m_order;
+    std::vector<FieldMark> m_fields;
+    enum class RulerDrag { None, Create, Resize };
+    RulerDrag m_rulerDrag = RulerDrag::None;
+    int m_dragField = -1;
+    std::uint64_t m_dragAnchor = 0; ///< fixed unit while dragging
+    std::uint64_t m_dragUnit = 0;   ///< unit under the mouse
     MarkProvider m_markProvider;
     std::vector<Mark> m_providedMarks;
 

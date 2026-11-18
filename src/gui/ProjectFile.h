@@ -2,6 +2,7 @@
 #pragma once
 
 #include "gui/BookmarkPanel.h"
+#include "gui/FieldPanel.h"
 
 #include <QJsonObject>
 #include <QString>
@@ -14,6 +15,7 @@ namespace bd {
 /// If the data file's folder is not writable the project goes to the application data folder instead.
 struct ProjectState {
     std::vector<Bookmark> bookmarks;
+    std::vector<Field> fields;
     QJsonObject view;
 };
 

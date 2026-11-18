@@ -7,7 +7,7 @@ BitDigger memory-maps files of any size (tested with 100 GB) and shows them as a
 of any number of bits — useful for finding frame structure in captured bit streams.
 Search, sort, BCD, descramblers, Viterbi decoding and a plugin system are planned; see [docs/PLAN.md](docs/PLAN.md).
 
-## Current features (milestones 0–3)
+## Current features (milestones 0–4)
 
 - Opens files of any size instantly (read-only memory mapping, 64-bit offsets throughout).
 - One display format at a time: **Image, Binary, Hex, Octal, ASCII, BCD** (`Ctrl+1` … `Ctrl+6`).
@@ -15,7 +15,7 @@ Search, sort, BCD, descramblers, Viterbi decoding and a plugin system are planne
   proportional to the N-bit value (0 = black, all ones = white). "1 = white" swaps the polarity.
   Pixel size 1–64 px (`Ctrl`+wheel, `Ctrl+=` / `Ctrl+-`). At the correct frame width, fixed fields show as
   vertical stripes; at a wrong width they slant.
-- Row width in bits, any value (`Ctrl+[` / `Ctrl+]` to adjust by 1, with `Shift` by 8); each format remembers its own width.
+- Row (frame) width in bits, any value (`Ctrl+[` / `Ctrl+]` to adjust by 1, with `Shift` by 8), shared by all formats so fields and sorting stay aligned.
 - **BCD** format with every variant selectable: digit code 8421 / Excess-3 / 2421 (Aiken) / 5421 / custom
   16-character table, **TBCD** (low nibble first), F as filler, C/D as sign. Invalid nibbles are shown in red.
 - **LSB first** (bit order within each byte) and **Invert** (`Ctrl+Shift+L`, `Ctrl+Shift+I`) apply to all formats
@@ -32,6 +32,15 @@ Search, sort, BCD, descramblers, Viterbi decoding and a plugin system are planne
 - Searches run in the background on all cores with progress and cancel. Results appear in the **Results** panel
   (`Ctrl+R`): one tab per search, millions of rows (kept on disk), filter by text, sort, export to CSV,
   highlighted in the view; `F3` / `Shift+F3` jump to the next / previous result.
+- **Fields**: drag across the ruler above the data (or select bits in a row and press `Ctrl+D`) to define a
+  named bit range in every frame. Fields show as colored columns and ruler bands; drag a band's edge to resize.
+  The **Fields** panel edits name, offset, length and type (unsigned/signed BE/LE, hex, binary, ASCII, BCD, TBCD)
+  and shows each field's value in the frame under the cursor. Fields are saved in the `.bitdigger` file.
+- **Sort frames** (`Ctrl+Shift+S`) by up to three fields, ascending or descending, optionally one row per distinct
+  key. The data is not changed: rows are shown in sorted order (`Ctrl+Shift+U` returns to file order). Large
+  sorts run in the background and spill to temporary files (external merge sort): ~54 million frames sort in
+  under a minute on 4 cores; temporary disk use is about 48 bytes per frame.
+- Right-click menu: copy, add bookmark, add field, sort, inspect.
 - Grouping (space every N bits) and bit shift (start rows at any bit) for frame alignment.
 - Column ruler, offset gutter as hex byte offset, decimal bit offset or row number.
 - Keyboard and mouse selection, click the gutter to select a row; selection length and value in the status bar.
