@@ -2,6 +2,7 @@
 #pragma once
 
 #include "core/BitSource.h"
+#include "core/ColumnStats.h"
 #include "core/DisplayFormat.h"
 #include "core/FrameSort.h"
 #include "core/Offsets.h"
@@ -90,6 +91,10 @@ public:
         QString name;
         bool selected = false;
     };
+    /// Per-column statistics shown as a colour strip under the ruler (nullptr hides it). Shown only while the
+    /// row width and shift match the ones the statistics were computed for.
+    void setColumnStats(std::shared_ptr<const ColumnStats> stats);
+    const ColumnStats* columnStats() const { return m_columnStats.get(); }
     void setFields(std::vector<FieldMark> fields);
 
     /// Selects [start, start + length) and scrolls it into view.
@@ -213,6 +218,10 @@ private:
     void paintRuler(QPainter& painter, const QRect& rect);
     void paintFields(QPainter& p, bool overlay);
     int rulerHeight() const;
+    bool columnStatsShown() const;
+    QString rulerToolTip(const QPoint& pos) const;
+    /// Column (bit inside the row) under ruler x, or -1.
+    long long rulerBitAtX(int x) const;
     QColor imageBackground() const;
     /// Pixel span [x0, x1) of a field in the data area, or false when it does not fit the row.
     bool fieldSpan(std::uint64_t offset, std::uint64_t length, qreal& x0, qreal& x1) const;
@@ -236,6 +245,8 @@ private:
     bool m_syncingSlider = false;
     int m_wheelRemainder = 0;
     QWidget* m_ruler = nullptr;
+    std::shared_ptr<const ColumnStats> m_columnStats;
+    std::vector<ColumnKind> m_columnKinds;
 
     BitPos m_cursor = 0;
     BitPos m_anchor = 0;

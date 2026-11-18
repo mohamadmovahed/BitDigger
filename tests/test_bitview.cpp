@@ -743,3 +743,141 @@ TEST_CASE("Network plugin: IPv4 packet search and PCAP writer", "[gui][plugins][
     const int second = 40 + int(a.size());
     CHECK(u32(second + 8) == b.size());
 }
+
+TEST_CASE("Framing plugin: sync word align, frame period, HDLC", "[gui][plugins][framing]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* sync = registry.find("framing.sync");
+    const ITool* period = registry.find("framing.period");
+    const ITool* hdlc = registry.find("framing.hdlc");
+    REQUIRE(sync);
+    REQUIRE(period);
+    REQUIRE(hdlc);
+    std::mt19937 rng(9);
+
+    // 60 frames of 200 bits: 32-bit sync word + random payload. Every 5th frame inverted, one sync word with
+    // 2 bit errors, 7 junk bits in front.
+    const std::string uw = "00011010110011111111110000011101"; // 0x1ACFFC1D
+    std::string stream = "1011001", expected;
+    for (int f = 0; f < 60; ++f) {
+        std::string frame = uw;
+        for (int i = 0; i < 168; ++i) {
+            frame += (rng() & 1) ? '1' : '0';
+        }
+        if (f == 13) {
+            frame[3] = frame[3] == '1' ? '0' : '1';
+            frame[20] = frame[20] == '1' ? '0' : '1';
+        }
+        expected += frame;
+        if (f % 5 == 4) {
+            for (char& c : frame) {
+                c = c == '1' ? '0' : '1';
+            }
+        }
+        stream += frame;
+    }
+    ParamValues sp;
+    sp.setText("pattern", "0x1ACF FC1D");
+    sp.set("errors", 2);
+    sp.set("inverted", 1);
+    sp.set("length_mode", 0);
+    sp.set("length", 8192);
+    sp.set("keep_sync", 1);
+    sp.set("max", 1000);
+    const auto [frames, report] = runRegistryTool(*sync, *fromBits(stream), sp);
+    INFO(report);
+    CHECK(report.find("Found 60 sync words (12 inverted), 1 with bit errors") != std::string::npos);
+    CHECK(report.find("200 bits: 59x") != std::string::npos);
+    CHECK(frames == expected);
+    // Binary pattern, without the sync word in the output.
+    sp.setText("pattern", uw);
+    sp.set("keep_sync", 0);
+    const std::string payloads = runRegistryTool(*sync, *fromBits(stream), sp).first;
+    REQUIRE(payloads.size() == 60 * 168);
+    CHECK(payloads.substr(0, 168) == expected.substr(32, 168));
+
+    // Frame period: the sync words repeat every 200 bits.
+    ParamValues pp;
+    pp.set("min", 8);
+    pp.set("max", 4000);
+    pp.set("sample", 4096);
+    pp.set("set_rows", 1);
+    const auto preport = runRegistryTool(*period, *fromBits("1011001" + expected), pp).second;
+    INFO(preport);
+    CHECK(preport.find("Best frame period: 200 bits (25 bytes)") != std::string::npos);
+
+    // HDLC: frames with CRC-16, CRC-32 and a wrong FCS; stuffing; idle ones between frames.
+    auto crc16 = [](const std::vector<std::uint8_t>& d) {
+        std::uint16_t c = 0xFFFF;
+        for (auto b : d) {
+            c ^= b;
+            for (int k = 0; k < 8; ++k) c = (c & 1) ? std::uint16_t((c >> 1) ^ 0x8408) : std::uint16_t(c >> 1);
+        }
+        return std::uint16_t(~c);
+    };
+    auto crc32 = [](const std::vector<std::uint8_t>& d) {
+        std::uint32_t c = 0xFFFFFFFF;
+        for (auto b : d) {
+            c ^= b;
+            for (int k = 0; k < 8; ++k) c = (c & 1) ? (c >> 1) ^ 0xEDB88320u : c >> 1;
+        }
+        return ~c;
+    };
+    std::string line = "11111111111";
+    auto addFrame = [&](std::vector<std::uint8_t> bytes) {
+        line += "01111110";
+        int ones = 0;
+        for (auto b : bytes) {
+            for (int k = 0; k < 8; ++k) { // LSB first
+                const bool bit = (b >> k) & 1;
+                line += bit ? '1' : '0';
+                ones = bit ? ones + 1 : 0;
+                if (ones == 5) {
+                    line += '0';
+                    ones = 0;
+                }
+            }
+        }
+        line += "01111110";
+        line += "1111111111";
+    };
+    std::vector<std::vector<std::uint8_t>> good;
+    for (int f = 0; f < 4; ++f) {
+        std::vector<std::uint8_t> payload(10 + f * 3);
+        for (auto& b : payload) b = std::uint8_t(f == 1 ? 0xFF : rng()); // frame 1 needs lots of stuffing
+        good.push_back(payload);
+        auto withFcs = payload;
+        if (f == 2) {
+            const std::uint32_t c = crc32(payload);
+            for (int k = 0; k < 4; ++k) withFcs.push_back(std::uint8_t(c >> (8 * k)));
+        } else {
+            const std::uint16_t c = crc16(payload);
+            withFcs.push_back(std::uint8_t(c));
+            withFcs.push_back(std::uint8_t(c >> 8));
+        }
+        addFrame(withFcs);
+        if (f == 1) {
+            withFcs.back() ^= 0x10; // a copy with a wrong FCS
+            addFrame(withFcs);
+        }
+    }
+    ParamValues hp;
+    hp.set("fcs", 0);
+    hp.set("keep", 0);
+    hp.set("strip", 1);
+    hp.set("order", 0);
+    hp.set("min", 4);
+    hp.set("max_len", 4096);
+    hp.set("max", 1000);
+    const auto [hframes, hreport] = runRegistryTool(*hdlc, *fromBits(line), hp);
+    INFO(hreport);
+    CHECK(hreport.find("Frames: 5 (4 with a correct FCS, 1 wrong)") != std::string::npos);
+    CHECK(hreport.find("CRC-32 ok") != std::string::npos);
+    std::string hexpected;
+    for (const auto& g : good) {
+        auto row = g;
+        row.resize(19, 0); // longest payload: 10 + 3*3 bytes
+        hexpected += bytesToBits(row);
+    }
+    CHECK(hframes == hexpected);
+}

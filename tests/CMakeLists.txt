@@ -20,7 +20,7 @@ add_executable(core_tests
     test_bcd.cpp
     test_inspector.cpp
     test_search.cpp
-    test_frames.cpp
+    test_frames.cpp test_columnstats.cpp
     test_tools.cpp
     test_coding.cpp
 )

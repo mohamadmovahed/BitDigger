@@ -125,7 +125,8 @@ private:
 
     // Fields and frame sorting
     void addFieldFromSelection();
-    void addField(std::uint64_t offset, std::uint64_t length);
+    void addField(std::uint64_t offset, std::uint64_t length, const QString& name = {});
+    void columnStatistics();
     void updateFieldMarks();
     void updateFieldValues();
     void sortFrames();

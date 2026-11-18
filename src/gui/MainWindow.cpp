@@ -6,6 +6,7 @@
 #include "core/FileSource.h"
 #include "gui/BitView.h"
 #include "gui/BookmarkPanel.h"
+#include "gui/ColumnStatsDialog.h"
 #include "gui/ConsolePanel.h"
 #include "python/PythonEngine.h"
 #include "gui/FieldPanel.h"
@@ -251,6 +252,12 @@ void MainWindow::createActions() {
     frames->addAction(tr("Add &Field from Selection"), this, &MainWindow::addFieldFromSelection);
     m_act["sort"] = frames->addAction(tr("&Sort Frames by Fields..."), QKeySequence(tr("Ctrl+Shift+S")), this, &MainWindow::sortFrames);
     m_act["unsort"] = frames->addAction(tr("Show &File Order"), QKeySequence(tr("Ctrl+Shift+U")), this, &MainWindow::showFileOrder);
+    frames->addSeparator();
+    m_act["colstats"] = frames->addAction(tr("Column &Statistics..."), QKeySequence(tr("Ctrl+Shift+T")), this,
+                                          &MainWindow::columnStatistics);
+    m_act["colstats"]->setToolTip(tr("Find constant, counter and random fields: statistics of every bit position in "
+                                     "the rows, shown as a colour strip under the ruler  (Ctrl+Shift+T)"));
+    frames->addAction(tr("&Hide Column Statistics"), this, [this] { m_view->setColumnStats(nullptr); });
 
     // Tools
     m_toolsMenu = menuBar()->addMenu(tr("&Tools"));
@@ -534,7 +541,7 @@ void MainWindow::createDocks() {
     connect(m_fieldPanel, &FieldPanel::selectionChanged, this, &MainWindow::updateFieldMarks);
     connect(m_fieldPanel, &FieldPanel::addFromSelectionRequested, this, &MainWindow::addFieldFromSelection);
     connect(m_fieldPanel, &FieldPanel::sortRequested, this, &MainWindow::sortFrames);
-    connect(m_view, &BitView::fieldCreated, this, &MainWindow::addField);
+    connect(m_view, &BitView::fieldCreated, this, [this](std::uint64_t offset, std::uint64_t length) { addField(offset, length); });
     connect(m_view, &BitView::fieldResized, this, [this](int i, std::uint64_t offset, std::uint64_t length) {
         m_fieldPanel->updateField(i, offset, length);
     });
@@ -783,6 +790,9 @@ void MainWindow::syncSpinBoxes() {
 
 void MainWindow::onRowBitsChanged(int bits) {
     m_rowBits = bits;
+    if (m_view->columnStats() && m_view->columnStats()->rowBits != static_cast<std::uint64_t>(bits)) {
+        m_view->setColumnStats(nullptr); // the statistics belong to the old row width
+    }
     m_view->setRowBits(static_cast<std::uint64_t>(bits));
     syncSpinBoxes();
 }
@@ -793,6 +803,9 @@ void MainWindow::onGroupBitsChanged(int bits) {
 }
 
 void MainWindow::onShiftChanged(int bits) {
+    if (m_view->columnStats() && m_view->columnStats()->shift != static_cast<std::uint64_t>(bits)) {
+        m_view->setColumnStats(nullptr);
+    }
     m_view->setShift(static_cast<std::uint64_t>(bits));
 }
 
@@ -878,6 +891,7 @@ int MainWindow::addDocument(std::unique_ptr<Document> doc) {
 
 void MainWindow::activateDocument(int index) {
     m_current = index;
+    m_view->setColumnStats(nullptr);
     {
         const QSignalBlocker block(m_docTabs);
         m_docTabs->setCurrentIndex(index);
@@ -1761,12 +1775,12 @@ void MainWindow::jumpToResult(int direction) {
 
 // ---- fields and frame sorting ----------------------------------------------------------------
 
-void MainWindow::addField(std::uint64_t offset, std::uint64_t length) {
+void MainWindow::addField(std::uint64_t offset, std::uint64_t length, const QString& name) {
     Field f;
     f.offset = offset;
     f.length = std::max<std::uint64_t>(1, length);
     f.color = m_fieldPanel->nextColor();
-    f.name = tr("Field %1").arg(m_fieldPanel->fields().size() + 1);
+    f.name = name.isEmpty() ? tr("Field %1").arg(m_fieldPanel->fields().size() + 1) : name;
     switch (m_view->format()) {
     case DisplayFormat::Hex:
         f.type = FieldType::Hex;
@@ -1789,6 +1803,54 @@ void MainWindow::addField(std::uint64_t offset, std::uint64_t length) {
     m_fieldDock->raise();
     m_fieldPanel->addField(f);
     updateFieldValues();
+}
+
+void MainWindow::columnStatistics() {
+    if (!m_source || m_source->bitSize() == 0) {
+        statusBar()->showMessage(tr("Open a file first"), 3000);
+        return;
+    }
+    if (jobRunning()) {
+        statusBar()->showMessage(tr("Another task is running; cancel it first"), 3000);
+        return;
+    }
+    const RowGeometry rows = m_view->geometry();
+    if (rows.rowCount() < 2) {
+        statusBar()->showMessage(tr("Column statistics need at least two rows"), 3000);
+        return;
+    }
+    // Rows / Columns selection: analyse the selected rows; otherwise all rows (up to 4 million).
+    std::uint64_t first = 0, count = 4'000'000;
+    if (const BitSelection sel = m_view->selection(); sel.mode != SelectionMode::Linear && !m_view->rowOrder() &&
+                                                      sel.rowCount() >= 2) {
+        first = sel.firstRow;
+        count = sel.rowCount();
+    }
+    auto control = std::make_shared<JobControl>();
+    auto stats = std::make_shared<ColumnStats>();
+    auto task = std::make_shared<Task>();
+    task->label = tr("Column statistics");
+    task->control = control.get();
+    task->owner = control;
+    task->work = [source = m_source, rows, first, count, control, stats] {
+        *stats = computeColumnStats(*source, rows, first, count, *control);
+        JobResult r;
+        r.cancelled = control->cancelled();
+        return r;
+    };
+    task->done = [this, stats](const JobResult& r, double) {
+        if (r.cancelled || stats->rows < 2) {
+            return;
+        }
+        m_view->setColumnStats(stats);
+        ColumnStatsDialog dialog(stats, this);
+        if (dialog.exec() == QDialog::Accepted) {
+            for (const ColumnSegment& seg : dialog.chosenSegments()) {
+                addField(seg.offset, seg.length, segmentName(seg));
+            }
+        }
+    };
+    runTask(task);
 }
 
 void MainWindow::addFieldFromSelection() {
@@ -1996,7 +2058,14 @@ void MainWindow::runTool(const ITool* tool) {
         }
     }
     ToolInput preview{*m_source, 0, m_source->bitSize(), frames, fields};
-    ToolDialog dialog(*tool, preview, scope.selectionStart, scope.selectionEnd, this);
+    // The selected bits (up to 1024) fill Pattern parameters such as a sync word.
+    QString selectedBits;
+    if (const auto sel = selectedBitsSource(1024); sel && sel->bitSize() > 0) {
+        for (BitPos i = 0; i < sel->bitSize(); ++i) {
+            selectedBits += readBit(*sel, i) ? QLatin1Char('1') : QLatin1Char('0');
+        }
+    }
+    ToolDialog dialog(*tool, preview, scope.selectionStart, scope.selectionEnd, this, selectedBits);
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
@@ -2059,6 +2128,10 @@ void MainWindow::runTool(const ITool* tool) {
             }
             statusBar()->showMessage(tr("%1: %L2 bits in %3 s").arg(toolName).arg(output->bits->bitSize()).arg(seconds, 0, 'f', 1),
                                      5000);
+        }
+        if (!output->bits && output->rowBits > 0) {
+            // A tool without output data may suggest a row width for the current document (frame period finder).
+            m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(output->rowBits, kMaxRowBits)));
         }
         if (!output->report.empty()) {
             QMessageBox::information(this, toolName, QString::fromStdString(output->report));

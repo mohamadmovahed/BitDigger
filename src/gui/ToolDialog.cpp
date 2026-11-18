@@ -22,10 +22,32 @@ namespace {
 QString qs(const std::string& s) {
     return QString::fromStdString(s);
 }
+
+/// '0'/'1' text as "0x1ACF FC1D" when the length is a multiple of 4, else binary in groups of 4.
+QString patternText(const QString& bits) {
+    QString out;
+    if (bits.size() % 4 == 0) {
+        out = QStringLiteral("0x");
+        for (qsizetype i = 0; i < bits.size(); i += 4) {
+            if (i > 0 && i % 32 == 0) {
+                out += QLatin1Char(' ');
+            }
+            out += QString::number(bits.mid(i, 4).toInt(nullptr, 2), 16).toUpper();
+        }
+        return out;
+    }
+    for (qsizetype i = 0; i < bits.size(); ++i) {
+        if (i > 0 && i % 4 == 0) {
+            out += QLatin1Char(' ');
+        }
+        out += bits[i];
+    }
+    return out;
+}
 } // namespace
 
 ToolDialog::ToolDialog(const ITool& tool, const ToolInput& input, BitPos selectionStart, BitPos selectionEnd,
-                       QWidget* parent)
+                       QWidget* parent, const QString& selectedBits)
     : QDialog(parent), m_tool(tool), m_input(input), m_params(tool.params()) {
     const ToolInfo info = tool.info();
     setWindowTitle(qs(info.name));
@@ -94,6 +116,25 @@ ToolDialog::ToolDialog(const ITool& tool, const ToolInput& input, BitPos selecti
             editor = row;
             break;
         }
+        case ParamDef::Type::Pattern: {
+            auto* row = new QWidget(this);
+            auto* layout = new QHBoxLayout(row);
+            layout->setContentsMargins(0, 0, 0, 0);
+            auto* edit = new QLineEdit(row);
+            edit->setText(selectedBits.isEmpty() ? settings.value(key, qs(p.defaultText)).toString()
+                                                 : patternText(selectedBits));
+            auto* fromSel = new QPushButton(tr("From Selection"), row);
+            fromSel->setEnabled(!selectedBits.isEmpty());
+            fromSel->setToolTip(selectedBits.isEmpty() ? tr("Select up to 1024 bits in the data first")
+                                                       : tr("Use the %1 selected bits").arg(selectedBits.size()));
+            layout->addWidget(edit, 1);
+            layout->addWidget(fromSel);
+            connect(fromSel, &QPushButton::clicked, this, [edit, text = patternText(selectedBits)] { edit->setText(text); });
+            m_readers[p.id] = [edit, id = p.id](ParamValues& v) { v.setText(id, edit->text().trimmed().toStdString()); };
+            connect(edit, &QLineEdit::textChanged, this, &ToolDialog::validate);
+            editor = row;
+            break;
+        }
         case ParamDef::Type::Text: {
             auto* edit = new QLineEdit(this);
             edit->setText(settings.value(key, qs(p.defaultText)).toString());
@@ -156,7 +197,7 @@ ToolDialog::ToolDialog(const ITool& tool, const ToolInput& input, BitPos selecti
         s.beginGroup("tools/" + id);
         const ParamValues v = values();
         for (const ParamDef& p : m_params) {
-            if (p.type == ParamDef::Type::Text || p.type == ParamDef::Type::SaveFile) {
+            if (p.type == ParamDef::Type::Text || p.type == ParamDef::Type::SaveFile || p.type == ParamDef::Type::Pattern) {
                 s.setValue(qs(p.id), qs(v.text(p.id)));
             } else {
                 s.setValue(qs(p.id), static_cast<qlonglong>(v.integer(p.id)));

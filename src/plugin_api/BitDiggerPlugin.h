@@ -46,8 +46,10 @@ struct ParamDef {
         Choice,  ///< combo box of `choices`; value = index
         Text,    ///< line edit (e.g. a hex key or a polynomial)
         Field,   ///< combo box of the document's fields; value = index into ToolInput::fields
-        SaveFile ///< path of a file to write, with a Browse button; `choices[0]` is the file filter, e.g.
-                 ///< "PCAP files (*.pcap)". Value = text.
+        SaveFile, ///< path of a file to write, with a Browse button; `choices[0]` is the file filter, e.g.
+                  ///< "PCAP files (*.pcap)". Value = text.
+        Pattern   ///< bit pattern: binary ("0111 1110", x = don't care) or hex ("0x1ACF FC1D"); the dialog fills
+                  ///< it from the selected bits and has a "From Selection" button. Value = text; see parseToolPattern().
     };
 
     std::string id;
@@ -132,6 +134,44 @@ public:
     virtual ~ToolSink() = default;
     virtual void add(std::unique_ptr<ITool> tool) = 0;
 };
+
+/// Parses a Pattern parameter: "0x..." is hex ('?' = don't-care nibble); text of only 0, 1, x, ?, spaces and
+/// '_' is binary ('x'/'?' = don't care); anything else is hex. Returns false for an empty or invalid pattern.
+/// `value` and `care` get one entry (0/1) per bit, most significant first.
+inline bool parseToolPattern(const std::string& text, std::vector<std::uint8_t>& value, std::vector<std::uint8_t>& care) {
+    value.clear();
+    care.clear();
+    std::string t;
+    for (char c : text) {
+        if (c != ' ' && c != '_' && c != '\t') {
+            t += c;
+        }
+    }
+    bool hex = t.size() > 2 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X');
+    if (hex) {
+        t = t.substr(2);
+    } else {
+        hex = t.find_first_not_of("01xX?") != std::string::npos;
+    }
+    for (char c : t) {
+        if (!hex) {
+            const bool dc = c == 'x' || c == 'X' || c == '?';
+            value.push_back(c == '1');
+            care.push_back(dc ? 0 : 1);
+            continue;
+        }
+        int v = -1;
+        if (c >= '0' && c <= '9') v = c - '0';
+        else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
+        else if (c != '?') return false;
+        for (int k = 3; k >= 0; --k) {
+            value.push_back(v >= 0 ? (v >> k) & 1 : 0);
+            care.push_back(v >= 0 ? 1 : 0);
+        }
+    }
+    return !value.empty();
+}
 
 /// Sequential reader for tools: reads bits from [begin, end) with the source's byte map applied.
 class BitReader {

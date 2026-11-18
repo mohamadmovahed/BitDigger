@@ -161,6 +161,15 @@ def Text(id, label, default="", tooltip=""):
     """Free text, e.g. a hex key or a polynomial."""
     return dict(type="text", id=id, label=label, default=str(default), tooltip=tooltip)
 
+def Pattern(id, label="Pattern", default="", tooltip=""):
+    """Bit pattern: binary ("0111 1110", x = don't care) or hex ("0x7E"); filled from the selected bits.
+    The tool receives the text; bitdigger.parse_pattern(text) gives (value, care) lists of 0/1."""
+    return dict(type="pattern", id=id, label=label, default=str(default), tooltip=tooltip)
+
+def SaveFile(id, label="File", filter="All files (*)", default="", tooltip=""):
+    """Path of a file to write, with a Browse button."""
+    return dict(type="savefile", id=id, label=label, filter=str(filter), default=str(default), tooltip=tooltip)
+
 def Field(id, label="Field", tooltip=""):
     """One of the document's fields; the tool receives the index into ctx.fields."""
     return dict(type="field", id=id, label=label, tooltip=tooltip)
@@ -261,6 +270,13 @@ public:
             } else if (type == "text") {
                 d.type = ParamDef::Type::Text;
                 d.defaultText = py::str(p["default"]);
+            } else if (type == "pattern") {
+                d.type = ParamDef::Type::Pattern;
+                d.defaultText = py::str(p["default"]);
+            } else if (type == "savefile") {
+                d.type = ParamDef::Type::SaveFile;
+                d.defaultText = py::str(p["default"]);
+                d.choices = {py::str(p["filter"])};
             } else if (type == "field") {
                 d.type = ParamDef::Type::Field;
             } else {
@@ -300,6 +316,7 @@ public:
                 switch (p.type) {
                 case ParamDef::Type::Text:
                 case ParamDef::Type::SaveFile:
+                case ParamDef::Type::Pattern:
                     params[py::str(p.id)] = values.text(p.id);
                     break;
                 case ParamDef::Type::Boolean:
@@ -447,6 +464,13 @@ PYBIND11_EMBEDDED_MODULE(bitdigger, m) {
         return Data{src};
     }, py::arg("bits"), py::arg("name") = "Python output", py::arg("packed") = false, py::arg("bit_count") = -1,
        "Opens bits as a new document: a 0/1 array, or bytes with packed=True");
+    m.def("parse_pattern", [](const std::string& text) -> py::object {
+        std::vector<std::uint8_t> value, care;
+        if (!parseToolPattern(text, value, care)) {
+            return py::none();
+        }
+        return py::make_tuple(value, care);
+    }, py::arg("text"), "Parses a Pattern setting: returns (value, care) lists of 0/1, or None when invalid.");
     m.def("select", [&engine](std::uint64_t start, std::uint64_t length) {
         requireHost([&] { engine.host().select(start, length); });
     }, py::arg("start"), py::arg("length"));

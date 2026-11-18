@@ -4,6 +4,8 @@
 #include "gui/Theme.h"
 
 #include <QFontDatabase>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QKeyEvent>
@@ -54,6 +56,15 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         m_view->paintRuler(p, rect());
+    }
+    bool event(QEvent* e) override {
+        if (e->type() == QEvent::ToolTip) {
+            auto* help = static_cast<QHelpEvent*>(e);
+            const QString text = m_view->rulerToolTip(help->pos());
+            QToolTip::showText(help->globalPos(), text.isEmpty() ? toolTip() : text, this);
+            return true;
+        }
+        return QWidget::event(e);
     }
     void mousePressEvent(QMouseEvent* e) override { m_view->rulerMousePress(e); }
     void mouseMoveEvent(QMouseEvent* e) override { m_view->rulerMouseMove(e); }
@@ -192,8 +203,62 @@ QColor BitView::imageBackground() const {
     return isDarkTheme() ? QColor(64, 72, 86) : QColor(146, 156, 172);
 }
 
+namespace {
+constexpr int kStatsStrip = 8;
+}
+
 int BitView::rulerHeight() const {
-    return 2 * m_fontLineHeight + 6; // labels + field bands
+    return 2 * m_fontLineHeight + 6 + (m_columnStats ? kStatsStrip + 2 : 0); // labels + field bands (+ statistics)
+}
+
+void BitView::setColumnStats(std::shared_ptr<const ColumnStats> stats) {
+    const bool resize = static_cast<bool>(stats) != static_cast<bool>(m_columnStats);
+    m_columnStats = std::move(stats);
+    m_columnKinds = m_columnStats ? classifyColumns(*m_columnStats) : std::vector<ColumnKind>{};
+    if (resize) {
+        setViewportMargins(0, rulerHeight(), 0, 0);
+        const QRect vp = viewport()->geometry();
+        m_ruler->setGeometry(vp.left(), vp.top() - rulerHeight(), vp.width(), rulerHeight());
+        updateScrollBars();
+    }
+    m_ruler->update();
+}
+
+bool BitView::columnStatsShown() const {
+    return m_columnStats && m_columnStats->rowBits == m_geometry.rowBits && m_columnStats->shift == m_geometry.shift;
+}
+
+long long BitView::rulerBitAtX(int x) const {
+    if (!m_source || rowCount() == 0 || x < gutterWidth()) {
+        return -1;
+    }
+    const unsigned ub = viewUnitBits();
+    const std::uint64_t unit = unitAtX(x);
+    qreal x0 = 0, x1 = 0;
+    const std::uint64_t first = unit * ub;
+    const std::uint64_t len = std::min<std::uint64_t>(ub, m_geometry.rowBits - std::min(first, m_geometry.rowBits));
+    if (len == 0 || !fieldSpan(first, len, x0, x1) || x < x0 || x >= x1) {
+        return -1;
+    }
+    const auto k = static_cast<std::uint64_t>((x - x0) / std::max<qreal>(1e-6, (x1 - x0) / qreal(len)));
+    return static_cast<long long>(first + std::min(k, len - 1));
+}
+
+QString BitView::rulerToolTip(const QPoint& pos) const {
+    if (!columnStatsShown() || pos.y() < 2 * m_fontLineHeight + 4) {
+        return {};
+    }
+    const long long bit = rulerBitAtX(pos.x());
+    if (bit < 0 || static_cast<std::size_t>(bit) >= m_columnKinds.size()) {
+        return {};
+    }
+    const auto c = static_cast<std::size_t>(bit);
+    return tr("Bit %1: %2\nOnes: %3 %   Changes from row to row: %4 %\n(%L5 rows)")
+        .arg(bit)
+        .arg(QString::fromLatin1(columnKindName(m_columnKinds[c])))
+        .arg(100.0 * m_columnStats->ones[c], 0, 'f', 1)
+        .arg(100.0 * m_columnStats->changes[c], 0, 'f', 1)
+        .arg(m_columnStats->rows);
 }
 
 void BitView::setFields(std::vector<FieldMark> fields) {
@@ -1463,6 +1528,46 @@ void BitView::paintRuler(QPainter& p, const QRect& rect) {
         p.drawText(QPointF(x, m_ascent + 2), QString::number(u * lay.unitBits));
         if (m_format == DisplayFormat::Image) {
             p.drawLine(QPointF(x, m_fontLineHeight + 1), QPointF(x, m_fontLineHeight + 3));
+        }
+    }
+
+    // Column statistics strip
+    if (columnStatsShown()) {
+        const qreal top = 2 * m_fontLineHeight + 5;
+        const QColor base = pal.color(QPalette::Base);
+        const unsigned ub = viewUnitBits();
+        const std::uint64_t lastUnit = std::min<std::uint64_t>(units, lay.unitAtColumn(static_cast<std::uint64_t>(
+                                                                           std::max(0, horizontalScrollBar()->value() + rect.width()) / m_charWidth)) + 2);
+        for (std::uint64_t u = firstUnit; u < lastUnit; ++u) {
+            const std::uint64_t first = u * ub;
+            const std::uint64_t len = std::min<std::uint64_t>(ub, m_geometry.rowBits - std::min(first, m_geometry.rowBits));
+            qreal x0 = 0, x1 = 0;
+            if (len == 0 || !fieldSpan(first, len, x0, x1)) {
+                continue;
+            }
+            const qreal w = (x1 - x0) / qreal(len);
+            for (std::uint64_t k = 0; k < len; ++k) {
+                const std::size_t c = static_cast<std::size_t>(first + k);
+                QColor color;
+                switch (m_columnKinds[c]) {
+                case ColumnKind::Constant:
+                    color = m_columnStats->ones[c] >= 0.5f ? QColor(0x5b, 0x62, 0x70) : QColor(0xc8, 0xcd, 0xd5);
+                    break;
+                case ColumnKind::Counter:
+                    color = QColor(0x2e, 0x9d, 0x5b);
+                    break;
+                case ColumnKind::Random:
+                    color = QColor(0xd6, 0x45, 0x41);
+                    break;
+                case ColumnKind::Varying: {
+                    const double p = std::clamp<double>(m_columnStats->ones[c], 1e-9, 1 - 1e-9);
+                    const double h = -(p * std::log2(p) + (1 - p) * std::log2(1 - p));
+                    color = blend(base, QColor(0xf0, 0xa0, 0x30), 0.35 + 0.65 * h);
+                    break;
+                }
+                }
+                p.fillRect(QRectF(x0 + k * w, top, std::max<qreal>(w, 1.0), kStatsStrip), color);
+            }
         }
     }
 

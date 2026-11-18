@@ -91,6 +91,21 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   for Wireshark or tcpdump.
 
   ![IPv4 packets found in a bit stream that is 3 bits off byte alignment](docs/images/ipv4_packets.png)
+- **Sync Word Search and Align** (Tools → Framing): finds a sync word (unique word) with optional bit errors and
+  the inverted word (BPSK phase ambiguity: those frames are inverted back), then cuts the data into frames starting
+  at each sync word, one per row. Select the sync word in the data before opening the tool and it becomes the
+  pattern (or type it in binary / hex with don't-care bits). Frame length: the most common sync spacing, a fixed
+  length, or up to the next sync word (zero-padded). The report shows the spacing histogram.
+- **Frame Period Finder** (Tools → Framing): autocorrelation over a sample of the data finds the frame length
+  from bits that repeat (sync words, headers, counters) and sets the row width to it.
+- **HDLC / Bit-Stuffing Decode** (Tools → Framing): finds 0111 1110 flags, removes stuffed zeros, handles aborts,
+  checks the FCS (CRC-16 X.25/PPP or CRC-32) and opens the frames one per row.
+- **Column Statistics** (Frames → Column Statistics, Ctrl+Shift+T): how often every bit position in the rows is 1
+  and how often it changes between rows, as a colour strip under the ruler: constant bits (grey), counters
+  (green), random / scrambled bits (red), other varying bits (amber). A table lists the detected fields
+  (e.g. "Constant 0x1ACFFC1D", "Counter", "Random") and adds them as fields with one click.
+
+  ![Frames aligned on the sync word, with column statistics and the detected fields](docs/images/column_stats.png)
 - **Plugins**: more tools can be added as shared libraries in a `plugins` folder next to the executable (or in
   `BITDIGGER_PLUGIN_PATH`). Each tool declares its settings and BitDigger builds the dialog. See
   [Writing a plugin](#writing-a-plugin); `plugins/example` adds a Bit Statistics tool.
@@ -162,6 +177,10 @@ import bitdigger as bd
 def invert(bits, params, ctx):
     return 1 - bits[params["skip"]:]   # array -> new document, str -> report
 ```
+
+Settings: `bd.Int`, `bd.Bool`, `bd.Choice`, `bd.Text`, `bd.Field`, `bd.Pattern` (bit pattern, filled from the
+selected bits; `bd.parse_pattern(text)` gives `(value, care)` lists) and `bd.SaveFile` (output path with a Browse
+button).
 
 Python tools receive at most 2^31 bits (one byte per bit in memory); use a selection for larger files.
 Console commands run on the GUI thread, so a long computation blocks the window until it finishes.

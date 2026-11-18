@@ -14,6 +14,7 @@ qt_add_library(bitdigger_gui STATIC
     ConsolePanel.h ConsolePanel.cpp
     Theme.h Theme.cpp
     SelectRangeDialog.h SelectRangeDialog.cpp
+    ColumnStatsDialog.h ColumnStatsDialog.cpp
 )
 target_include_directories(bitdigger_gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(bitdigger_gui PUBLIC bitdigger_core bitdigger_tools bitdigger_python Qt6::Widgets)

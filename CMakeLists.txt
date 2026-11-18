@@ -48,6 +48,7 @@ add_subdirectory(src/app)
 add_subdirectory(plugins/example)
 add_subdirectory(plugins/coding)
 add_subdirectory(plugins/network)
+add_subdirectory(plugins/framing)
 
 if(BITDIGGER_BUILD_TESTS)
     enable_testing()

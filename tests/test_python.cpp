@@ -58,6 +58,11 @@ TEST_CASE("Python console evaluates expressions and statements", "[python]") {
     CHECK(e.execute("for i in range(3): print(i)") == "0\n1\n2\n");
     CHECK(e.execute("1/0").find("ZeroDivisionError") != std::string::npos);
     CHECK(e.execute("np.arange(3).sum()").find("3") != std::string::npos);
+    CHECK(e.execute("import bitdigger; bitdigger.parse_pattern('0x1?')") ==
+          "([0, 0, 0, 1, 0, 0, 0, 0], [1, 1, 1, 1, 0, 0, 0, 0])\n");
+    CHECK(e.execute("bitdigger.parse_pattern('01x')") == "([0, 1, 0], [1, 1, 0])\n");
+    CHECK(e.execute("bitdigger.parse_pattern('zz') is None") == "True\n");
+    CHECK(e.execute("bitdigger.Pattern('p')['type'], bitdigger.SaveFile('f')['type']") == "('pattern', 'savefile')\n");
 }
 
 TEST_CASE("Python sees the current data and can open new documents", "[python]") {

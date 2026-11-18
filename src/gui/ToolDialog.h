@@ -19,8 +19,9 @@ class ToolDialog : public QDialog {
     Q_OBJECT
 public:
     /// `input` supplies the fields and frame geometry for validation; its range is replaced by the choice here.
+    /// `selectedBits` ('0'/'1' text, may be empty) fills Pattern parameters.
     ToolDialog(const ITool& tool, const ToolInput& input, BitPos selectionStart, BitPos selectionEnd,
-               QWidget* parent = nullptr);
+               QWidget* parent = nullptr, const QString& selectedBits = {});
 
     ParamValues values() const;
     bool selectionOnly() const;
