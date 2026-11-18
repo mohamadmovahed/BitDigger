@@ -111,21 +111,21 @@ bool ProjectFile::load(const QString& dataFile, ProjectState& state, QString* er
     state.fields.clear();
     for (const QJsonValue& v : root.value("fields").toArray()) {
         const QJsonObject o = v.toObject();
-        Field f;
-        f.name = o.value("name").toString();
-        f.offset = o.value("offset").toString().toULongLong();
-        f.length = std::max<qulonglong>(1, o.value("length").toString().toULongLong());
-        f.color = QColor(o.value("color").toString());
-        if (!f.color.isValid()) {
-            f.color = Qt::darkCyan;
+        Field field;
+        field.name = o.value("name").toString();
+        field.offset = o.value("offset").toString().toULongLong();
+        field.length = std::max<qulonglong>(1, o.value("length").toString().toULongLong());
+        field.color = QColor(o.value("color").toString());
+        if (!field.color.isValid()) {
+            field.color = Qt::darkCyan;
         }
         const QString type = o.value("type").toString();
         for (FieldType t : kAllFieldTypes) {
             if (type == QLatin1String(fieldTypeName(t).data(), static_cast<qsizetype>(fieldTypeName(t).size()))) {
-                f.type = t;
+                field.type = t;
             }
         }
-        state.fields.push_back(std::move(f));
+        state.fields.push_back(std::move(field));
     }
     state.view = root.value("view").toObject();
     return true;

@@ -11,7 +11,11 @@
 
 namespace bd {
 
-/// Embedded Python interpreter (optional at build time).
+/// Embedded Python interpreter (optional).
+///
+/// The interpreter lives in a separate module (bitdigger_python.dll / .so next to the executable) that BitDigger
+/// loads at runtime. Without Python installed the module does not load and scripting is reported as not
+/// available; BitDigger itself still runs.
 ///
 /// Scripts use the "bitdigger" module (imported as bd in the console):
 ///   bd.data()                   current document as a Data object
@@ -23,8 +27,8 @@ namespace bd {
 ///   bd.select(start, length), bd.goto(pos)
 ///   @bd.tool(...)               turns a function into a tool in the Tools menu (see scripts/examples.py)
 ///
-/// The interpreter runs in the GUI process. Console commands run on the GUI thread; Python tools run on a
-/// worker thread (only one Python call runs at a time because of Python's global interpreter lock).
+/// Console commands run on the GUI thread; Python tools run on a worker thread (only one Python call runs at
+/// a time because of Python's global interpreter lock).
 class PythonEngine {
 public:
     /// Callbacks into the application. Only called from the console (GUI thread), never from tools.
@@ -38,36 +42,38 @@ public:
         std::function<void(BitPos start, std::uint64_t length)> select;
     };
 
+    virtual ~PythonEngine() = default;
+
+    /// The engine: loaded from the Python module on first use, or a stand-in that reports why it is missing.
     static PythonEngine& instance();
-
-    /// Starts the interpreter. Returns false (with a reason) when Python is not built in or not installed.
-    bool initialize(std::string* error = nullptr);
-    bool isAvailable() const { return m_available; }
+    /// Folder that holds the Python module (normally the executable's folder). Call before instance().
+    static void setModuleDirectory(const std::string& utf8Path);
+    /// True when this BitDigger was built with Python support.
     static bool isBuiltIn();
-    std::string version() const;
 
-    void setHost(Host host);
-    const Host& host() const { return m_host; }
+    /// Starts the interpreter. Returns false (with a reason) when Python is not available.
+    virtual bool initialize(std::string* error = nullptr) = 0;
+    virtual bool isAvailable() const = 0;
+    virtual std::string version() const = 0;
+
+    virtual void setHost(Host host) = 0;
+    virtual const Host& host() const = 0;
 
     /// Runs console input: an expression prints its value, statements are executed. Returns printed output.
-    std::string execute(const std::string& code);
+    virtual std::string execute(const std::string& code) = 0;
     /// Runs a script file in the console namespace.
-    std::string runFile(const std::string& path);
+    virtual std::string runFile(const std::string& path) = 0;
 
     /// Loads tool scripts (*.py) from `folders` and adds their tools to `sink`. Returns one message per file.
-    std::vector<std::string> loadToolScripts(const std::vector<std::string>& folders, ToolSink& sink);
+    virtual std::vector<std::string> loadToolScripts(const std::vector<std::string>& folders, ToolSink& sink) = 0;
 
     /// Most bits a Python tool receives at once (they are unpacked to one byte per bit).
     static constexpr std::uint64_t kMaxToolBits = std::uint64_t{1} << 31;
-
-private:
-    PythonEngine() = default;
-
-    bool m_available = false;
-    bool m_tried = false;
-    std::string m_error;
-    Host m_host;
-    void* m_savedThread = nullptr; // PyThreadState* while the GUI thread does not hold the GIL
+    /// Bump when this interface changes; the module is rejected when versions differ.
+    static constexpr int kModuleVersion = 1;
 };
+
+/// The implementation inside the Python module (also linked directly by the Python tests).
+PythonEngine& pythonEngineImpl();
 
 } // namespace bd

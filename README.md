@@ -120,8 +120,10 @@ Console commands run on the GUI thread, so a long computation blocks the window 
 
 Build requirements: Python 3.8+ development files and pybind11 (`apt install python3-dev pybind11-dev
 python3-numpy`, or `pip install pybind11 numpy` on Windows). Without them BitDigger builds without scripting
-(or pass `-DBITDIGGER_WITH_PYTHON=OFF`). On Windows Python is loaded only when available, so BitDigger also
-runs on machines without Python; scripting then shows as not available.
+(or pass `-DBITDIGGER_WITH_PYTHON=OFF`). The interpreter is in a separate module (`bitdigger_python.dll` /
+`.so` next to the executable) that is loaded at startup only if Python is installed, so BitDigger also runs on
+machines without Python; scripting then shows as not available. On Windows the matching Python version
+(the one BitDigger was built with, e.g. 3.12 64-bit) must be installed and on the `PATH`.
 
 ## Writing a plugin
 
@@ -158,7 +160,7 @@ a library was rejected.
 ```
 src/core        Pure C++ core (no Qt): bit sources, memory mapping, formats, search, sort, jobs
 src/plugin_api  Tool / plugin interface (header)
-src/python      Embedded Python (pybind11): console and Python tools
+src/python      Embedded Python (pybind11) module and its runtime loader: console and Python tools
 scripts         Python tool scripts (examples)
 src/tools       Built-in tools
 src/gui         Qt Widgets UI: BitView (virtualized view), main window, panels, dialogs

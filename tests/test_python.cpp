@@ -13,7 +13,7 @@ using namespace bd;
 namespace {
 
 PythonEngine& engine() {
-    auto& e = PythonEngine::instance();
+    auto& e = pythonEngineImpl();
     std::string error;
     static const bool ok = e.initialize(&error);
     INFO(error);

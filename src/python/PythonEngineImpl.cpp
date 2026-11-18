@@ -8,15 +8,36 @@
 #include <filesystem>
 #include <stdexcept>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 namespace py = pybind11;
 
 namespace bd {
 
 namespace {
+
+class PythonEngineImpl final : public PythonEngine {
+public:
+    bool initialize(std::string* error) override;
+    bool isAvailable() const override { return m_available; }
+    std::string version() const override;
+    void setHost(Host host) override { m_host = std::move(host); }
+    const Host& host() const override { return m_host; }
+    std::string execute(const std::string& code) override;
+    std::string runFile(const std::string& path) override;
+    std::vector<std::string> loadToolScripts(const std::vector<std::string>& folders, ToolSink& sink) override;
+
+private:
+    bool m_available = false;
+    bool m_tried = false;
+    std::string m_error;
+    Host m_host;
+    void* m_savedThread = nullptr; // PyThreadState* while the GUI thread does not hold the GIL
+};
+
+PythonEngineImpl& engineImpl() {
+    static PythonEngineImpl engine;
+    return engine;
+}
 
 // UTF-8 std::string <-> std::filesystem::path (C++20 uses char8_t for u8 strings).
 std::filesystem::path pathFromUtf8(const std::string& s) {
@@ -379,7 +400,7 @@ PYBIND11_EMBEDDED_MODULE(bitdigger, m) {
             }
         });
 
-    auto& engine = PythonEngine::instance();
+    auto& engine = engineImpl();
     m.def("data", [&engine]() {
         std::shared_ptr<const BitSource> src;
         requireHost([&] {
@@ -435,16 +456,11 @@ PYBIND11_EMBEDDED_MODULE(bitdigger, m) {
     py::exec(kPrelude, m.attr("__dict__"));
 }
 
-PythonEngine& PythonEngine::instance() {
-    static PythonEngine engine;
-    return engine;
+PythonEngine& pythonEngineImpl() {
+    return engineImpl();
 }
 
-bool PythonEngine::isBuiltIn() {
-    return true;
-}
-
-bool PythonEngine::initialize(std::string* error) {
+bool PythonEngineImpl::initialize(std::string* error) {
     if (m_tried) {
         if (error) {
             *error = m_error;
@@ -452,16 +468,6 @@ bool PythonEngine::initialize(std::string* error) {
         return m_available;
     }
     m_tried = true;
-#ifdef _WIN32
-    // BitDigger links Python as a delay-loaded DLL: check it is installed before touching any Python API.
-    if (!LoadLibraryW(BITDIGGER_PYTHON_DLL)) {
-        m_error = "Python " BITDIGGER_PYTHON_VERSION " (64-bit) is not installed or not on the PATH";
-        if (error) {
-            *error = m_error;
-        }
-        return false;
-    }
-#endif
     try {
         py::initialize_interpreter(false); // do not install Python's Ctrl+C handler
         {
@@ -486,7 +492,7 @@ bool PythonEngine::initialize(std::string* error) {
     return m_available;
 }
 
-std::string PythonEngine::version() const {
+std::string PythonEngineImpl::version() const {
     if (!m_available) {
         return {};
     }
@@ -494,11 +500,7 @@ std::string PythonEngine::version() const {
     return py::str(py::module_::import("sys").attr("version"));
 }
 
-void PythonEngine::setHost(Host host) {
-    m_host = std::move(host);
-}
-
-std::string PythonEngine::execute(const std::string& code) {
+std::string PythonEngineImpl::execute(const std::string& code) {
     if (!m_available) {
         return "Python is not available: " + m_error + "\n";
     }
@@ -510,7 +512,7 @@ std::string PythonEngine::execute(const std::string& code) {
     }
 }
 
-std::string PythonEngine::runFile(const std::string& path) {
+std::string PythonEngineImpl::runFile(const std::string& path) {
     if (!m_available) {
         return "Python is not available: " + m_error + "\n";
     }
@@ -524,7 +526,7 @@ std::string PythonEngine::runFile(const std::string& path) {
     }
 }
 
-std::vector<std::string> PythonEngine::loadToolScripts(const std::vector<std::string>& folders, ToolSink& sink) {
+std::vector<std::string> PythonEngineImpl::loadToolScripts(const std::vector<std::string>& folders, ToolSink& sink) {
     std::vector<std::string> messages;
     if (!m_available) {
         return messages;

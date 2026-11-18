@@ -35,7 +35,13 @@ catch_discover_tests(gui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen
 
 if(BITDIGGER_WITH_PYTHON)
     add_executable(python_tests test_python.cpp)
-    target_link_libraries(python_tests PRIVATE bitdigger_python Catch2::Catch2WithMain)
+    target_link_libraries(python_tests PRIVATE bitdigger_python_impl Catch2::Catch2WithMain)
     target_compile_definitions(python_tests PRIVATE BITDIGGER_SCRIPTS_DIR="${CMAKE_SOURCE_DIR}/scripts")
     catch_discover_tests(python_tests DISCOVERY_MODE PRE_TEST)
+
+    # Loads the real module from the build tree, as the application does.
+    add_executable(python_module_tests test_python_module.cpp)
+    target_link_libraries(python_module_tests PRIVATE bitdigger_python Catch2::Catch2WithMain)
+    target_compile_definitions(python_module_tests PRIVATE BITDIGGER_MODULE_DIR="${CMAKE_BINARY_DIR}/src/app")
+    catch_discover_tests(python_module_tests DISCOVERY_MODE PRE_TEST)
 endif()

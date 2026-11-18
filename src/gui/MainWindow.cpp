@@ -805,7 +805,7 @@ void MainWindow::closeDocument(int index) {
     }
 }
 
-void MainWindow::addDerivedDocument(std::shared_ptr<const BitSource> data, const QString& title,
+void MainWindow::addDerivedDocument(std::shared_ptr<const BitSource> bits, const QString& title,
                                     const QString& origin) {
     // Start from the current view settings, but without bit order / inversion: the output is already as shown.
     QJsonObject view = viewState();
@@ -816,7 +816,7 @@ void MainWindow::addDerivedDocument(std::shared_ptr<const BitSource> data, const
     auto doc = std::make_unique<Document>();
     doc->title = title;
     doc->origin = origin;
-    doc->base = std::move(data);
+    doc->base = std::move(bits);
     doc->view = view;
     addDocument(std::move(doc));
 }
@@ -1555,7 +1555,7 @@ void MainWindow::runTool(const ITool* tool) {
     const QString docTitle = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
 
     struct Output {
-        std::shared_ptr<const BitSource> data;
+        std::shared_ptr<const BitSource> bits;
         std::string report;
         std::string name;
     };
@@ -1575,7 +1575,7 @@ void MainWindow::runTool(const ITool* tool) {
         JobResult r;
         r.cancelled = control->cancelled();
         if (!r.cancelled && writer.bitCount() > 0) {
-            output->data = writer.finish(out.outputName.empty() ? name : out.outputName);
+            output->bits = writer.finish(out.outputName.empty() ? name : out.outputName);
         }
         output->report = out.report;
         output->name = out.outputName;
@@ -1590,16 +1590,16 @@ void MainWindow::runTool(const ITool* tool) {
             statusBar()->showMessage(tr("%1 cancelled").arg(toolName), 3000);
             return;
         }
-        if (output->data) {
+        if (output->bits) {
             const QString what = output->name.empty() ? toolName : QString::fromStdString(output->name);
-            addDerivedDocument(output->data, tr("%1 of %2").arg(what, docTitle),
+            addDerivedDocument(output->bits, tr("%1 of %2").arg(what, docTitle),
                                tr("%1 applied to %2").arg(toolName, docTitle));
-            statusBar()->showMessage(tr("%1: %L2 bits in %3 s").arg(toolName).arg(output->data->bitSize()).arg(seconds, 0, 'f', 1),
+            statusBar()->showMessage(tr("%1: %L2 bits in %3 s").arg(toolName).arg(output->bits->bitSize()).arg(seconds, 0, 'f', 1),
                                      5000);
         }
         if (!output->report.empty()) {
             QMessageBox::information(this, toolName, QString::fromStdString(output->report));
-        } else if (!output->data) {
+        } else if (!output->bits) {
             QMessageBox::information(this, toolName, tr("The tool produced no output."));
         }
     };
@@ -1665,6 +1665,7 @@ QStringList MainWindow::scriptFolders() const {
 }
 
 void MainWindow::setupPython() {
+    PythonEngine::setModuleDirectory(QCoreApplication::applicationDirPath().toUtf8().toStdString());
     auto& engine = PythonEngine::instance();
     std::string error;
     if (!engine.initialize(&error)) {
@@ -1685,8 +1686,8 @@ void MainWindow::setupPython() {
         }
         return fields;
     };
-    host.openData = [this](std::shared_ptr<const BitSource> data, const std::string& name) {
-        addDerivedDocument(std::move(data), QString::fromStdString(name), tr("Created from the Python console"));
+    host.openData = [this](std::shared_ptr<const BitSource> bits, const std::string& name) {
+        addDerivedDocument(std::move(bits), QString::fromStdString(name), tr("Created from the Python console"));
     };
     host.select = [this](BitPos start, std::uint64_t length) {
         m_view->selectRange(start, std::max<std::uint64_t>(length, 1));

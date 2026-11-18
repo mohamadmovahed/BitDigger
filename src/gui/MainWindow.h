@@ -139,7 +139,7 @@ private:
     void activateDocument(int index);
     int addDocument(std::unique_ptr<Document> doc);
     void closeDocument(int index);
-    void addDerivedDocument(std::shared_ptr<const BitSource> data, const QString& title, const QString& origin);
+    void addDerivedDocument(std::shared_ptr<const BitSource> bits, const QString& title, const QString& origin);
 
     // Tools
     void buildToolsMenu();
