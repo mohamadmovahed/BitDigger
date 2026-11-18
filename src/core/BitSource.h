@@ -32,7 +32,8 @@ public:
 
     virtual std::string displayName() const = 0;
 
-    std::uint64_t bitSize() const { return byteSize() * 8; }
+    /// Number of valid bits. Normally byteSize() * 8; derived data may end inside the last byte.
+    virtual std::uint64_t bitSize() const { return byteSize() * 8; }
 };
 
 /// In-memory source, used for tests and for small derived data.
@@ -64,6 +65,7 @@ public:
     TransformSource(std::shared_ptr<const BitSource> base, BitTransform transform);
 
     std::uint64_t byteSize() const override { return m_base->byteSize(); }
+    std::uint64_t bitSize() const override { return m_base->bitSize(); }
     const std::uint8_t* data() const override { return m_base->data(); }
     const std::uint8_t* byteMap() const override { return m_map.data(); }
     std::string displayName() const override { return m_base->displayName(); }

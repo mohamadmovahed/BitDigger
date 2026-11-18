@@ -23,9 +23,13 @@ endif()
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets)
 qt_standard_project_setup()
 
+set(CMAKE_POSITION_INDEPENDENT_CODE ON) # core is also linked into plugin modules
+
 add_subdirectory(src/core)
+add_subdirectory(src/tools)
 add_subdirectory(src/gui)
 add_subdirectory(src/app)
+add_subdirectory(plugins/example)
 
 if(BITDIGGER_BUILD_TESTS)
     enable_testing()

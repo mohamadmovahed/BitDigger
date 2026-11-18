@@ -4,6 +4,8 @@
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
 #include "core/FrameSort.h"
+#include "gui/ToolDialog.h"
+#include "gui/ToolRegistry.h"
 
 #define CATCH_CONFIG_RUNNER
 #include <catch2/catch_session.hpp>
@@ -12,6 +14,7 @@
 #include <QApplication>
 #include <QImage>
 #include <QFile>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -332,8 +335,48 @@ TEST_CASE("Dragging across the ruler defines a field", "[gui][fields]") {
     CHECK(resized.at(0).at(2).toULongLong() == 12);
 }
 
+TEST_CASE("ToolRegistry loads the example plugin", "[gui][plugins]") {
+    ToolRegistry registry;
+    const std::size_t builtin = registry.tools().size();
+    CHECK(builtin >= 7);
+    const QStringList messages = registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    INFO(messages.join("; ").toStdString());
+    REQUIRE(registry.tools().size() == builtin + 1);
+    const ITool* stats = registry.find("example.statistics");
+    REQUIRE(stats != nullptr);
+
+    MemorySource src({0xF0, 0x0F});
+    BitWriter writer;
+    ToolOutput out{writer, {}, {}};
+    JobControl control;
+    stats->run(ToolInput{src, 0, 16, RowGeometry{16, 8, 0}, {}}, ParamValues{}, out, control);
+    CHECK(writer.bitCount() == 0);
+    CHECK(out.report.find("Ones: 8") != std::string::npos);
+    CHECK(out.report.find("Longest run of 0s: 8") != std::string::npos);
+
+    // Loading the same folder again does not register duplicates.
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    CHECK(registry.tools().size() == builtin + 1);
+}
+
+TEST_CASE("ToolDialog builds editors from parameter definitions", "[gui][plugins]") {
+    QSettings().remove("tools/line.manchester");
+    ToolRegistry registry;
+    const ITool* tool = registry.find("line.manchester");
+    REQUIRE(tool);
+    MemorySource src({0x55});
+    const ToolInput input{src, 0, 8, RowGeometry{8, 8, 0}, {}};
+    ToolDialog dialog(*tool, input, 0, 0, nullptr);
+    const ParamValues v = dialog.values();
+    CHECK(v.integer("convention", -1) == 0);
+    CHECK(v.integer("phase", -1) == 0);
+    CHECK(v.integer("invalid", -1) == 0);
+    CHECK_FALSE(dialog.selectionOnly());
+}
+
 int main(int argc, char* argv[]) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
+    QApplication::setOrganizationName("BitDiggerTests");
     return Catch::Session().run(argc, argv);
 }

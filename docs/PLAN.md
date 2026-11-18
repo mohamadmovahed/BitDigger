@@ -156,11 +156,11 @@ class ITool {
 };
 // ToolResult = new DerivedSource and/or annotations and/or results table
 ```
-- Plugins are shared libraries found in a `plugins/` folder, loaded via `QPluginLoader`, with an ABI version check.
+- Plugins are shared libraries found in a `plugins/` folder (or `BITDIGGER_PLUGIN_PATH`), loaded with `QLibrary` through two exported C functions, with an API version check. Built-in tools use the same interface.
 - The `ParamSchema` lets the GUI build the tool's settings panel automatically, so a new tool needs no GUI code.
 - **Python bridge**: an embedded interpreter exposes `BitSource` as a NumPy array (bits or bytes) and allows Python
   tools that use the same `ITool` interface. Includes a script console.
-- Tool chains (pipelines) can be saved and replayed.
+- Tool outputs open as new document tabs, so tools can be chained by hand. Saving and replaying chains (pipelines) is still to do.
 
 ### Planned future plugins
 | Plugin | Notes |
@@ -194,7 +194,7 @@ BitDigger/
 
 ## 6. Milestones
 
-Status: M0–M4 done.
+Status: M0–M5 done.
 
 Measured search speed (4 cores, data in page cache): byte-aligned string and pattern search 440–560 MB/s;
 exact pattern at any bit 265 MB/s; ASCII strings at any bit 46 MB/s. The "≥ 1 GB/s unaligned" target in §7

@@ -20,6 +20,7 @@ struct ResultSet {
     QString description; ///< full description of the search
     QColor color = QColor(255, 196, 0);
     std::shared_ptr<const BitSource> source; ///< the data as searched (with bit order / inversion)
+    std::shared_ptr<const BitSource> base;   ///< the document's data, to match results with documents
     std::shared_ptr<ResultStore> store = std::make_shared<ResultStore>();
     StringFinderOptions strings; ///< for decoding string hits
     JobControl control;

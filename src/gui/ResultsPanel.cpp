@@ -420,9 +420,9 @@ void ResultsPanel::refreshRunning() {
     }
 }
 
-void ResultsPanel::provideMarks(BitPos from, BitPos to, std::vector<BitView::Mark>& out) const {
+void ResultsPanel::provideMarks(BitPos from, BitPos to, std::vector<BitView::Mark>& out, const BitSource* base) const {
     const ResultsTab* tab = currentTab();
-    if (!tab || !tab->showInView()) {
+    if (!tab || !tab->showInView() || (base && tab->resultSet()->base.get() != base)) {
         return;
     }
     const ResultSet& set = *tab->resultSet();
@@ -441,9 +441,9 @@ void ResultsPanel::provideMarks(BitPos from, BitPos to, std::vector<BitView::Mar
     }
 }
 
-std::optional<Hit> ResultsPanel::neighbour(BitPos cursor, int direction) {
+std::optional<Hit> ResultsPanel::neighbour(BitPos cursor, int direction, const BitSource* base) {
     ResultsTab* tab = currentTab();
-    if (!tab) {
+    if (!tab || (base && tab->resultSet()->base.get() != base)) {
         return std::nullopt;
     }
     const ResultStore& store = *tab->resultSet()->store;

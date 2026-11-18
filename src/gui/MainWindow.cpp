@@ -10,6 +10,8 @@
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
 #include "gui/SearchDialogs.h"
+#include "gui/ToolDialog.h"
+#include "gui/ToolRegistry.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -31,6 +33,10 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPlainTextEdit>
+#include <QProgressDialog>
+#include <QTabBar>
+#include <QVBoxLayout>
 #include <QMenu>
 #include <QProgressBar>
 #include <QTimer>
@@ -94,8 +100,31 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     };
 
     m_view = new BitView(this);
-    setCentralWidget(m_view);
+    m_docTabs = new QTabBar(this);
+    m_docTabs->setTabsClosable(true);
+    m_docTabs->setDocumentMode(true);
+    m_docTabs->setExpanding(false);
+    m_docTabs->setElideMode(Qt::ElideMiddle);
+    m_docTabs->hide();
+    auto* central = new QWidget(this);
+    auto* centralLayout = new QVBoxLayout(central);
+    centralLayout->setContentsMargins(0, 0, 0, 0);
+    centralLayout->setSpacing(0);
+    centralLayout->addWidget(m_docTabs);
+    centralLayout->addWidget(m_view, 1);
+    setCentralWidget(central);
     setAcceptDrops(true);
+    connect(m_docTabs, &QTabBar::currentChanged, this, [this](int index) {
+        if (index >= 0 && index != m_current) {
+            saveProject();
+            storeCurrentDocument();
+            activateDocument(index);
+        }
+    });
+    connect(m_docTabs, &QTabBar::tabCloseRequested, this, &MainWindow::closeDocument);
+
+    m_tools = std::make_unique<ToolRegistry>();
+    m_tools->loadPlugins(ToolRegistry::defaultPluginFolders());
 
     createActions();
     createToolBar();
@@ -132,6 +161,7 @@ void MainWindow::createActions() {
     QMenu* file = menuBar()->addMenu(tr("&File"));
     file->addAction(tr("&Open..."), QKeySequence::Open, this, &MainWindow::openDialog);
     m_recentMenu = file->addMenu(tr("Open &Recent"));
+    file->addAction(tr("&Save Data As..."), QKeySequence::SaveAs, this, &MainWindow::saveDataAs);
     file->addAction(tr("&Close"), QKeySequence::Close, this, &MainWindow::closeFile);
     file->addSeparator();
     file->addAction(tr("&Quit"), QKeySequence::Quit, this, &QWidget::close);
@@ -165,6 +195,10 @@ void MainWindow::createActions() {
     frames->addAction(tr("Add &Field from Selection"), this, &MainWindow::addFieldFromSelection);
     frames->addAction(tr("&Sort Frames by Fields..."), QKeySequence(tr("Ctrl+Shift+S")), this, &MainWindow::sortFrames);
     frames->addAction(tr("Show &File Order"), QKeySequence(tr("Ctrl+Shift+U")), this, &MainWindow::showFileOrder);
+
+    // Tools
+    m_toolsMenu = menuBar()->addMenu(tr("&Tools"));
+    buildToolsMenu();
 
     // View
     QMenu* view = menuBar()->addMenu(tr("&View"));
@@ -390,10 +424,22 @@ void MainWindow::createDocks() {
     addDockWidget(Qt::BottomDockWidgetArea, m_resultsDock);
     m_resultsDock->hide();
     m_view->setMarkProvider([this](BitPos from, BitPos to, std::vector<BitView::Mark>& out) {
-        m_results->provideMarks(from, to, out);
+        m_results->provideMarks(from, to, out, m_baseSource.get());
     });
     connect(m_results, &ResultsPanel::marksChanged, m_view, &BitView::refreshMarks);
     connect(m_results, &ResultsPanel::hitActivated, this, [this](BitPos pos, std::uint64_t bits) {
+        // Results belong to the document that was searched: switch to it first.
+        if (const ResultsTab* tab = m_results->currentTab(); tab && tab->resultSet()->base != m_baseSource) {
+            for (std::size_t i = 0; i < m_docs.size(); ++i) {
+                if (m_docs[i]->base == tab->resultSet()->base) {
+                    m_docTabs->setCurrentIndex(static_cast<int>(i));
+                }
+            }
+            if (tab->resultSet()->base != m_baseSource) {
+                statusBar()->showMessage(tr("The document of these results is closed"), 3000);
+                return;
+            }
+        }
         m_view->selectRange(pos, bits);
     });
     connect(m_results, &ResultsPanel::cancelRequested, this, [](const std::shared_ptr<ResultSet>& set) {
@@ -536,6 +582,7 @@ void MainWindow::saveSettings() const {
 
 void MainWindow::closeEvent(QCloseEvent* event) {
     saveProject();
+    storeCurrentDocument();
     saveSettings();
     event->accept();
 }
@@ -616,6 +663,13 @@ void MainWindow::openDialog() {
 }
 
 bool MainWindow::openFile(const QString& path) {
+    const QString absolute = QFileInfo(path).absoluteFilePath();
+    for (std::size_t i = 0; i < m_docs.size(); ++i) {
+        if (m_docs[i]->filePath == absolute) {
+            m_docTabs->setCurrentIndex(static_cast<int>(i)); // already open
+            return true;
+        }
+    }
     std::string error;
     const std::filesystem::path fsPath(path.toStdU16String());
     std::shared_ptr<const BitSource> src = FileSource::open(fsPath, &error);
@@ -624,30 +678,133 @@ bool MainWindow::openFile(const QString& path) {
                              tr("Cannot open %1:\n%2").arg(QDir::toNativeSeparators(path), QString::fromStdString(error)));
         return false;
     }
-    saveProject(); // the previous file's bookmarks
-    m_baseSource = src;
-    m_source = applyTransform(m_baseSource, m_transform);
-    m_filePath = QFileInfo(path).absoluteFilePath();
-    m_view->setSource(m_source);
+    auto doc = std::make_unique<Document>();
+    doc->title = QFileInfo(path).fileName();
+    doc->filePath = absolute;
+    doc->base = src;
+    addDocument(std::move(doc));
     loadProject();
-    setWindowTitle(tr("%1 — BitDigger").arg(QFileInfo(path).fileName()));
-    addRecentFile(m_filePath);
+    addRecentFile(absolute);
     updateStatus();
     return true;
 }
 
 void MainWindow::closeFile() {
+    if (m_current >= 0) {
+        closeDocument(m_current);
+    }
+}
+
+// ---- documents ----------------------------------------------------------------------------------
+
+void MainWindow::storeCurrentDocument() {
+    if (m_current < 0 || m_current >= static_cast<int>(m_docs.size())) {
+        return;
+    }
+    Document& d = *m_docs[static_cast<std::size_t>(m_current)];
+    d.bookmarks = m_bookmarks->bookmarks();
+    d.fields = m_fieldPanel->fields();
+    d.view = viewState();
+}
+
+int MainWindow::addDocument(std::unique_ptr<Document> doc) {
     saveProject();
-    m_view->setSource(nullptr);
-    m_source.reset();
-    m_baseSource.reset();
-    m_filePath.clear();
+    storeCurrentDocument();
+    const QString tip = doc->filePath.isEmpty() ? doc->origin : QDir::toNativeSeparators(doc->filePath);
+    const QString title = doc->title;
+    m_docs.push_back(std::move(doc));
+    const int index = static_cast<int>(m_docs.size()) - 1;
+    {
+        const QSignalBlocker block(m_docTabs);
+        m_docTabs->addTab(title);
+        m_docTabs->setTabToolTip(index, tip);
+    }
+    m_docTabs->show();
+    activateDocument(index);
+    return index;
+}
+
+void MainWindow::activateDocument(int index) {
+    m_current = index;
+    {
+        const QSignalBlocker block(m_docTabs);
+        m_docTabs->setCurrentIndex(index);
+    }
+    Document& d = *m_docs[static_cast<std::size_t>(index)];
+    m_baseSource = d.base;
+    m_filePath = d.filePath;
+    // Each document has its own bit order / inversion (restored from its view state below).
+    m_transform = {};
+    {
+        const QSignalBlocker b1(m_lsbFirstAction), b2(m_invertAction);
+        m_lsbFirstAction->setChecked(false);
+        m_invertAction->setChecked(false);
+    }
+    m_source = m_baseSource;
+    m_view->setSource(m_source);
     m_restoringProject = true;
-    m_bookmarks->clear();
-    m_fieldPanel->setFields({});
+    m_bookmarks->setBookmarks(d.bookmarks);
+    m_fieldPanel->setFields(d.fields);
+    applyViewState(d.view);
     m_restoringProject = false;
-    setWindowTitle(tr("BitDigger"));
+    updateMarks();
+    updateFieldMarks();
+    updateInspector();
+    m_view->refreshMarks();
+    setWindowTitle(tr("%1 — BitDigger").arg(d.title));
     updateStatus();
+}
+
+void MainWindow::closeDocument(int index) {
+    if (index < 0 || index >= static_cast<int>(m_docs.size())) {
+        return;
+    }
+    if (index == m_current) {
+        saveProject();
+    }
+    m_docs.erase(m_docs.begin() + index);
+    {
+        const QSignalBlocker block(m_docTabs);
+        m_docTabs->removeTab(index);
+    }
+    if (m_docs.empty()) {
+        m_current = -1;
+        m_docTabs->hide();
+        m_view->setSource(nullptr);
+        m_source.reset();
+        m_baseSource.reset();
+        m_filePath.clear();
+        m_restoringProject = true;
+        m_bookmarks->clear();
+        m_fieldPanel->setFields({});
+        m_restoringProject = false;
+        setWindowTitle(tr("BitDigger"));
+        updateStatus();
+        m_view->refreshMarks();
+        return;
+    }
+    if (index == m_current) {
+        m_current = -1; // nothing to store: the document is gone
+        activateDocument(std::min(index, static_cast<int>(m_docs.size()) - 1));
+    } else if (index < m_current) {
+        --m_current;
+    }
+}
+
+void MainWindow::addDerivedDocument(std::shared_ptr<const BitSource> data, const QString& title,
+                                    const QString& origin) {
+    // Start from the current view settings, but without bit order / inversion: the output is already as shown.
+    QJsonObject view = viewState();
+    view["lsbFirst"] = false;
+    view["invert"] = false;
+    view["cursor"] = QStringLiteral("0");
+    view["shift"] = 0;
+    auto doc = std::make_unique<Document>();
+    doc->title = title;
+    doc->origin = origin;
+    doc->base = std::move(data);
+    doc->view = view;
+    addDocument(std::move(doc));
 }
 
 void MainWindow::addRecentFile(const QString& path) {
@@ -1058,6 +1215,7 @@ void MainWindow::findPattern() {
 
 void MainWindow::startJob(std::shared_ptr<ResultSet> set, std::function<JobResult(JobControl&)> run) {
     set->source = m_source; // searched as displayed (bit order / inversion applied)
+    set->base = m_baseSource;
     set->color = hitColor(m_searchCount++);
     set->running = true;
 
@@ -1148,7 +1306,7 @@ void MainWindow::cancelJob() {
 }
 
 void MainWindow::jumpToResult(int direction) {
-    const auto hit = m_results->neighbour(m_view->selectionStart(), direction);
+    const auto hit = m_results->neighbour(m_view->selectionStart(), direction, m_baseSource.get());
     if (!hit) {
         statusBar()->showMessage(tr("No search results"), 2000);
         return;
@@ -1291,6 +1449,173 @@ void MainWindow::sortFrames() {
         statusBar()->showMessage(tr("Sorted in %1 s").arg(seconds, 0, 'f', 1), 4000);
     };
     runTask(task);
+}
+
+// ---- tools ------------------------------------------------------------------------------------------
+
+void MainWindow::buildToolsMenu() {
+    m_toolsMenu->clear();
+    std::map<QString, std::vector<const ITool*>> byCategory;
+    for (const auto& tool : m_tools->tools()) {
+        byCategory[QString::fromStdString(tool->info().category)].push_back(tool.get());
+    }
+    for (auto& [category, tools] : byCategory) {
+        QMenu* sub = m_toolsMenu->addMenu(category);
+        std::sort(tools.begin(), tools.end(), [](const ITool* a, const ITool* b) { return a->info().name < b->info().name; });
+        for (const ITool* tool : tools) {
+            QAction* a = sub->addAction(QString::fromStdString(tool->info().name) + QStringLiteral("..."), this,
+                                        [this, tool] { runTool(tool); });
+            a->setToolTip(QString::fromStdString(tool->info().description));
+        }
+        sub->setToolTipsVisible(true);
+    }
+    m_toolsMenu->addSeparator();
+    m_toolsMenu->addAction(tr("&Plugins..."), this, &MainWindow::showPlugins);
+}
+
+void MainWindow::showPlugins() {
+    QStringList lines;
+    lines << tr("Plugin folders:");
+    for (const QString& f : ToolRegistry::defaultPluginFolders()) {
+        lines << QStringLiteral("  ") + QDir::toNativeSeparators(QDir::cleanPath(f)) +
+                     (QDir(f).exists() ? QString() : tr("  (does not exist)"));
+    }
+    lines << QString() << tr("Plugins:");
+    if (m_tools->messages().isEmpty()) {
+        lines << tr("  none found");
+    }
+    for (const QString& m : m_tools->messages()) {
+        lines << QStringLiteral("  ") + m;
+    }
+    lines << QString() << tr("%n tool(s) available in total.", nullptr, static_cast<int>(m_tools->tools().size()));
+    QMessageBox box(QMessageBox::Information, tr("Plugins"), lines.join('\n'), QMessageBox::Ok, this);
+    box.setDetailedText(tr("A plugin is a shared library exporting bitdigger_plugin_api_version() and "
+                           "bitdigger_register_tools(). See src/plugin_api/BitDiggerPlugin.h and plugins/example."));
+    box.exec();
+}
+
+void MainWindow::runTool(const ITool* tool) {
+    if (!m_source || m_source->bitSize() == 0) {
+        statusBar()->showMessage(tr("Open a file first"), 3000);
+        return;
+    }
+    if (jobRunning()) {
+        statusBar()->showMessage(tr("Another task is running; cancel it first"), 3000);
+        return;
+    }
+    std::vector<FieldRef> fields;
+    for (const Field& f : m_fieldPanel->fields()) {
+        fields.push_back({f.name.toStdString(), f.offset, f.length});
+    }
+    const RowGeometry frames{m_source->bitSize(), m_view->rowBits(), m_view->shift()};
+    const ToolInput preview{*m_source, 0, m_source->bitSize(), frames, fields};
+    const SearchScope scope = scopeOf(m_view);
+    ToolDialog dialog(*tool, preview, scope.selectionStart, scope.selectionEnd, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const ParamValues params = dialog.values();
+    const BitPos begin = dialog.selectionOnly() ? scope.selectionStart : 0;
+    const BitPos end = dialog.selectionOnly() ? scope.selectionEnd : m_source->bitSize();
+    const QString toolName = QString::fromStdString(tool->info().name);
+    const QString docTitle = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
+
+    struct Output {
+        std::shared_ptr<const BitSource> data;
+        std::string report;
+        std::string name;
+    };
+    auto output = std::make_shared<Output>();
+    auto control = std::make_shared<JobControl>();
+    control->setTotal(end - begin);
+    auto task = std::make_shared<Task>();
+    task->label = toolName;
+    task->control = control.get();
+    task->owner = control;
+    task->work = [tool, source = m_source, begin, end, frames, fields, params, control, output,
+                  name = toolName.toStdString()] {
+        const ToolInput input{*source, begin, end, frames, fields};
+        BitWriter writer;
+        ToolOutput out{writer, {}, {}};
+        tool->run(input, params, out, *control);
+        JobResult r;
+        r.cancelled = control->cancelled();
+        if (!r.cancelled && writer.bitCount() > 0) {
+            output->data = writer.finish(out.outputName.empty() ? name : out.outputName);
+        }
+        output->report = out.report;
+        output->name = out.outputName;
+        return r;
+    };
+    task->done = [this, output, toolName, docTitle](const JobResult& r, double seconds) {
+        if (!r.error.empty()) {
+            QMessageBox::warning(this, toolName, QString::fromStdString(r.error));
+            return;
+        }
+        if (r.cancelled) {
+            statusBar()->showMessage(tr("%1 cancelled").arg(toolName), 3000);
+            return;
+        }
+        if (output->data) {
+            const QString what = output->name.empty() ? toolName : QString::fromStdString(output->name);
+            addDerivedDocument(output->data, tr("%1 of %2").arg(what, docTitle),
+                               tr("%1 applied to %2").arg(toolName, docTitle));
+            statusBar()->showMessage(tr("%1: %L2 bits in %3 s").arg(toolName).arg(output->data->bitSize()).arg(seconds, 0, 'f', 1),
+                                     5000);
+        }
+        if (!output->report.empty()) {
+            QMessageBox::information(this, toolName, QString::fromStdString(output->report));
+        } else if (!output->data) {
+            QMessageBox::information(this, toolName, tr("The tool produced no output."));
+        }
+    };
+    runTask(task);
+}
+
+void MainWindow::saveDataAs() {
+    if (!m_source || m_source->bitSize() == 0) {
+        return;
+    }
+    const QString path = QFileDialog::getSaveFileName(this, tr("Save Data As"),
+                                                      m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title + ".bin"
+                                                                     : QString(),
+                                                      tr("All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QMessageBox::warning(this, tr("Save Data As"), file.errorString());
+        return;
+    }
+    // Writes the bits as displayed (bit order / inversion applied). A partial last byte is padded with zeros.
+    const std::uint64_t bits = m_source->bitSize();
+    const std::uint64_t bytes = (bits + 7) / 8;
+    constexpr std::uint64_t kChunk = 1u << 20;
+    QProgressDialog progress(tr("Saving..."), tr("Cancel"), 0, static_cast<int>(bytes / kChunk + 1), this);
+    progress.setMinimumDuration(500);
+    QByteArray buffer;
+    for (std::uint64_t at = 0; at < bytes; at += kChunk) {
+        const std::uint64_t n = std::min(kChunk, bytes - at);
+        buffer.resize(static_cast<qsizetype>(n));
+        for (std::uint64_t i = 0; i < n; ++i) {
+            buffer[static_cast<qsizetype>(i)] = static_cast<char>(readByte(*m_source, at + i));
+        }
+        if (at + n == bytes && bits % 8) {
+            buffer[static_cast<qsizetype>(n - 1)] =
+                static_cast<char>(static_cast<std::uint8_t>(buffer[static_cast<qsizetype>(n - 1)]) & (0xFF00 >> (bits % 8)));
+        }
+        if (file.write(buffer) != buffer.size()) {
+            QMessageBox::warning(this, tr("Save Data As"), file.errorString());
+            return;
+        }
+        progress.setValue(static_cast<int>(at / kChunk));
+        if (progress.wasCanceled()) {
+            file.remove();
+            return;
+        }
+    }
+    statusBar()->showMessage(tr("Saved %1").arg(QDir::toNativeSeparators(path)), 4000);
 }
 
 void MainWindow::showFileOrder() {

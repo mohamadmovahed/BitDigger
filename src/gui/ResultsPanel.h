@@ -91,9 +91,10 @@ public:
     void refreshRunning();
 
     /// Search hits of the current tab in [from, to), for the view.
-    void provideMarks(BitPos from, BitPos to, std::vector<BitView::Mark>& out) const;
+    /// With `base`, only results of that document are returned.
+    void provideMarks(BitPos from, BitPos to, std::vector<BitView::Mark>& out, const BitSource* base = nullptr) const;
     /// Next (direction > 0) or previous hit of the current tab relative to `cursor`.
-    std::optional<Hit> neighbour(BitPos cursor, int direction);
+    std::optional<Hit> neighbour(BitPos cursor, int direction, const BitSource* base = nullptr);
 
 signals:
     void hitActivated(bd::BitPos pos, std::uint64_t bits);

@@ -3,6 +3,8 @@
 
 #include "core/BitSource.h"
 #include "core/DisplayFormat.h"
+#include "gui/BookmarkPanel.h"
+#include "gui/FieldPanel.h"
 #include "core/Offsets.h"
 
 #include <QJsonObject>
@@ -20,6 +22,7 @@ class QComboBox;
 class QDockWidget;
 class QLineEdit;
 class QProgressBar;
+class QTabBar;
 class QTimer;
 class QToolButton;
 class QLabel;
@@ -33,6 +36,8 @@ class BookmarkModel;
 class BookmarkPanel;
 class InspectorPanel;
 class FieldPanel;
+class ToolRegistry;
+class ITool;
 class ResultsPanel;
 struct ResultSet;
 struct JobResult;
@@ -117,6 +122,29 @@ private:
     void sortFrames();
     void showFileOrder();
     void showContextMenu(const QPoint& globalPos);
+
+    // Documents: the opened files and tool outputs, one tab each
+    struct Document {
+        QString title;
+        QString filePath; ///< empty for tool output
+        QString origin;   ///< how a tool output was made
+        std::shared_ptr<const BitSource> base;
+        // State kept while the document is not shown
+        std::vector<Bookmark> bookmarks;
+        std::vector<Field> fields;
+        QJsonObject view;
+    };
+    void storeCurrentDocument();
+    void activateDocument(int index);
+    int addDocument(std::unique_ptr<Document> doc);
+    void closeDocument(int index);
+    void addDerivedDocument(std::shared_ptr<const BitSource> data, const QString& title, const QString& origin);
+
+    // Tools
+    void buildToolsMenu();
+    void runTool(const ITool* tool);
+    void showPlugins();
+    void saveDataAs();
     void onJobTick();
     void onJobFinished();
     void cancelJob();
@@ -165,6 +193,11 @@ private:
     ResultsPanel* m_results = nullptr;
     QDockWidget* m_resultsDock = nullptr;
     std::shared_ptr<Task> m_task;
+    std::vector<std::unique_ptr<Document>> m_docs;
+    int m_current = -1;
+    QTabBar* m_docTabs = nullptr;
+    std::unique_ptr<ToolRegistry> m_tools;
+    QMenu* m_toolsMenu = nullptr;
     int m_rowBits = 128; ///< frame width, shared by all formats
     FieldPanel* m_fieldPanel = nullptr;
     QDockWidget* m_fieldDock = nullptr;

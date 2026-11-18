@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "tools/BuiltinTools.h"
+
+#include "core/Search.h"
+
+#include <algorithm>
+#include <sstream>
+
+namespace bd {
+
+namespace {
+
+constexpr std::uint64_t kProgressStep = 1u << 20;
+
+/// Calls control.advance() every kProgressStep bits; returns false when cancelled.
+class Progress {
+public:
+    explicit Progress(JobControl& control) : m_control(control) {}
+    bool step(std::uint64_t bits = 1) {
+        m_pending += bits;
+        if (m_pending >= kProgressStep) {
+            m_control.advance(m_pending);
+            m_pending = 0;
+            return !m_control.cancelled();
+        }
+        return true;
+    }
+    ~Progress() { m_control.advance(m_pending); }
+
+private:
+    JobControl& m_control;
+    std::uint64_t m_pending = 0;
+};
+
+ParamDef choice(std::string id, std::string label, std::vector<std::string> choices, std::int64_t def = 0,
+                std::string tooltip = {}) {
+    ParamDef p;
+    p.id = std::move(id);
+    p.label = std::move(label);
+    p.type = ParamDef::Type::Choice;
+    p.choices = std::move(choices);
+    p.defaultValue = def;
+    p.tooltip = std::move(tooltip);
+    return p;
+}
+
+ParamDef integer(std::string id, std::string label, std::int64_t def, std::int64_t min, std::int64_t max,
+                 std::string tooltip = {}) {
+    ParamDef p;
+    p.id = std::move(id);
+    p.label = std::move(label);
+    p.type = ParamDef::Type::Integer;
+    p.defaultValue = def;
+    p.min = min;
+    p.max = max;
+    p.tooltip = std::move(tooltip);
+    return p;
+}
+
+ParamDef boolean(std::string id, std::string label, bool def, std::string tooltip = {}) {
+    ParamDef p;
+    p.id = std::move(id);
+    p.label = std::move(label);
+    p.type = ParamDef::Type::Boolean;
+    p.defaultValue = def ? 1 : 0;
+    p.tooltip = std::move(tooltip);
+    return p;
+}
+
+// ---- Differential / NRZ-I -----------------------------------------------------------------------
+
+class DifferentialTool : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"line.differential", "Differential / NRZ-I", "Line Codes",
+                "Decode: each output bit says whether the input level changed. Encode: the inverse. "
+                "Covers differential coding, NRZ-M (change = 1) and NRZ-S / USB (change = 0)."};
+    }
+    std::vector<ParamDef> params() const override {
+        return {choice("mode", "Mode", {"Decode", "Encode"}),
+                choice("change", "A level change means", {"1 (NRZ-M, differential)", "0 (NRZ-S, USB)"}),
+                integer("initial", "Level before the first bit", 0, 0, 1)};
+    }
+    void run(const ToolInput& in, const ParamValues& p, ToolOutput& out, JobControl& control) const override {
+        const bool encode = p.integer("mode") == 1;
+        const bool changeIsZero = p.integer("change") == 1;
+        bool level = p.flag("initial");
+        BitReader r(in.source, in.begin, in.end);
+        Progress progress(control);
+        while (!r.atEnd() && progress.step()) {
+            const bool b = r.readBit();
+            if (!encode) {
+                out.bits.writeBit((b != level) != changeIsZero);
+                level = b;
+            } else {
+                if (b != changeIsZero) {
+                    level = !level;
+                }
+                out.bits.writeBit(level);
+            }
+        }
+    }
+};
+
+// ---- Manchester ---------------------------------------------------------------------------------
+
+class ManchesterTool : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"line.manchester", "Manchester Decode", "Line Codes",
+                "Decodes each pair of input bits (half-bit cells) into one data bit. Pairs 00 and 11 are invalid "
+                "and are counted in the report; try the other start bit if many pairs are invalid."};
+    }
+    std::vector<ParamDef> params() const override {
+        return {choice("convention", "Convention",
+                       {"IEEE 802.3 (01 = 1, 10 = 0)", "G.E. Thomas (10 = 1, 01 = 0)",
+                        "Differential (no transition at cell start = 1)"}),
+                integer("phase", "Start at input bit", 0, 0, 1, "Which half-bit the first cell starts on"),
+                choice("invalid", "Invalid pair (00 / 11)", {"Output 0", "Skip it", "Stop decoding"})};
+    }
+    void run(const ToolInput& in, const ParamValues& p, ToolOutput& out, JobControl& control) const override {
+        const auto convention = p.integer("convention");
+        const auto invalidMode = p.integer("invalid");
+        BitReader r(in.source, in.begin + static_cast<BitPos>(p.integer("phase")), in.end);
+        Progress progress(control);
+        std::uint64_t invalid = 0;
+        BitPos firstInvalid = 0;
+        bool previousHalf = false;
+        bool first = true;
+        while (r.remaining() >= 2 && progress.step(2)) {
+            const BitPos at = r.position();
+            const bool a = r.readBit();
+            const bool b = r.readBit();
+            if (a == b) {
+                if (invalid++ == 0) {
+                    firstInvalid = at;
+                }
+                if (invalidMode == 2) {
+                    break;
+                }
+                if (invalidMode == 0) {
+                    out.bits.writeBit(false);
+                }
+                previousHalf = b;
+                continue;
+            }
+            bool bit = false;
+            switch (convention) {
+            case 0:
+                bit = !a && b;
+                break;
+            case 1:
+                bit = a && !b;
+                break;
+            default:
+                bit = first ? true : (a == previousHalf); // no transition at the cell boundary = 1
+                break;
+            }
+            first = false;
+            previousHalf = b;
+            out.bits.writeBit(bit);
+        }
+        std::ostringstream report;
+        report << "Decoded " << out.bits.bitCount() << " bits.";
+        if (invalid) {
+            report << "\n" << invalid << " invalid pairs (00 or 11); the first at input bit " << firstInvalid << ".";
+        }
+        out.report = report.str();
+    }
+};
+
+// ---- Extract field ------------------------------------------------------------------------------
+
+class ExtractFieldTool : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"frames.extract", "Extract Field from Frames", "Frames",
+                "Concatenates one field from every frame (row) into a new bit stream, e.g. to collect the "
+                "payload of each frame."};
+    }
+    std::vector<ParamDef> params() const override {
+        ParamDef field;
+        field.id = "field";
+        field.label = "Field";
+        field.type = ParamDef::Type::Field;
+        return {field, boolean("padBytes", "Pad each field to whole bytes", false,
+                               "Adds zero bits after each field so every field starts on a byte")};
+    }
+    std::string validate(const ParamValues& p, const ToolInput& in) const override {
+        const auto i = static_cast<std::size_t>(p.integer("field", -1));
+        if (in.fields.empty()) {
+            return "Define a field first (drag across the ruler).";
+        }
+        if (i >= in.fields.size()) {
+            return "Choose a field.";
+        }
+        if (in.fields[i].offset + in.fields[i].length > in.frames.rowBits) {
+            return "The field does not fit in the current frame width.";
+        }
+        return {};
+    }
+    void run(const ToolInput& in, const ParamValues& p, ToolOutput& out, JobControl& control) const override {
+        const FieldRef& f = in.fields.at(static_cast<std::size_t>(p.integer("field")));
+        const bool pad = p.flag("padBytes");
+        const RowGeometry& g = in.frames;
+        std::uint64_t frame = g.rowOf(in.begin);
+        if (g.rowStart(frame) < in.begin) {
+            ++frame;
+        }
+        std::uint64_t count = 0;
+        Progress progress(control);
+        for (; g.rowStart(frame) + f.offset + f.length <= in.end; ++frame) {
+            BitReader r(in.source, g.rowStart(frame) + f.offset, g.rowStart(frame) + f.offset + f.length);
+            while (!r.atEnd()) {
+                out.bits.writeBit(r.readBit());
+            }
+            if (pad) {
+                while (out.bits.bitCount() % 8) {
+                    out.bits.writeBit(false);
+                }
+            }
+            ++count;
+            if (!progress.step(g.rowBits)) {
+                return;
+            }
+        }
+        out.report = "Extracted \"" + f.name + "\" from " + std::to_string(count) + " frames.";
+        out.outputName = f.name;
+    }
+};
+
+// ---- Decimate -----------------------------------------------------------------------------------
+
+class DecimateTool : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"bits.decimate", "Keep Every N-th Unit", "Bits",
+                "Splits the bits into units and keeps one unit out of every N, e.g. one channel of a "
+                "time-multiplexed stream or every second bit of an oversampled signal."};
+    }
+    std::vector<ParamDef> params() const override {
+        return {integer("unit", "Unit size (bits)", 1, 1, 4096), integer("every", "Keep 1 unit out of every", 2, 1, 1'000'000),
+                integer("first", "Start with unit", 0, 0, 999'999, "0 = keep the first unit")};
+    }
+    std::string validate(const ParamValues& p, const ToolInput&) const override {
+        return p.integer("first") >= p.integer("every") ? "\"Start with unit\" must be smaller than N." : std::string();
+    }
+    void run(const ToolInput& in, const ParamValues& p, ToolOutput& out, JobControl& control) const override {
+        const auto unit = static_cast<std::uint64_t>(p.integer("unit"));
+        const auto every = static_cast<std::uint64_t>(p.integer("every"));
+        const auto first = static_cast<std::uint64_t>(p.integer("first"));
+        BitReader r(in.source, in.begin, in.end);
+        Progress progress(control);
+        for (std::uint64_t index = 0; r.remaining() >= unit; ++index) {
+            const bool keep = index % every == first;
+            for (std::uint64_t i = 0; i < unit; ++i) {
+                const bool b = r.readBit();
+                if (keep) {
+                    out.bits.writeBit(b);
+                }
+            }
+            if (!progress.step(unit)) {
+                return;
+            }
+        }
+    }
+};
+
+// ---- Block interleaver --------------------------------------------------------------------------
+
+class BlockInterleaveTool : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"bits.block_interleave", "Block Interleave / Deinterleave", "Bits",
+                "Treats each block of rows x columns bits as a matrix. Interleave writes row by row and reads "
+                "column by column; deinterleave does the inverse. A last incomplete block is copied unchanged."};
+    }
+    std::vector<ParamDef> params() const override {
+        return {choice("direction", "Direction", {"Deinterleave", "Interleave"}),
+                integer("rows", "Rows", 8, 1, 1 << 20), integer("columns", "Columns", 8, 1, 1 << 20)};
+    }
+    std::string validate(const ParamValues& p, const ToolInput&) const override {
+        return p.integer("rows") * p.integer("columns") > (std::int64_t{1} << 28) ? "Block too large." : std::string();
+    }
+    void run(const ToolInput& in, const ParamValues& p, ToolOutput& out, JobControl& control) const override {
+        const auto rows = static_cast<std::uint64_t>(p.integer("rows"));
+        const auto cols = static_cast<std::uint64_t>(p.integer("columns"));
+        const bool interleave = p.integer("direction") == 1;
+        const std::uint64_t block = rows * cols;
+        std::vector<std::uint8_t> bits(static_cast<std::size_t>(block));
+        BitReader r(in.source, in.begin, in.end);
+        Progress progress(control);
+        while (r.remaining() >= block) {
+            for (auto& b : bits) {
+                b = r.readBit();
+            }
+            // Interleave: input index = row * cols + col, output in column order.
+            // Deinterleave: input in column order (index = col * rows + row), output row order.
+            for (std::uint64_t i = 0; i < block; ++i) {
+                const std::uint64_t row = interleave ? i % rows : i / cols;
+                const std::uint64_t col = interleave ? i / rows : i % cols;
+                out.bits.writeBit(bits[static_cast<std::size_t>(interleave ? row * cols + col : col * rows + row)]);
+            }
+            if (!progress.step(block)) {
+                return;
+            }
+        }
+        while (!r.atEnd()) {
+            out.bits.writeBit(r.readBit());
+        }
+    }
+};
+
+// ---- Reverse groups -----------------------------------------------------------------------------
+
+class ReverseGroupsTool : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"bits.reverse", "Reverse Bit Order in Groups", "Bits",
+                "Reverses the order of the bits inside every group of N bits (e.g. N = 16 for 16-bit words sent "
+                "LSB first). A shorter last group is copied unchanged."};
+    }
+    std::vector<ParamDef> params() const override { return {integer("group", "Group size (bits)", 8, 2, 64)}; }
+    void run(const ToolInput& in, const ParamValues& p, ToolOutput& out, JobControl& control) const override {
+        const auto n = static_cast<unsigned>(p.integer("group"));
+        BitReader r(in.source, in.begin, in.end);
+        Progress progress(control);
+        while (r.remaining() >= n) {
+            std::uint64_t v = 0;
+            for (unsigned i = 0; i < n; ++i) {
+                v |= static_cast<std::uint64_t>(r.readBit()) << i; // first bit becomes the least significant
+            }
+            out.bits.writeBits(v, n);
+            if (!progress.step(n)) {
+                return;
+            }
+        }
+        while (!r.atEnd()) {
+            out.bits.writeBit(r.readBit());
+        }
+    }
+};
+
+// ---- XOR with pattern ---------------------------------------------------------------------------
+
+class XorTool : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"bits.xor", "XOR with Pattern", "Bits",
+                "XORs the data with a repeating key, e.g. to remove a fixed whitening sequence."};
+    }
+    std::vector<ParamDef> params() const override {
+        ParamDef key;
+        key.id = "key";
+        key.label = "Key";
+        key.type = ParamDef::Type::Text;
+        key.defaultText = "FF";
+        key.tooltip = "Hex digits, or binary digits when the format is Binary";
+        return {key, choice("format", "Key format", {"Hex", "Binary"}),
+                boolean("perFrame", "Restart the key at every frame", false)};
+    }
+    std::string validate(const ParamValues& p, const ToolInput&) const override {
+        std::string error;
+        return pattern(p, &error) ? std::string() : error;
+    }
+    void run(const ToolInput& in, const ParamValues& p, ToolOutput& out, JobControl& control) const override {
+        const BitPattern key = *pattern(p, nullptr);
+        const bool perFrame = p.flag("perFrame");
+        BitReader r(in.source, in.begin, in.end);
+        Progress progress(control);
+        std::size_t k = 0;
+        while (!r.atEnd()) {
+            const BitPos pos = r.position();
+            if (perFrame && pos >= in.frames.shift && (pos - in.frames.shift) % in.frames.rowBits == 0) {
+                k = 0;
+            }
+            out.bits.writeBit(r.readBit() != (key.value[k] != 0));
+            k = (k + 1) % key.size();
+            if (!progress.step()) {
+                return;
+            }
+        }
+    }
+
+private:
+    static std::optional<BitPattern> pattern(const ParamValues& p, std::string* error) {
+        const std::string text = p.text("key");
+        return p.integer("format") == 1 ? parseBinaryPattern(text, error) : parseHexPattern(text, error);
+    }
+};
+
+} // namespace
+
+void registerBuiltinTools(ToolSink& sink) {
+    sink.add(std::make_unique<DifferentialTool>());
+    sink.add(std::make_unique<ManchesterTool>());
+    sink.add(std::make_unique<ExtractFieldTool>());
+    sink.add(std::make_unique<DecimateTool>());
+    sink.add(std::make_unique<BlockInterleaveTool>());
+    sink.add(std::make_unique<ReverseGroupsTool>());
+    sink.add(std::make_unique<XorTool>());
+}
+
+} // namespace bd

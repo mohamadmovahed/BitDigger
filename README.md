@@ -7,7 +7,7 @@ BitDigger memory-maps files of any size (tested with 100 GB) and shows them as a
 of any number of bits — useful for finding frame structure in captured bit streams.
 Search, sort, BCD, descramblers, Viterbi decoding and a plugin system are planned; see [docs/PLAN.md](docs/PLAN.md).
 
-## Current features (milestones 0–4)
+## Current features (milestones 0–5)
 
 - Opens files of any size instantly (read-only memory mapping, 64-bit offsets throughout).
 - One display format at a time: **Image, Binary, Hex, Octal, ASCII, BCD** (`Ctrl+1` … `Ctrl+6`).
@@ -41,6 +41,14 @@ Search, sort, BCD, descramblers, Viterbi decoding and a plugin system are planne
   sorts run in the background and spill to temporary files (external merge sort): ~54 million frames sort in
   under a minute on 4 cores; temporary disk use is about 48 bytes per frame.
 - Right-click menu: copy, add bookmark, add field, sort, inspect.
+- **Tools** menu: tools run in the background on the whole data or the selection; their output opens as a new
+  **document tab** you can view, search, sort and run more tools on (File → Save Data As writes it to a file).
+  Built in: Differential / NRZ-I (decode and encode), Manchester (IEEE 802.3, G.E. Thomas, differential),
+  Extract Field from Frames, Keep Every N-th Unit, Block Interleave / Deinterleave, Reverse Bit Order in
+  Groups, XOR with Pattern.
+- **Plugins**: more tools can be added as shared libraries in a `plugins` folder next to the executable (or in
+  `BITDIGGER_PLUGIN_PATH`). Each tool declares its settings and BitDigger builds the dialog. See
+  [Writing a plugin](#writing-a-plugin); `plugins/example` adds a Bit Statistics tool.
 - Grouping (space every N bits) and bit shift (start rows at any bit) for frame alignment.
 - Column ruler, offset gutter as hex byte offset, decimal bit offset or row number.
 - Keyboard and mouse selection, click the gutter to select a row; selection length and value in the status bar.
@@ -77,11 +85,44 @@ build\release\src\app\BitDigger.exe
 
 `cpack --config build/release/CPackConfig.cmake` creates a ZIP with the Qt runtime included.
 
+## Writing a plugin
+
+A plugin is a shared library with two exported functions (see `src/plugin_api/BitDiggerPlugin.h`):
+
+```cpp
+#include "plugin_api/BitDiggerPlugin.h"
+
+class InvertTool : public bd::ITool {
+public:
+    bd::ToolInfo info() const override {
+        return {"my.invert", "Invert Every Bit", "My Tools", "Outputs the inverse of each input bit."};
+    }
+    std::vector<bd::ParamDef> params() const override { return {}; } // settings shown in the dialog
+    void run(const bd::ToolInput& in, const bd::ParamValues&, bd::ToolOutput& out,
+             bd::JobControl& control) const override {
+        bd::BitReader r(in.source, in.begin, in.end);
+        while (!r.atEnd() && !control.cancelled()) {
+            out.bits.writeBit(!r.readBit());
+        }
+    }
+};
+
+BD_PLUGIN_EXPORT int bitdigger_plugin_api_version() { return bd::kPluginApiVersion; }
+BD_PLUGIN_EXPORT void bitdigger_register_tools(bd::ToolSink& sink) { sink.add(std::make_unique<InvertTool>()); }
+```
+
+Build it like `plugins/example` (a CMake `MODULE` library linked to `bitdigger_plugin_api`) with the same
+compiler as BitDigger, and copy it into the `plugins` folder. **Tools → Plugins** lists what was loaded and why
+a library was rejected.
+
 ## Layout
 
 ```
-src/core   Pure C++ core (no Qt): bit sources, memory mapping, formats, layout
-src/gui    Qt Widgets UI: BitView (virtualized view), main window, dialogs
+src/core        Pure C++ core (no Qt): bit sources, memory mapping, formats, search, sort, jobs
+src/plugin_api  Tool / plugin interface (header)
+src/tools       Built-in tools
+src/gui         Qt Widgets UI: BitView (virtualized view), main window, panels, dialogs
+plugins/example Example external plugin (Bit Statistics)
 src/app    Executable entry point
 tests      Catch2 unit tests and offscreen GUI tests
 docs       Project plan
