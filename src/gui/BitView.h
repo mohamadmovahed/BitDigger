@@ -6,6 +6,7 @@
 #include "core/FrameSort.h"
 #include "core/Offsets.h"
 #include "core/RowLayout.h"
+#include "core/Selection.h"
 #include "core/ScrollMapper.h"
 
 #include <QAbstractScrollArea>
@@ -112,6 +113,18 @@ public:
     void goTo(BitPos pos, bool extendSelection = false);
 
     BitPos cursor() const { return m_cursor; }
+
+    /// Linear (start to end), whole Rows, or a Columns block. Alt+drag selects columns.
+    void setSelectionMode(SelectionMode mode);
+    SelectionMode selectionMode() const { return m_selectionMode; }
+    /// The current selection in the current mode.
+    BitSelection selection() const;
+    void selectRows(std::uint64_t firstRow, std::uint64_t lastRow);
+    void selectColumns(std::uint64_t firstRow, std::uint64_t lastRow, std::uint64_t column, std::uint64_t bits);
+    std::uint64_t displayRowCount() const { return rowCount(); }
+    /// Display row of a bit position.
+    std::uint64_t displayRowOf(BitPos pos) const { return rowOfPos(pos); }
+    const RowGeometry& geometry() const { return m_geometry; }
     /// Selected bit range [first, last) (always contains at least the cursor unit when data is present).
     BitPos selectionStart() const;
     BitPos selectionEnd() const;
@@ -126,6 +139,7 @@ signals:
     void zoomChanged(int pointSize);
     void pixelSizeChanged(int size);
     void rowOrderChanged();
+    void selectionModeChanged(bd::SelectionMode mode);
     /// Dragging across the ruler defines a new field (bit offset and length inside the frame).
     void fieldCreated(std::uint64_t offset, std::uint64_t length);
     /// A field's edge was dragged on the ruler.
@@ -167,6 +181,8 @@ private:
     void paintCursor(QPainter& p);
     void paintMarks(QPainter& p);
     void paintMarkRow(QPainter& p, const std::vector<Mark>& marks, std::uint64_t row);
+    /// Selected units [u0, u1] of a display row, in bit order; false when the row has none.
+    bool selectedUnits(const BitSelection& sel, std::uint64_t row, std::uint64_t& u0, std::uint64_t& u1) const;
 
     // Display rows -> frames (identity unless sorted).
     std::uint64_t rowCount() const;
@@ -240,6 +256,7 @@ private:
     BcdTable m_bcdTable = makeBcdTable(BcdOptions{});
     std::vector<Mark> m_marks;
     std::shared_ptr<const FrameOrder> m_order;
+    SelectionMode m_selectionMode = SelectionMode::Linear;
     std::vector<FieldMark> m_fields;
     enum class RulerDrag { None, Create, Resize };
     RulerDrag m_rulerDrag = RulerDrag::None;

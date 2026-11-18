@@ -123,3 +123,49 @@ TEST_CASE("TempArray spills to a mapped file", "[sort]") {
     }
     CHECK(a[99'999] == 299'997);
 }
+
+#include "core/Selection.h"
+
+TEST_CASE("Selection segments for linear, rows and columns", "[selection]") {
+    const RowGeometry g{100, 10, 0}; // 10 rows of 10 bits
+    std::vector<std::pair<BitPos, std::uint64_t>> segs;
+    auto collect = [&](BitPos p, std::uint64_t b) {
+        segs.emplace_back(p, b);
+        return true;
+    };
+
+    BitSelection lin{SelectionMode::Linear, 13, 37};
+    forEachSegment(lin, g, nullptr, collect);
+    CHECK(segs == std::vector<std::pair<BitPos, std::uint64_t>>{{13, 24}});
+
+    segs.clear();
+    BitSelection rows;
+    rows.mode = SelectionMode::Rows;
+    rows.firstRow = 2;
+    rows.lastRow = 4;
+    forEachSegment(rows, g, nullptr, collect);
+    CHECK(segs == std::vector<std::pair<BitPos, std::uint64_t>>{{20, 30}});
+    CHECK(selectedBits(rows, g, nullptr) == 30);
+
+    segs.clear();
+    BitSelection cols;
+    cols.mode = SelectionMode::Columns;
+    cols.firstRow = 1;
+    cols.lastRow = 3;
+    cols.column = 4;
+    cols.columnBits = 3;
+    forEachSegment(cols, g, nullptr, collect);
+    CHECK(segs == std::vector<std::pair<BitPos, std::uint64_t>>{{14, 3}, {24, 3}, {34, 3}});
+    CHECK(selectedBits(cols, g, nullptr) == 9);
+
+    segs.clear();
+    const RowGeometry shortLast{95, 10, 0}; // last row has 5 bits
+    BitSelection tail;
+    tail.mode = SelectionMode::Columns;
+    tail.firstRow = 9;
+    tail.lastRow = 9;
+    tail.column = 3;
+    tail.columnBits = 4;
+    forEachSegment(tail, shortLast, nullptr, collect);
+    CHECK(segs == std::vector<std::pair<BitPos, std::uint64_t>>{{93, 2}}); // clipped to the short row
+}

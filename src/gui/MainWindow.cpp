@@ -14,6 +14,7 @@
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
 #include "gui/SearchDialogs.h"
+#include "gui/SelectRangeDialog.h"
 #include "gui/ToolDialog.h"
 #include "gui/Theme.h"
 #include "gui/ToolRegistry.h"
@@ -180,6 +181,9 @@ void MainWindow::createActions() {
     // Edit
     QMenu* edit = menuBar()->addMenu(tr("&Edit"));
     m_act["copy"] = edit->addAction(tr("&Copy"), QKeySequence::Copy, this, &MainWindow::copySelection);
+    m_act["new-tab"] = edit->addAction(tr("Copy Selection to &New Tab"), QKeySequence(tr("Ctrl+Shift+N")), this,
+                                       &MainWindow::selectionToNewTab);
+    m_act["new-tab"]->setToolTip(tr("Open the selected bits (linear, rows or columns) as a new document  (Ctrl+Shift+N)"));
     QMenu* copyAs = createCopyMenu(edit);
     copyAs->setTitle(tr("Copy &As"));
     edit->addMenu(copyAs);
@@ -193,6 +197,30 @@ void MainWindow::createActions() {
         m_act[name]->setCheckable(true);
         modes->addAction(m_act[name]);
     }
+    // Selection modes
+    QMenu* selMenu = edit->addMenu(tr("Selection &Mode"));
+    auto* selModes = new QActionGroup(this);
+    const std::tuple<const char*, SelectionMode, QString, QString> selItems[] = {
+        {"sel-linear", SelectionMode::Linear, tr("&Linear (start to end)"), tr("Select bits from start to end")},
+        {"sel-rows", SelectionMode::Rows, tr("&Rows"), tr("Select whole rows")},
+        {"sel-columns", SelectionMode::Columns, tr("&Columns"),
+         tr("Select the same bit columns in a range of rows (also: Alt+drag)")},
+    };
+    for (const auto& [name, mode, label, tip] : selItems) {
+        QAction* a = selMenu->addAction(label, this, [this, mode = mode] { m_view->setSelectionMode(mode); });
+        a->setCheckable(true);
+        a->setToolTip(tip);
+        a->setChecked(mode == SelectionMode::Linear);
+        selModes->addAction(a);
+        m_act[name] = a;
+    }
+    connect(m_view, &BitView::selectionModeChanged, this, [this](SelectionMode mode) {
+        const char* name = mode == SelectionMode::Rows ? "sel-rows" : mode == SelectionMode::Columns ? "sel-columns" : "sel-linear";
+        m_act[name]->setChecked(true);
+    });
+    m_act["sel-range"] = edit->addAction(tr("Select R&ange..."), QKeySequence(tr("Ctrl+L")), this,
+                                         &MainWindow::selectRangeDialog);
+    m_act["sel-range"]->setToolTip(tr("Type the start and end of the selection  (Ctrl+L)"));
     m_act["select"]->setChecked(true);
     m_act["select"]->setToolTip(tr("Select tool: drag to select bits  (V)"));
     m_act["hand"]->setToolTip(tr("Hand tool: drag to move the view  (H)\nTip: hold Space or drag with the middle button "
@@ -330,6 +358,11 @@ void MainWindow::createToolBar() {
     main->addSeparator();
     main->addAction(m_act.at("select"));
     main->addAction(m_act.at("hand"));
+    main->addSeparator();
+    main->addAction(m_act.at("sel-linear"));
+    main->addAction(m_act.at("sel-rows"));
+    main->addAction(m_act.at("sel-columns"));
+    add("sel-range");
     main->addSeparator();
     // Copy with a dropdown of formats
     auto* copyButton = new QToolButton(main);
@@ -1003,6 +1036,10 @@ QMenu* MainWindow::createCopyMenu(QWidget* parent) {
         }
         menu->addAction(label, this, [this, f = format] { copyAs(f); });
     }
+    if (const auto it = m_act.find("new-tab"); it != m_act.end()) {
+        menu->addSeparator();
+        menu->addAction(it->second); // shared action, so Ctrl+Shift+N stays unambiguous
+    }
     return menu;
 }
 
@@ -1011,25 +1048,44 @@ void MainWindow::copyAs(CopyFormat format) {
         return;
     }
     constexpr std::size_t kMaxChars = 64u << 20; // keep the clipboard reasonable
-    const BitPos s = m_view->selectionStart();
-    const std::uint64_t bits = m_view->selectionEnd() - s;
+    if (format == CopyFormat::NewTab) {
+        selectionToNewTab();
+        return;
+    }
+    if (format == CopyFormat::Displayed) {
+        copySelection();
+        return;
+    }
+    // Rows / columns selections are gathered into one bit stream first.
+    std::shared_ptr<const BitSource> from = m_source;
+    BitPos s = m_view->selectionStart();
+    std::uint64_t bits = m_view->selectionEnd() - s;
+    if (m_view->selectionMode() != SelectionMode::Linear && format != CopyFormat::Offset && format != CopyFormat::ViewImage) {
+        from = selectedBitsSource(std::uint64_t{kMaxChars} * 8);
+        if (!from) {
+            statusBar()->showMessage(tr("Selection too large to copy; use Copy to New Tab"), 4000);
+            return;
+        }
+        s = 0;
+        bits = from->bitSize();
+    }
     bool truncated = false;
     std::string text;
     switch (format) {
     case CopyFormat::Displayed:
-        copySelection();
+    case CopyFormat::NewTab:
         return;
     case CopyFormat::Binary:
-        text = bitsAsBinary(*m_source, s, bits, kMaxChars, &truncated);
+        text = bitsAsBinary(*from, s, bits, kMaxChars, &truncated);
         break;
     case CopyFormat::Hex:
-        text = bitsAsHex(*m_source, s, bits, kMaxChars, &truncated);
+        text = bitsAsHex(*from, s, bits, kMaxChars, &truncated);
         break;
     case CopyFormat::CArray:
-        text = bitsAsCArray(*m_source, s, bits, kMaxChars, &truncated);
+        text = bitsAsCArray(*from, s, bits, kMaxChars, &truncated);
         break;
     case CopyFormat::Base64:
-        text = bitsAsBase64(*m_source, s, bits, kMaxChars, &truncated);
+        text = bitsAsBase64(*from, s, bits, kMaxChars, &truncated);
         break;
     case CopyFormat::Offset: {
         const BitPos c = m_view->cursor();
@@ -1051,6 +1107,117 @@ void MainWindow::copyAs(CopyFormat format) {
         message += tr("; the last byte is padded with zero bits");
     }
     statusBar()->showMessage(message, 5000);
+}
+
+std::shared_ptr<const BitSource> MainWindow::selectedBitsSource(std::uint64_t maxBits) const {
+    const BitSelection sel = m_view->selection();
+    const RowGeometry& g = m_view->geometry();
+    if (selectedBits(sel, g, m_view->rowOrder().get()) > maxBits) {
+        return nullptr;
+    }
+    BitWriter writer;
+    forEachSegment(sel, g, m_view->rowOrder().get(), [&](BitPos pos, std::uint64_t bits) {
+        while (bits > 0) {
+            const auto n = static_cast<unsigned>(std::min<std::uint64_t>(bits, 64));
+            writer.writeBits(readBits(*m_source, pos, n), n);
+            pos += n;
+            bits -= n;
+        }
+        return true;
+    });
+    return writer.finish("selection");
+}
+
+void MainWindow::selectionToNewTab() {
+    if (!m_source || m_source->bitSize() == 0) {
+        return;
+    }
+    const BitSelection sel = m_view->selection();
+    const RowGeometry geometry = m_view->geometry();
+    const std::shared_ptr<const FrameOrder> order = m_view->rowOrder();
+    const std::uint64_t total = selectedBits(sel, geometry, order.get());
+    if (total == 0) {
+        return;
+    }
+    const QString docTitle = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
+    QString what;
+    switch (sel.mode) {
+    case SelectionMode::Linear:
+        what = tr("bits %L1–%L2").arg(sel.start).arg(sel.end - 1);
+        break;
+    case SelectionMode::Rows:
+        what = tr("rows %L1–%L2").arg(sel.firstRow).arg(sel.lastRow);
+        break;
+    case SelectionMode::Columns:
+        what = tr("rows %L1–%L2, bits %L3–%L4").arg(sel.firstRow).arg(sel.lastRow).arg(sel.column).arg(sel.column + sel.columnBits - 1);
+        break;
+    }
+    // A block of columns keeps its shape: its rows become rows of the new document.
+    const std::uint64_t newRowBits = sel.mode == SelectionMode::Columns ? sel.columnBits : m_view->rowBits();
+
+    auto output = std::make_shared<std::shared_ptr<const BitSource>>();
+    auto control = std::make_shared<JobControl>();
+    control->setTotal(total);
+    auto task = std::make_shared<Task>();
+    task->label = tr("Copying");
+    task->control = control.get();
+    task->owner = control;
+    task->work = [source = m_source, sel, geometry, order, control, output] {
+        BitWriter writer;
+        forEachSegment(sel, geometry, order.get(), [&](BitPos pos, std::uint64_t bits) {
+            const std::uint64_t segment = bits;
+            while (bits > 0) {
+                const auto n = static_cast<unsigned>(std::min<std::uint64_t>(bits, 64));
+                writer.writeBits(readBits(*source, pos, n), n);
+                pos += n;
+                bits -= n;
+            }
+            control->advance(segment);
+            return !control->cancelled();
+        });
+        JobResult r;
+        r.cancelled = control->cancelled();
+        if (!r.cancelled) {
+            *output = writer.finish("selection");
+        }
+        return r;
+    };
+    task->done = [this, output, docTitle, what, newRowBits](const JobResult& r, double) {
+        if (!r.error.empty()) {
+            QMessageBox::warning(this, tr("Copy to New Tab"), QString::fromStdString(r.error));
+            return;
+        }
+        if (r.cancelled || !*output) {
+            return;
+        }
+        addDerivedDocument(*output, tr("%1 of %2").arg(what, docTitle), tr("Copied %1 of %2").arg(what, docTitle));
+        m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(newRowBits, kMaxRowBits)));
+        statusBar()->showMessage(tr("Opened %1 in a new tab").arg(what), 4000);
+    };
+    runTask(task);
+}
+
+void MainWindow::selectRangeDialog() {
+    if (!m_source || m_source->bitSize() == 0) {
+        return;
+    }
+    SelectRangeDialog dialog(m_view->selection(), m_source->bitSize(), m_view->displayRowCount(), m_view->rowBits(), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const BitSelection s = dialog.selection();
+    switch (s.mode) {
+    case SelectionMode::Linear:
+        m_view->selectRange(s.start, s.end - s.start);
+        break;
+    case SelectionMode::Rows:
+        m_view->selectRows(s.firstRow, s.lastRow);
+        break;
+    case SelectionMode::Columns:
+        m_view->selectColumns(s.firstRow, s.lastRow, s.column, s.columnBits);
+        break;
+    }
+    m_view->setFocus();
 }
 
 void MainWindow::about() {
@@ -1093,11 +1260,20 @@ void MainWindow::updateStatus() {
                                      QString::fromStdString(formatByteBitHex(cursor)),
                                      loc.toString(static_cast<qulonglong>(row)), QString::number(col)));
 
-    const BitPos s = m_view->selectionStart();
-    const BitPos e = m_view->selectionEnd();
+    const BitSelection sel = m_view->selection();
+    const BitPos s = sel.start;
+    const BitPos e = sel.end;
     const std::uint64_t len = e - s;
-    m_statusSelection->setText((len == 1 ? tr("Selected: %1 bit") : tr("Selected: %1 bits"))
-                                   .arg(loc.toString(static_cast<qulonglong>(len))));
+    if (sel.mode == SelectionMode::Rows) {
+        m_statusSelection->setText(tr("Selected: %1 rows").arg(loc.toString(static_cast<qulonglong>(sel.rowCount()))));
+    } else if (sel.mode == SelectionMode::Columns) {
+        m_statusSelection->setText(tr("Selected: %1 rows × %2 bits")
+                                       .arg(loc.toString(static_cast<qulonglong>(sel.rowCount())))
+                                       .arg(sel.columnBits));
+    } else {
+        m_statusSelection->setText((len == 1 ? tr("Selected: %1 bit") : tr("Selected: %1 bits"))
+                                       .arg(loc.toString(static_cast<qulonglong>(len))));
+    }
     if (len <= 64) {
         const std::uint64_t v = readBits(*m_source, s, static_cast<unsigned>(len));
         m_statusValue->setText(tr("Value: %1  (0x%2)")
@@ -1621,6 +1797,10 @@ void MainWindow::addFieldFromSelection() {
     }
     const std::uint64_t rowBits = m_view->rowBits();
     const std::uint64_t shift = m_view->shift();
+    if (const BitSelection sel = m_view->selection(); sel.mode == SelectionMode::Columns) {
+        addField(sel.column, sel.columnBits); // a column block is exactly a field
+        return;
+    }
     const BitPos s = m_view->selectionStart();
     const BitPos e = m_view->selectionEnd();
     if (s < shift || (s - shift) / rowBits != (e - 1 - shift) / rowBits) {
@@ -2032,6 +2212,8 @@ void MainWindow::showContextMenu(const QPoint& globalPos) {
     copyAs->setTitle(tr("Copy As"));
     copyAs->setEnabled(data);
     menu.addMenu(copyAs);
+    menu.addAction(m_act.at("new-tab"));
+    menu.addAction(m_act.at("sel-range"));
     menu.addSeparator();
     menu.addAction(tr("Add Bookmark"), QKeySequence(tr("Ctrl+B")), this, &MainWindow::addBookmark)->setEnabled(data);
     menu.addAction(tr("Add Field from Selection"), QKeySequence(tr("Ctrl+D")), this, &MainWindow::addFieldFromSelection)

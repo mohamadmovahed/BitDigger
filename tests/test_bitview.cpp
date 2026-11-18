@@ -428,6 +428,51 @@ TEST_CASE("Hand tool moves the view without changing the selection", "[gui][hand
     CHECK(view.topRow() == top - 5 + 3);
 }
 
+TEST_CASE("Row and column selections", "[gui][selection]") {
+    BitView view;
+    view.resize(800, 400);
+    // 4 rows of 4 ASCII characters
+    const std::string text = "ABCDEFGHIJKLMNOP";
+    view.setSource(std::make_shared<MemorySource>(std::vector<std::uint8_t>(text.begin(), text.end())));
+    view.setFormat(DisplayFormat::Ascii);
+    view.setRowBits(32);
+
+    // Rows: dragging from inside row 1 to inside row 2 selects both rows completely.
+    view.setSelectionMode(SelectionMode::Rows);
+    view.goTo(32 + 8);
+    view.goTo(64 + 16, true);
+    BitSelection sel = view.selection();
+    CHECK(sel.firstRow == 1);
+    CHECK(sel.lastRow == 2);
+    CHECK(view.selectionStart() == 32);
+    CHECK(view.selectionEnd() == 96);
+    CHECK(view.selectionText() == "EFGH\nIJKL");
+
+    // Columns: characters 1..2 of rows 0..3.
+    view.selectColumns(0, 3, 8, 16);
+    sel = view.selection();
+    CHECK(sel.mode == SelectionMode::Columns);
+    CHECK(sel.column == 8);
+    CHECK(sel.columnBits == 16);
+    CHECK(view.selectionText() == "BC\nFG\nJK\nNO");
+
+    view.selectRows(3, 3);
+    CHECK(view.selectionText() == "MNOP");
+
+    // Linear again via selectRange.
+    view.selectRange(16, 32);
+    CHECK(view.selectionMode() == SelectionMode::Linear);
+    CHECK(view.selectionText() == "CD\nEF");
+
+    // Alt+drag switches to columns.
+    view.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&view));
+    QSignalSpy modes(&view, &BitView::selectionModeChanged);
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::AltModifier, QPoint(200, 5));
+    CHECK(view.selectionMode() == SelectionMode::Columns);
+    CHECK(modes.count() == 1);
+}
+
 int main(int argc, char* argv[]) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);

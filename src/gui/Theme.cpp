@@ -382,6 +382,33 @@ private:
             path.cubicTo(3, 12.6, 4.6, 11.2, 5.8, 12.2);
             path.lineTo(7, 13.5);
             p.drawPath(path);
+        } else if (n == "sel-linear" || n == "sel-rows" || n == "sel-columns") {
+            QColor fill = color;
+            fill.setAlpha(120);
+            if (n == "sel-linear") {
+                p.fillRect(QRectF(11, 5, 9, 4), fill);
+                p.fillRect(QRectF(4, 10, 16, 4), fill);
+                p.fillRect(QRectF(4, 15, 9, 4), fill);
+            } else if (n == "sel-rows") {
+                p.fillRect(QRectF(4, 10, 16, 4), fill);
+                p.fillRect(QRectF(4, 15, 16, 4), fill);
+            } else {
+                p.fillRect(QRectF(10, 5, 5, 14), fill);
+            }
+            p.drawRect(QRectF(4, 5, 16, 14));
+            p.setPen(QPen(color, 0.8));
+            p.drawLine(QPointF(4, 9.5), QPointF(20, 9.5));
+            p.drawLine(QPointF(4, 14.5), QPointF(20, 14.5));
+        } else if (n == "sel-range") {
+            p.drawPolyline(QPolygonF({{8, 4}, {5, 4}, {5, 20}, {8, 20}}));
+            p.drawPolyline(QPolygonF({{16, 4}, {19, 4}, {19, 20}, {16, 20}}));
+            text(QStringLiteral("#"), 11, QRectF(5, 5, 14, 14));
+        } else if (n == "new-tab") {
+            p.drawRoundedRect(QRectF(3, 6, 18, 14), 2, 2);
+            p.drawLine(QPointF(3, 10), QPointF(11, 10));
+            p.drawLine(QPointF(11, 6), QPointF(11, 10));
+            p.drawLine(QPointF(15, 12), QPointF(15, 18));
+            p.drawLine(QPointF(12, 15), QPointF(18, 15));
         } else if (n == "close") {
             p.drawLine(QPointF(6, 6), QPointF(18, 18));
             p.drawLine(QPointF(18, 6), QPointF(6, 18));

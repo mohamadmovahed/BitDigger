@@ -95,9 +95,13 @@ private:
     void closeFile();
     void goToDialog();
     void copySelection();
-    enum class CopyFormat { Displayed, Binary, Hex, CArray, Base64, Offset, ViewImage };
+    enum class CopyFormat { Displayed, Binary, Hex, CArray, Base64, Offset, ViewImage, NewTab };
     void copyAs(CopyFormat format);
     QMenu* createCopyMenu(QWidget* parent);
+    void selectionToNewTab();
+    void selectRangeDialog();
+    /// The selected bits as one source (for copying rows/columns selections); nullptr when too large.
+    std::shared_ptr<const BitSource> selectedBitsSource(std::uint64_t maxBits) const;
     void about();
 
     void setTransform(BitTransform transform);

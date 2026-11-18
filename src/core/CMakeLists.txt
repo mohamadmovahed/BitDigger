@@ -17,6 +17,7 @@ add_library(bitdigger_core STATIC
     BitWriter.h BitWriter.cpp
     Export.h Export.cpp
     ExtractRows.h ExtractRows.cpp
+    Selection.h Selection.cpp
 )
 target_include_directories(bitdigger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(bitdigger_core PUBLIC cxx_std_20)

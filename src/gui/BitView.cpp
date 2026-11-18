@@ -356,6 +356,7 @@ void BitView::selectRange(BitPos start, std::uint64_t length) {
     if (rowCount() == 0) {
         return;
     }
+    setSelectionMode(SelectionMode::Linear);
     m_anchor = snapToUnit(start);
     const BitPos last = start + (length ? length - 1 : 0);
     m_cursor = snapToUnit(last);
@@ -554,16 +555,125 @@ std::uint64_t BitView::unitLength(BitPos unitStart) const {
     return rowEnd > unitStart ? std::min<std::uint64_t>(viewUnitBits(), rowEnd - unitStart) : 0;
 }
 
+BitSelection BitView::selection() const {
+    BitSelection sel;
+    sel.mode = m_selectionMode;
+    if (rowCount() == 0) {
+        return sel;
+    }
+    if (m_selectionMode == SelectionMode::Linear) {
+        sel.start = std::min(m_cursor, m_anchor);
+        const BitPos last = std::max(m_cursor, m_anchor);
+        sel.end = last + unitLength(last);
+        return sel;
+    }
+    const std::uint64_t ra = rowOfPos(m_anchor);
+    const std::uint64_t rc = rowOfPos(m_cursor);
+    sel.firstRow = std::min(ra, rc);
+    sel.lastRow = std::max(ra, rc);
+    if (m_selectionMode == SelectionMode::Columns) {
+        const std::uint64_t ca = m_anchor - rowStartOf(ra);
+        const std::uint64_t cc = m_cursor - rowStartOf(rc);
+        sel.column = std::min(ca, cc);
+        const std::uint64_t end = std::min<std::uint64_t>(std::max(ca, cc) + viewUnitBits(), m_geometry.rowBits);
+        sel.columnBits = end - sel.column;
+    }
+    // Representative bit range: the whole rows (Rows), or the block in the first row (Columns).
+    if (m_selectionMode == SelectionMode::Rows) {
+        sel.start = rowStartOf(sel.firstRow);
+        sel.end = m_order ? sel.start + rowBitsOf(sel.firstRow) : rowStartOf(sel.lastRow) + rowBitsOf(sel.lastRow);
+    } else {
+        sel.start = rowStartOf(sel.firstRow) + sel.column;
+        sel.end = std::min(sel.start + sel.columnBits, rowStartOf(sel.firstRow) + rowBitsOf(sel.firstRow));
+    }
+    return sel;
+}
+
 BitPos BitView::selectionStart() const {
-    return std::min(m_cursor, m_anchor);
+    return selection().start;
 }
 
 BitPos BitView::selectionEnd() const {
-    if (rowCount() == 0) {
-        return 0;
+    return selection().end;
+}
+
+void BitView::setSelectionMode(SelectionMode mode) {
+    if (mode == m_selectionMode) {
+        return;
     }
-    const BitPos last = std::max(m_cursor, m_anchor);
-    return last + unitLength(last);
+    m_selectionMode = mode;
+    viewport()->update();
+    emit selectionModeChanged(mode);
+    emit cursorChanged();
+}
+
+void BitView::selectRows(std::uint64_t firstRow, std::uint64_t lastRow) {
+    if (rowCount() == 0) {
+        return;
+    }
+    lastRow = std::min(lastRow, rowCount() - 1);
+    firstRow = std::min(firstRow, lastRow);
+    setSelectionMode(SelectionMode::Rows);
+    m_anchor = rowStartOf(firstRow);
+    m_cursor = rowStartOf(lastRow) + (unitsInRow(lastRow) - 1) * viewUnitBits();
+    if (firstRow < m_topRow || firstRow >= m_topRow + visibleRows()) {
+        setTopRow(firstRow);
+    }
+    viewport()->update();
+    emit cursorChanged();
+}
+
+void BitView::selectColumns(std::uint64_t firstRow, std::uint64_t lastRow, std::uint64_t column, std::uint64_t bits) {
+    if (rowCount() == 0 || bits == 0) {
+        return;
+    }
+    lastRow = std::min(lastRow, rowCount() - 1);
+    firstRow = std::min(firstRow, lastRow);
+    column = std::min(column, m_geometry.rowBits - 1);
+    const std::uint64_t lastColumn = std::min(column + bits - 1, m_geometry.rowBits - 1);
+    setSelectionMode(SelectionMode::Columns);
+    const unsigned ub = viewUnitBits();
+    auto unitAt = [&](std::uint64_t row, std::uint64_t col) {
+        const std::uint64_t c = std::min(col, rowBitsOf(row) - 1);
+        return rowStartOf(row) + c / ub * ub;
+    };
+    m_anchor = unitAt(firstRow, column);
+    m_cursor = unitAt(lastRow, lastColumn);
+    if (firstRow < m_topRow || firstRow >= m_topRow + visibleRows()) {
+        setTopRow(firstRow);
+    }
+    viewport()->update();
+    emit cursorChanged();
+}
+
+bool BitView::selectedUnits(const BitSelection& sel, std::uint64_t row, std::uint64_t& u0, std::uint64_t& u1) const {
+    const unsigned ub = viewUnitBits();
+    const BitPos rs = rowStartOf(row);
+    const std::uint64_t bits = rowBitsOf(row);
+    switch (sel.mode) {
+    case SelectionMode::Linear:
+        if (sel.end <= rs || sel.start >= rs + bits) {
+            return false;
+        }
+        u0 = (std::max(sel.start, rs) - rs) / ub;
+        u1 = (std::min(sel.end, rs + bits) - 1 - rs) / ub;
+        return true;
+    case SelectionMode::Rows:
+        if (row < sel.firstRow || row > sel.lastRow) {
+            return false;
+        }
+        u0 = 0;
+        u1 = (bits + ub - 1) / ub - 1;
+        return true;
+    case SelectionMode::Columns:
+        if (row < sel.firstRow || row > sel.lastRow || sel.column >= bits) {
+            return false;
+        }
+        u0 = sel.column / ub;
+        u1 = (std::min(sel.column + sel.columnBits, bits) - 1) / ub;
+        return true;
+    }
+    return false;
 }
 
 int BitView::gutterChars() const {
@@ -867,6 +977,9 @@ void BitView::mousePressEvent(QMouseEvent* event) {
         moveCursor(snapToUnit(rowStartOf(row) + rowBitsOf(row) - 1), true);
         return;
     }
+    if (event->modifiers() & Qt::AltModifier) {
+        setSelectionMode(SelectionMode::Columns);
+    }
     moveCursor(bitAt(pos), event->modifiers() & Qt::ShiftModifier);
     m_dragging = true;
     m_lastMousePos = pos;
@@ -1059,8 +1172,7 @@ void BitView::paintTextRows(QPainter& p, std::uint64_t firstCol, std::uint64_t l
     const std::uint64_t gu = lay.groupUnits();
     const bool swap = swapActive();
     const qreal xData = gutterWidth() + kPad - horizontalScrollBar()->value();
-    const BitPos selStart = selectionStart();
-    const BitPos selEnd = selectionEnd();
+    const BitSelection sel = selection();
     const std::uint64_t rows = rowCount();
     const std::uint64_t linesToDraw = static_cast<std::uint64_t>(viewport()->height() / m_lineHeight) + 1;
     QString texts[StyleCount];
@@ -1107,9 +1219,8 @@ void BitView::paintTextRows(QPainter& p, std::uint64_t firstCol, std::uint64_t l
 
         // Selection: one span, or (TBCD) one cell per selected unit at its displayed position.
         QRegion selRegion;
-        if (selEnd > rs && selStart < rs + bits) {
-            const std::uint64_t s0 = (std::max(selStart, rs) - rs) / ub;
-            const std::uint64_t s1 = (std::min(selEnd, rs + bits) - 1 - rs) / ub;
+        std::uint64_t s0 = 0, s1 = 0;
+        if (selectedUnits(sel, row, s0, s1)) {
             auto cellRect = [&](std::uint64_t c0, std::uint64_t c1) {
                 const int x0 = qRound(xData + columnX(lay.columnOfUnit(c0)));
                 const int x1 = qRound(xData + columnX(lay.columnOfUnit(c1) + 1));
@@ -1264,10 +1375,9 @@ void BitView::paintImageRows(QPainter& p, std::uint64_t firstCol, std::uint64_t 
 }
 
 void BitView::paintSelection(QPainter& p, bool translucent) {
-    const BitPos selStart = selectionStart();
-    const BitPos selEnd = selectionEnd();
+    const BitSelection sel = selection();
     // A single selected unit is shown by the cursor alone.
-    if (selEnd - selStart <= unitLength(selStart)) {
+    if (sel.mode == SelectionMode::Linear && sel.end - sel.start <= unitLength(sel.start)) {
         return;
     }
     QColor color = palette().color(QPalette::Highlight);
@@ -1275,17 +1385,13 @@ void BitView::paintSelection(QPainter& p, bool translucent) {
         color.setAlpha(110);
     }
     const RowLayout lay = layout();
-    const unsigned ub = lay.unitBits;
     const qreal xData = gutterWidth() + kPad - horizontalScrollBar()->value();
     const std::uint64_t last = std::min(m_topRow + visibleRows() + 1, rowCount());
     for (std::uint64_t row = m_topRow; row < last; ++row) {
-        const BitPos rs = rowStartOf(row);
-        const std::uint64_t bits = rowBitsOf(row);
-        if (selEnd <= rs || selStart >= rs + bits) {
+        std::uint64_t s0 = 0, s1 = 0;
+        if (!selectedUnits(sel, row, s0, s1)) {
             continue;
         }
-        const std::uint64_t s0 = (std::max(selStart, rs) - rs) / ub;
-        const std::uint64_t s1 = (std::min(selEnd, rs + bits) - 1 - rs) / ub;
         const qreal x0 = xData + columnX(lay.columnOfUnit(s0));
         const qreal x1 = xData + columnX(lay.columnOfUnit(s1) + 1);
         const int y = static_cast<int>(row - m_topRow) * m_lineHeight;
@@ -1401,9 +1507,37 @@ QString BitView::selectionText(std::size_t maxChars) const {
     if (!m_source || rowCount() == 0) {
         return out;
     }
+    const BitSelection sel = selection();
+    if (sel.mode != SelectionMode::Linear) {
+        // One line per selected row (or block row), in display order.
+        const DisplayFormat format = m_format == DisplayFormat::Image ? DisplayFormat::Binary : m_format;
+        std::string line;
+        // Rows are walked one by one (consecutive rows would otherwise come as one merged range).
+        BitSelection perRow = sel;
+        if (sel.mode == SelectionMode::Rows) {
+            perRow.mode = SelectionMode::Columns;
+            perRow.column = 0;
+            perRow.columnBits = m_geometry.rowBits;
+        }
+        forEachSegment(perRow, m_geometry, m_order.get(), [&](BitPos pos, std::uint64_t bits) {
+            renderRow(*m_source, pos, bits, format, line, nullptr, &m_bcdTable);
+            if (swapActive()) {
+                swapUnitPairs(line);
+            }
+            if (!out.isEmpty()) {
+                out += QLatin1Char('\n');
+            }
+            out += QString::fromLatin1(line.data(), static_cast<qsizetype>(line.size()));
+            return static_cast<std::size_t>(out.size()) < maxChars;
+        });
+        if (static_cast<std::size_t>(out.size()) > maxChars) {
+            out.truncate(static_cast<qsizetype>(maxChars));
+        }
+        return out;
+    }
     // The selection is a bit range of the file, so copy it frame by frame in file order.
-    const BitPos s = selectionStart();
-    const BitPos e = selectionEnd();
+    const BitPos s = sel.start;
+    const BitPos e = sel.end;
     const RowGeometry& g = m_geometry;
     const unsigned ub = viewUnitBits();
     std::string text;

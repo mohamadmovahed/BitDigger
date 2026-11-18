@@ -74,7 +74,12 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   [Writing a plugin](#writing-a-plugin); `plugins/example` adds a Bit Statistics tool.
 - Grouping (space every N bits) and bit shift (start rows at any bit) for frame alignment.
 - Column ruler, offset gutter as hex byte offset, decimal bit offset or row number.
-- Keyboard and mouse selection, click the gutter to select a row; selection length and value in the status bar.
+- **Three selection modes** (toolbar or Edit → Selection Mode): **Linear** (from start to end), **Rows** (whole
+  rows) and **Columns** (the same bit columns in a range of rows; also Alt+drag). **Select Range…** (`Ctrl+L`)
+  types the selection instead: start/end in bits or bytes, first/last row, or rows × bits for a column block.
+- **Copy to New Tab** (`Ctrl+Shift+N`, Copy dropdown, right-click): opens the selected bits as a new document; a
+  column block keeps its shape (its width becomes the new row width). All copy formats follow the selection mode.
+- Click the gutter to select a row; the status bar shows the selection size and value.
 - Go to offset (`Ctrl+G`): decimal, hex (`0x400`, `400h`) and byte.bit (`0x400.3`).
 - **Copy** (`Ctrl+C`, toolbar button with a dropdown, right-click menu): as shown, binary, hex bytes, C array,
   Base64, the cursor offset, or the view as an image.
