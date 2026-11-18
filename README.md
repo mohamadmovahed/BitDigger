@@ -7,9 +7,23 @@ BitDigger memory-maps files of any size (tested with 100 GB) and shows them as a
 of any number of bits — useful for finding frame structure in captured bit streams.
 Search, sort, BCD, descramblers, Viterbi decoding and a plugin system are planned; see [docs/PLAN.md](docs/PLAN.md).
 
+![BitDigger, dark theme](docs/images/bitdigger-dark.png)
+
+## Download
+
+**Windows:** `BitDigger-<version>-win64.exe` is an installer (Start-menu and desktop shortcuts, uninstaller).
+`BitDigger-<version>-win64.zip` is the portable version: unzip it and run `bin\BitDigger.exe`. Both include
+the Qt and Microsoft C++ runtimes. They are attached to each
+[GitHub Release](https://github.com/mohamadmovahed/BitDigger/releases), and every CI run also builds them
+(Actions → CI → artifact *BitDigger-windows*). Python scripting needs Python 3.12 (64-bit) with NumPy
+(`py -m pip install numpy`) installed and on the `PATH`; everything else works without it.
+
+**Linux:** build from source (below); a `.tar.gz` package is produced by CI.
+
 ## Current features (milestones 0–6)
 
 - Opens files of any size instantly (read-only memory mapping, 64-bit offsets throughout).
+- Modern light and dark themes (View → Theme; follows the system by default), icon toolbar.
 - One display format at a time: **Image, Binary, Hex, Octal, ASCII, BCD** (`Ctrl+1` … `Ctrl+6`).
 - **Image** format: each pixel is N bits (1–16). With 1 bit, 0/1 are black/white; with N bits the gray level is
   proportional to the N-bit value (0 = black, all ones = white). "1 = white" swaps the polarity.

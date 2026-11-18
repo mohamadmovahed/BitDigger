@@ -23,6 +23,7 @@ class QDockWidget;
 class QLineEdit;
 class QProgressBar;
 class QTabBar;
+class QToolBar;
 class QTimer;
 class QToolButton;
 class QLabel;
@@ -205,6 +206,9 @@ private:
     QTabBar* m_docTabs = nullptr;
     std::unique_ptr<ToolRegistry> m_tools;
     QMenu* m_toolsMenu = nullptr;
+    QToolBar* m_mainToolBar = nullptr;
+    bool m_consoleOnToolbar = false;
+    std::map<QString, QAction*> m_act; ///< main actions by icon name
     ConsolePanel* m_console = nullptr;
     QDockWidget* m_consoleDock = nullptr;
     std::vector<std::string> m_pythonToolIds;

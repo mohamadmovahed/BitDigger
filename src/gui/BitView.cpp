@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/BitView.h"
 
+#include "gui/Theme.h"
+
 #include <QFontDatabase>
+#include <QApplication>
 #include <QContextMenuEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -69,6 +72,7 @@ BitView::BitView(QWidget* parent) : QAbstractScrollArea(parent) {
     setFont(mono);
 
     setFocusPolicy(Qt::StrongFocus);
+    setFrameShape(QFrame::NoFrame);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     viewport()->setCursor(Qt::IBeamCursor);
@@ -859,9 +863,28 @@ void BitView::paintEvent(QPaintEvent*) {
     p.fillRect(area, pal.base());
 
     if (!m_source || rowCount() == 0) {
+        if (m_source) {
+            p.setPen(pal.color(QPalette::PlaceholderText));
+            p.drawText(area, Qt::AlignCenter, tr("No data to show"));
+            return;
+        }
+        // Welcome screen
+        const int iconSize = std::min(96, area.height() / 4);
+        const QPoint c = area.center();
+        paintAppIcon(p, QRectF(c.x() - iconSize / 2.0, c.y() - iconSize - 24, iconSize, iconSize));
+        QFont title = QApplication::font();
+        title.setPointSizeF(title.pointSizeF() * 1.8);
+        title.setBold(true);
+        p.setFont(title);
+        p.setPen(pal.color(QPalette::Text));
+        const int titleHeight = QFontMetrics(title).height();
+        p.drawText(QRect(area.left(), c.y() - 12, area.width(), titleHeight), Qt::AlignHCenter, tr("BitDigger"));
+        const QFont body = QApplication::font();
+        p.setFont(body);
         p.setPen(pal.color(QPalette::PlaceholderText));
-        p.drawText(area, Qt::AlignCenter,
-                   m_source ? tr("No data to show") : tr("Open a file (Ctrl+O) or drop it here"));
+        p.drawText(QRect(area.left(), c.y() - 4 + titleHeight, area.width(), 3 * QFontMetrics(body).height()),
+                   Qt::AlignHCenter,
+                   tr("Open a binary file with Ctrl+O, or drop it here.\nFiles of any size open instantly."));
         return;
     }
 

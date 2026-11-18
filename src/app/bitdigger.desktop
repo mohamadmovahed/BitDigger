@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BitDigger
+GenericName=Binary Analyzer
+Comment=Bit-level analyzer for large binary files
+Exec=BitDigger %f
+Icon=bitdigger
+Terminal=false
+Categories=Development;Utility;

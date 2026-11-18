@@ -13,6 +13,7 @@
 #include "gui/ResultsPanel.h"
 #include "gui/SearchDialogs.h"
 #include "gui/ToolDialog.h"
+#include "gui/Theme.h"
 #include "gui/ToolRegistry.h"
 
 #include <QAction>
@@ -148,6 +149,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         QSettings().value("view/format", static_cast<int>(DisplayFormat::Image)).toInt());
     applyFormat(m_formatSettings.count(initial) ? initial : DisplayFormat::Image);
     setWindowTitle(tr("BitDigger"));
+    setWindowIcon(appIcon());
     updateStatus();
 }
 
@@ -165,20 +167,20 @@ MainWindow::~MainWindow() {
 void MainWindow::createActions() {
     // File
     QMenu* file = menuBar()->addMenu(tr("&File"));
-    file->addAction(tr("&Open..."), QKeySequence::Open, this, &MainWindow::openDialog);
+    m_act["open"] = file->addAction(tr("&Open..."), QKeySequence::Open, this, &MainWindow::openDialog);
     m_recentMenu = file->addMenu(tr("Open &Recent"));
-    file->addAction(tr("&Save Data As..."), QKeySequence::SaveAs, this, &MainWindow::saveDataAs);
-    file->addAction(tr("&Close"), QKeySequence::Close, this, &MainWindow::closeFile);
+    m_act["save"] = file->addAction(tr("&Save Data As..."), QKeySequence::SaveAs, this, &MainWindow::saveDataAs);
+    m_act["close"] = file->addAction(tr("&Close"), QKeySequence::Close, this, &MainWindow::closeFile);
     file->addSeparator();
     file->addAction(tr("&Quit"), QKeySequence::Quit, this, &QWidget::close);
 
     // Edit
     QMenu* edit = menuBar()->addMenu(tr("&Edit"));
     edit->addAction(tr("&Copy"), QKeySequence::Copy, this, &MainWindow::copySelection);
-    edit->addAction(tr("&Go to Offset..."), QKeySequence(tr("Ctrl+G")), this, &MainWindow::goToDialog);
+    m_act["goto"] = edit->addAction(tr("&Go to Offset..."), QKeySequence(tr("Ctrl+G")), this, &MainWindow::goToDialog);
     edit->addSeparator();
-    edit->addAction(tr("Add &Bookmark"), QKeySequence(tr("Ctrl+B")), this, &MainWindow::addBookmark);
-    edit->addAction(tr("Add &Field from Selection"), QKeySequence(tr("Ctrl+D")), this,
+    m_act["bookmark"] = edit->addAction(tr("Add &Bookmark"), QKeySequence(tr("Ctrl+B")), this, &MainWindow::addBookmark);
+    m_act["field"] = edit->addAction(tr("Add &Field from Selection"), QKeySequence(tr("Ctrl+D")), this,
                     &MainWindow::addFieldFromSelection);
     edit->addAction(tr("&Next Bookmark"), QKeySequence(Qt::Key_F2), this, [this] { jumpToBookmark(1); });
     edit->addAction(tr("&Previous Bookmark"), QKeySequence(Qt::SHIFT | Qt::Key_F2), this,
@@ -186,12 +188,12 @@ void MainWindow::createActions() {
 
     // Search
     QMenu* search = menuBar()->addMenu(tr("&Search"));
-    search->addAction(tr("Find &Pattern..."), QKeySequence::Find, this, &MainWindow::findPattern);
-    search->addAction(tr("Find &Strings (ASCII / BCD)..."), QKeySequence(tr("Ctrl+Shift+F")), this,
+    m_act["search"] = search->addAction(tr("Find &Pattern..."), QKeySequence::Find, this, &MainWindow::findPattern);
+    m_act["strings"] = search->addAction(tr("Find &Strings (ASCII / BCD)..."), QKeySequence(tr("Ctrl+Shift+F")), this,
                       &MainWindow::findStrings);
     search->addSeparator();
-    search->addAction(tr("&Next Result"), QKeySequence(Qt::Key_F3), this, [this] { jumpToResult(1); });
-    search->addAction(tr("P&revious Result"), QKeySequence(Qt::SHIFT | Qt::Key_F3), this,
+    m_act["next"] = search->addAction(tr("&Next Result"), QKeySequence(Qt::Key_F3), this, [this] { jumpToResult(1); });
+    m_act["previous"] = search->addAction(tr("P&revious Result"), QKeySequence(Qt::SHIFT | Qt::Key_F3), this,
                       [this] { jumpToResult(-1); });
     search->addSeparator();
     search->addAction(tr("&Cancel Search"), this, &MainWindow::cancelJob);
@@ -199,8 +201,8 @@ void MainWindow::createActions() {
     // Frames
     QMenu* frames = menuBar()->addMenu(tr("F&rames"));
     frames->addAction(tr("Add &Field from Selection"), this, &MainWindow::addFieldFromSelection);
-    frames->addAction(tr("&Sort Frames by Fields..."), QKeySequence(tr("Ctrl+Shift+S")), this, &MainWindow::sortFrames);
-    frames->addAction(tr("Show &File Order"), QKeySequence(tr("Ctrl+Shift+U")), this, &MainWindow::showFileOrder);
+    m_act["sort"] = frames->addAction(tr("&Sort Frames by Fields..."), QKeySequence(tr("Ctrl+Shift+S")), this, &MainWindow::sortFrames);
+    m_act["unsort"] = frames->addAction(tr("Show &File Order"), QKeySequence(tr("Ctrl+Shift+U")), this, &MainWindow::showFileOrder);
 
     // Tools
     m_toolsMenu = menuBar()->addMenu(tr("&Tools"));
@@ -256,15 +258,73 @@ void MainWindow::createActions() {
     connect(m_invertAction, &QAction::toggled, this, onTransform);
 
     view->addSeparator();
-    view->addAction(tr("Zoom &In"), QKeySequence::ZoomIn, this, [this] { m_view->zoom(1); });
-    view->addAction(tr("Zoom &Out"), QKeySequence::ZoomOut, this, [this] { m_view->zoom(-1); });
+    m_act["zoom-in"] = view->addAction(tr("Zoom &In"), QKeySequence::ZoomIn, this, [this] { m_view->zoom(1); });
+    m_act["zoom-out"] = view->addAction(tr("Zoom &Out"), QKeySequence::ZoomOut, this, [this] { m_view->zoom(-1); });
+
+    view->addSeparator();
+    QMenu* theme = view->addMenu(tr("&Theme"));
+    auto* themeGroup = new QActionGroup(this);
+    const std::pair<ThemeMode, QString> themes[] = {
+        {ThemeMode::System, tr("&System")}, {ThemeMode::Light, tr("&Light")}, {ThemeMode::Dark, tr("&Dark")}};
+    for (const auto& [mode, label] : themes) {
+        QAction* a = theme->addAction(label);
+        a->setCheckable(true);
+        a->setChecked(mode == currentThemeMode());
+        themeGroup->addAction(a);
+        connect(a, &QAction::triggered, this, [this, mode = mode] {
+            applyTheme(mode);
+            QSettings().setValue("view/theme", static_cast<int>(mode));
+            m_view->viewport()->update();
+            update();
+        });
+    }
 
     // Help
     QMenu* help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("&About BitDigger"), this, &MainWindow::about);
+
+    for (auto& [name, action] : m_act) {
+        action->setIcon(lineIcon(name));
+    }
+    m_lsbFirstAction->setIcon(lineIcon("lsb"));
+    m_invertAction->setIcon(lineIcon("invert"));
 }
 
 void MainWindow::createToolBar() {
+    // Main actions as icons; tooltips show the shortcut.
+    QToolBar* main = addToolBar(tr("Main"));
+    main->setObjectName("mainToolBar");
+    main->setMovable(false);
+    main->setIconSize(QSize(20, 20));
+    auto add = [&](const char* name) {
+        QAction* a = m_act.at(name);
+        QString tip = a->text().remove('&').remove(QStringLiteral("..."));
+        if (!a->shortcut().isEmpty()) {
+            tip += QStringLiteral("  (%1)").arg(a->shortcut().toString(QKeySequence::NativeText));
+        }
+        a->setToolTip(tip);
+        main->addAction(a);
+    };
+    add("open");
+    add("save");
+    main->addSeparator();
+    add("goto");
+    add("search");
+    add("strings");
+    add("previous");
+    add("next");
+    main->addSeparator();
+    add("bookmark");
+    add("field");
+    add("sort");
+    add("unsort");
+    main->addSeparator();
+    add("zoom-out");
+    add("zoom-in");
+    m_mainToolBar = main;
+    buildToolsMenu(); // now that the toolbar exists, the Python console button can go on it
+    addToolBarBreak();
+
     QToolBar* tb = addToolBar(tr("View"));
     tb->setObjectName("viewToolBar");
     tb->setMovable(false);
@@ -373,6 +433,8 @@ void MainWindow::createToolBar() {
     tb->addSeparator();
     m_lsbFirstAction->setIconText(tr("LSB first"));
     m_invertAction->setIconText(tr("Invert"));
+    tb->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    tb->setIconSize(QSize(16, 16));
     tb->addAction(m_lsbFirstAction);
     tb->addAction(m_invertAction);
 }
@@ -483,6 +545,15 @@ void MainWindow::createDocks() {
             menu->addAction(inspector);
             menu->addAction(m_bookmarkDock->toggleViewAction());
             menu->addAction(m_fieldDock->toggleViewAction());
+            m_inspectorDock->toggleViewAction()->setIcon(lineIcon("inspector"));
+            m_bookmarkDock->toggleViewAction()->setIcon(lineIcon("bookmark"));
+            m_fieldDock->toggleViewAction()->setIcon(lineIcon("field"));
+            m_inspectorDock->toggleViewAction()->setToolTip(tr("Inspector panel  (Ctrl+I)"));
+            if (m_mainToolBar) {
+                m_mainToolBar->addSeparator();
+                m_mainToolBar->addAction(m_inspectorDock->toggleViewAction());
+            }
+            m_resultsDock->toggleViewAction()->setIcon(lineIcon("search"));
             QAction* results = m_resultsDock->toggleViewAction();
             results->setShortcut(QKeySequence(tr("Ctrl+R")));
             menu->addAction(results);
@@ -882,12 +953,16 @@ void MainWindow::copySelection() {
 }
 
 void MainWindow::about() {
-    QMessageBox::about(this, tr("About BitDigger"),
+    QMessageBox box(this);
+    box.setWindowTitle(tr("About BitDigger"));
+    box.setIconPixmap(appIcon().pixmap(72, 72));
+    box.setText(
                        tr("<h3>BitDigger %1</h3>"
                           "<p>Bit-level analyzer for large binary files.</p>"
                           "<p>Licensed under the GNU General Public License v3 or later.</p>"
                           "<p>Built with Qt %2.</p>")
                            .arg(QStringLiteral(BITDIGGER_VERSION), QString::fromLatin1(qVersion())));
+    box.exec();
 }
 
 void MainWindow::updateStatus() {
@@ -1485,11 +1560,17 @@ void MainWindow::buildToolsMenu() {
     }
     m_toolsMenu->addSeparator();
     QMenu* python = m_toolsMenu->addMenu(tr("P&ython"));
-    python->addAction(tr("Python &Console"), QKeySequence(tr("Ctrl+Shift+P")), this, [this] {
+    QAction* consoleAction = python->addAction(tr("Python &Console"), QKeySequence(tr("Ctrl+Shift+P")), this, [this] {
         m_consoleDock->show();
         m_consoleDock->raise();
         m_console->focusInput();
     });
+    consoleAction->setIcon(lineIcon("console"));
+    if (m_mainToolBar && !m_consoleOnToolbar && PythonEngine::instance().isAvailable()) {
+        consoleAction->setToolTip(tr("Python console  (Ctrl+Shift+P)"));
+        m_mainToolBar->addAction(consoleAction);
+        m_consoleOnToolbar = true;
+    }
     python->addAction(tr("&Run Python Script..."), this, &MainWindow::runPythonScript);
     python->addAction(tr("Re&load Python Tools"), this, &MainWindow::reloadPythonTools);
     python->addAction(tr("Open &Scripts Folder"), this, [this] {
