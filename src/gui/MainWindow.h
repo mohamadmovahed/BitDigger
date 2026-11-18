@@ -37,6 +37,7 @@ class BookmarkPanel;
 class InspectorPanel;
 class FieldPanel;
 class ToolRegistry;
+class ConsolePanel;
 class ITool;
 class ResultsPanel;
 struct ResultSet;
@@ -145,6 +146,12 @@ private:
     void runTool(const ITool* tool);
     void showPlugins();
     void saveDataAs();
+
+    // Python
+    void setupPython();
+    QStringList scriptFolders() const;
+    void reloadPythonTools();
+    void runPythonScript();
     void onJobTick();
     void onJobFinished();
     void cancelJob();
@@ -198,6 +205,9 @@ private:
     QTabBar* m_docTabs = nullptr;
     std::unique_ptr<ToolRegistry> m_tools;
     QMenu* m_toolsMenu = nullptr;
+    ConsolePanel* m_console = nullptr;
+    QDockWidget* m_consoleDock = nullptr;
+    std::vector<std::string> m_pythonToolIds;
     int m_rowBits = 128; ///< frame width, shared by all formats
     FieldPanel* m_fieldPanel = nullptr;
     QDockWidget* m_fieldDock = nullptr;

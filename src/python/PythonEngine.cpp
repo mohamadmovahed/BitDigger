@@ -1,0 +1,563 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "python/PythonEngine.h"
+
+#include <pybind11/embed.h>
+#include <pybind11/numpy.h>
+#include <pybind11/stl.h>
+
+#include <filesystem>
+#include <stdexcept>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+namespace py = pybind11;
+
+namespace bd {
+
+namespace {
+
+// UTF-8 std::string <-> std::filesystem::path (C++20 uses char8_t for u8 strings).
+std::filesystem::path pathFromUtf8(const std::string& s) {
+    return std::filesystem::path(std::u8string(s.begin(), s.end()));
+}
+std::string utf8FromPath(const std::filesystem::path& p) {
+    const std::u8string u = p.u8string();
+    return std::string(u.begin(), u.end());
+}
+
+thread_local bool tInTool = false; // host callbacks are not available inside tools
+
+void requireHost(const std::function<void()>& check) {
+    if (tInTool) {
+        throw std::runtime_error("This function is only available in the console, not inside tools");
+    }
+    check();
+}
+
+/// Python view of a BitSource.
+struct Data {
+    std::shared_ptr<const BitSource> source;
+
+    std::uint64_t clampCount(std::uint64_t start, std::int64_t count) const {
+        const std::uint64_t total = source->bitSize();
+        if (start > total) {
+            throw py::index_error("start is beyond the end of the data");
+        }
+        const std::uint64_t avail = total - start;
+        return count < 0 ? avail : std::min<std::uint64_t>(static_cast<std::uint64_t>(count), avail);
+    }
+
+    py::array_t<std::uint8_t> bits(std::uint64_t start, std::int64_t count) const {
+        const std::uint64_t n = clampCount(start, count);
+        if (n > PythonEngine::kMaxToolBits) {
+            throw py::value_error("At most 2^31 bits at a time; read the data in parts");
+        }
+        py::array_t<std::uint8_t> out(static_cast<py::ssize_t>(n));
+        std::uint8_t* p = out.mutable_data();
+        const std::uint8_t* data = source->data();
+        const std::uint8_t* map = source->byteMap();
+        {
+            py::gil_scoped_release release;
+            for (std::uint64_t i = 0; i < n; ++i) {
+                const BitPos pos = start + i;
+                const std::uint8_t b = map ? map[data[pos >> 3]] : data[pos >> 3];
+                p[i] = (b >> (7 - (pos & 7))) & 1u;
+            }
+        }
+        return out;
+    }
+
+    py::array_t<std::uint8_t> packed(std::uint64_t start, std::int64_t count) const {
+        const std::uint64_t n = clampCount(start, count < 0 ? -1 : count * 8);
+        const std::uint64_t bytes = (n + 7) / 8;
+        py::array_t<std::uint8_t> out(static_cast<py::ssize_t>(bytes));
+        std::uint8_t* p = out.mutable_data();
+        {
+            py::gil_scoped_release release;
+            for (std::uint64_t i = 0; i < bytes; ++i) {
+                const auto bits = static_cast<unsigned>(std::min<std::uint64_t>(8, n - i * 8));
+                p[i] = static_cast<std::uint8_t>(readBits(*source, start + i * 8, bits) << (8 - bits));
+            }
+        }
+        return out;
+    }
+
+    std::uint64_t read(std::uint64_t pos, unsigned n) const {
+        if (n > 64 || pos + n > source->bitSize()) {
+            throw py::index_error("read(pos, n): n must be <= 64 and inside the data");
+        }
+        return readBits(*source, pos, n);
+    }
+};
+
+/// Turns a 0/1 array, bytes or list into a BitSource.
+std::shared_ptr<const BitSource> sourceFrom(const py::object& bits, bool packed, std::int64_t bitCount,
+                                            const std::string& name) {
+    BitWriter writer;
+    if (packed) {
+        py::module_ np = py::module_::import("numpy");
+        const py::object asArray = py::isinstance<py::bytes>(bits) || py::isinstance<py::bytearray>(bits)
+                                       ? np.attr("frombuffer")(bits, np.attr("uint8"))
+                                       : np.attr("asarray")(bits, np.attr("uint8"));
+        const py::buffer_info info = py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast>(asArray).request();
+        const auto* p = static_cast<const std::uint8_t*>(info.ptr);
+        const std::uint64_t total = bitCount < 0 ? static_cast<std::uint64_t>(info.size) * 8 : static_cast<std::uint64_t>(bitCount);
+        for (std::uint64_t i = 0; i < total; ++i) {
+            writer.writeBit((p[i >> 3] >> (7 - (i & 7))) & 1u);
+        }
+    } else {
+        const auto arr = py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast>(
+            py::module_::import("numpy").attr("asarray")(bits).attr("__ne__")(0));
+        const std::uint8_t* p = arr.data();
+        for (py::ssize_t i = 0; i < arr.size(); ++i) {
+            writer.writeBit(p[i] != 0);
+        }
+    }
+    return writer.finish(name);
+}
+
+// Python helpers that are easier to write in Python: tool registration, console evaluation.
+constexpr const char* kPrelude = R"PY(
+import sys, io, traceback
+
+_tools = []
+
+def Int(id, label, default=0, min=0, max=1000000, tooltip=""):
+    """Integer setting shown as a spin box."""
+    return dict(type="int", id=id, label=label, default=int(default), min=int(min), max=int(max), tooltip=tooltip)
+
+def Bool(id, label, default=False, tooltip=""):
+    """On/off setting shown as a check box."""
+    return dict(type="bool", id=id, label=label, default=1 if default else 0, tooltip=tooltip)
+
+def Choice(id, label, choices, default=0, tooltip=""):
+    """One of several options; the tool receives the index."""
+    return dict(type="choice", id=id, label=label, choices=list(choices), default=int(default), tooltip=tooltip)
+
+def Text(id, label, default="", tooltip=""):
+    """Free text, e.g. a hex key or a polynomial."""
+    return dict(type="text", id=id, label=label, default=str(default), tooltip=tooltip)
+
+def Field(id, label="Field", tooltip=""):
+    """One of the document's fields; the tool receives the index into ctx.fields."""
+    return dict(type="field", id=id, label=label, tooltip=tooltip)
+
+def tool(id, name, category="Python", description="", params=()):
+    """Decorator: registers fn(bits, params, ctx) as a tool.
+
+    bits   NumPy uint8 array of 0/1 values (the input range)
+    params dict of setting values by id
+    ctx    .start .end .frame_bits .shift .fields .progress(fraction) .cancelled()
+    Return a 0/1 array (new document), a str (report), a tuple (bits, report), or None.
+    """
+    def register(fn):
+        _tools.append(dict(id=id, name=name, category=category, description=description,
+                           params=list(params), run=fn))
+        return fn
+    return register
+
+def _console_run(code, ns):
+    out = io.StringIO()
+    saved = sys.stdout, sys.stderr
+    sys.stdout = sys.stderr = out
+    try:
+        # Like the interactive prompt: expression statements print their value ("single" mode);
+        # pasted blocks with several statements run as a script.
+        try:
+            compiled = compile(code, "<console>", "single")
+        except SyntaxError:
+            compiled = compile(code, "<console>", "exec")
+        exec(compiled, ns)
+    except SystemExit:
+        print("exit() is not available in the console")
+    except BaseException:
+        traceback.print_exc()
+    finally:
+        sys.stdout, sys.stderr = saved
+    return out.getvalue()
+
+def _exec_file(source, path, ns):
+    out = io.StringIO()
+    saved = sys.stdout, sys.stderr
+    sys.stdout = sys.stderr = out
+    try:
+        ns["__file__"] = path
+        exec(compile(source, path, "exec"), ns)
+    except SystemExit:
+        pass
+    except BaseException:
+        traceback.print_exc()
+    finally:
+        sys.stdout, sys.stderr = saved
+    return out.getvalue()
+
+def _load_script(path):
+    before = len(_tools)
+    ns = {"__file__": path, "__name__": "__bitdigger_script__"}
+    with open(path, encoding="utf-8") as f:
+        exec(compile(f.read(), path, "exec"), ns)
+    return _tools[before:]
+)PY";
+
+/// Context object passed to Python tools.
+struct ToolContext {
+    std::uint64_t start = 0;
+    std::uint64_t end = 0;
+    std::uint64_t frameBits = 0;
+    std::uint64_t shift = 0;
+    py::list fields;
+    JobControl* control = nullptr;
+};
+
+class PythonTool : public ITool {
+public:
+    PythonTool(py::dict def) : m_def(std::move(def)) {
+        m_info.id = py::str(m_def["id"]);
+        m_info.name = py::str(m_def["name"]);
+        m_info.category = py::str(m_def["category"]);
+        m_info.description = py::str(m_def["description"]);
+        for (const py::handle& h : py::list(m_def["params"])) {
+            const py::dict p = py::reinterpret_borrow<py::dict>(h);
+            ParamDef d;
+            d.id = py::str(p["id"]);
+            d.label = py::str(p["label"]);
+            d.tooltip = p.contains("tooltip") ? std::string(py::str(p["tooltip"])) : std::string();
+            const std::string type = py::str(p["type"]);
+            if (type == "int") {
+                d.type = ParamDef::Type::Integer;
+                d.defaultValue = p["default"].cast<std::int64_t>();
+                d.min = p["min"].cast<std::int64_t>();
+                d.max = p["max"].cast<std::int64_t>();
+            } else if (type == "bool") {
+                d.type = ParamDef::Type::Boolean;
+                d.defaultValue = p["default"].cast<std::int64_t>();
+            } else if (type == "choice") {
+                d.type = ParamDef::Type::Choice;
+                d.choices = p["choices"].cast<std::vector<std::string>>();
+                d.defaultValue = p["default"].cast<std::int64_t>();
+            } else if (type == "text") {
+                d.type = ParamDef::Type::Text;
+                d.defaultText = py::str(p["default"]);
+            } else if (type == "field") {
+                d.type = ParamDef::Type::Field;
+            } else {
+                throw std::runtime_error("Unknown setting type \"" + type + "\"");
+            }
+            m_params.push_back(std::move(d));
+        }
+    }
+
+    ~PythonTool() override {
+        py::gil_scoped_acquire gil;
+        py::object release = std::move(m_def); // drop the Python objects while holding the GIL
+    }
+
+    ToolInfo info() const override { return m_info; }
+    std::vector<ParamDef> params() const override { return m_params; }
+
+    std::string validate(const ParamValues&, const ToolInput& input) const override {
+        if (input.end - input.begin > PythonEngine::kMaxToolBits) {
+            return "Python tools take at most 2^31 bits (256 MiB); select a smaller range.";
+        }
+        return {};
+    }
+
+    void run(const ToolInput& in, const ParamValues& values, ToolOutput& out, JobControl& control) const override {
+        py::gil_scoped_acquire gil;
+        tInTool = true;
+        struct Reset {
+            ~Reset() { tInTool = false; }
+        } reset;
+        try {
+            Data data{std::shared_ptr<const BitSource>(&in.source, [](const BitSource*) {})};
+            py::array_t<std::uint8_t> bits = data.bits(in.begin, static_cast<std::int64_t>(in.end - in.begin));
+
+            py::dict params;
+            for (const ParamDef& p : m_params) {
+                switch (p.type) {
+                case ParamDef::Type::Text:
+                    params[py::str(p.id)] = values.text(p.id);
+                    break;
+                case ParamDef::Type::Boolean:
+                    params[py::str(p.id)] = values.flag(p.id);
+                    break;
+                default:
+                    params[py::str(p.id)] = values.integer(p.id);
+                }
+            }
+            auto ctx = std::make_shared<ToolContext>();
+            ctx->start = in.begin;
+            ctx->end = in.end;
+            ctx->frameBits = in.frames.rowBits;
+            ctx->shift = in.frames.shift;
+            for (const FieldRef& f : in.fields) {
+                ctx->fields.append(py::dict(py::arg("name") = f.name, py::arg("offset") = f.offset,
+                                            py::arg("length") = f.length));
+            }
+            ctx->control = &control;
+
+            const py::object result = m_def["run"](bits, params, py::cast(ctx));
+            control.advance(in.end - in.begin);
+
+            py::object outBits = py::none();
+            if (py::isinstance<py::str>(result)) {
+                out.report = py::str(result);
+            } else if (py::isinstance<py::tuple>(result)) {
+                const py::tuple t = py::reinterpret_borrow<py::tuple>(result);
+                if (t.size() > 0) {
+                    outBits = t[0];
+                }
+                if (t.size() > 1 && !t[1].is_none()) {
+                    out.report = py::str(t[1]);
+                }
+            } else {
+                outBits = result;
+            }
+            if (!outBits.is_none()) {
+                const auto arr = py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast>(
+                    py::module_::import("numpy").attr("asarray")(outBits).attr("__ne__")(0));
+                const std::uint8_t* p = arr.data();
+                const auto n = arr.size();
+                py::gil_scoped_release release;
+                for (py::ssize_t i = 0; i < n; ++i) {
+                    out.bits.writeBit(p[i] != 0);
+                }
+            }
+        } catch (py::error_already_set& e) {
+            throw std::runtime_error(std::string("Python error in ") + m_info.name + ":\n" + e.what());
+        }
+    }
+
+private:
+    py::dict m_def;
+    ToolInfo m_info;
+    std::vector<ParamDef> m_params;
+};
+
+py::dict& consoleNamespace() {
+    static py::dict* ns = nullptr;
+    if (!ns) {
+        ns = new py::dict(); // intentionally never destroyed (the interpreter is not finalized)
+    }
+    return *ns;
+}
+
+} // namespace
+
+PYBIND11_EMBEDDED_MODULE(bitdigger, m) {
+    m.doc() = "BitDigger scripting interface";
+
+    py::class_<Data>(m, "Data", "Bits of a document (as displayed: bit order / inversion applied)")
+        .def_property_readonly("name", [](const Data& d) { return d.source->displayName(); })
+        .def_property_readonly("bit_size", [](const Data& d) { return d.source->bitSize(); })
+        .def("__len__", [](const Data& d) { return d.source->bitSize(); })
+        .def("bits", &Data::bits, py::arg("start") = 0, py::arg("count") = -1,
+             "NumPy uint8 array of 0/1 values for `count` bits from `start` (-1 = to the end)")
+        .def("packed", &Data::packed, py::arg("start") = 0, py::arg("count") = -1,
+             "NumPy uint8 array of `count` bytes taken from bit position `start` (MSB first)")
+        .def("read", &Data::read, py::arg("pos"), py::arg("n"), "Integer value of n <= 64 bits at pos")
+        .def("__repr__", [](const Data& d) {
+            return "<bitdigger.Data '" + d.source->displayName() + "', " + std::to_string(d.source->bitSize()) + " bits>";
+        });
+
+    py::class_<ToolContext, std::shared_ptr<ToolContext>>(m, "ToolContext")
+        .def_readonly("start", &ToolContext::start)
+        .def_readonly("end", &ToolContext::end)
+        .def_readonly("frame_bits", &ToolContext::frameBits)
+        .def_readonly("shift", &ToolContext::shift)
+        .def_readonly("fields", &ToolContext::fields)
+        .def("cancelled", [](const ToolContext& c) { return c.control && c.control->cancelled(); })
+        .def("progress", [](ToolContext& c, double fraction) {
+            if (c.control) {
+                const auto target = static_cast<std::uint64_t>(std::clamp(fraction, 0.0, 1.0) * static_cast<double>(c.end - c.start));
+                const std::uint64_t done = c.control->done();
+                if (target > done) {
+                    c.control->advance(target - done);
+                }
+            }
+        });
+
+    auto& engine = PythonEngine::instance();
+    m.def("data", [&engine]() {
+        std::shared_ptr<const BitSource> src;
+        requireHost([&] {
+            if (!engine.host().currentData || !(src = engine.host().currentData())) {
+                throw std::runtime_error("No document is open");
+            }
+        });
+        return Data{src};
+    }, "The current document's data");
+    m.def("selection", [&engine]() {
+        std::pair<BitPos, BitPos> s;
+        requireHost([&] { s = engine.host().selection(); });
+        return s;
+    }, "(start, end) of the selection in bits");
+    m.def("cursor", [&engine]() {
+        BitPos c = 0;
+        requireHost([&] { c = engine.host().cursor(); });
+        return c;
+    });
+    m.def("frame_bits", [&engine]() {
+        RowGeometry g;
+        requireHost([&] { g = engine.host().frames(); });
+        return g.rowBits;
+    }, "Current frame (row) width in bits");
+    m.def("shift", [&engine]() {
+        RowGeometry g;
+        requireHost([&] { g = engine.host().frames(); });
+        return g.shift;
+    });
+    m.def("fields", [&engine]() {
+        py::list list;
+        requireHost([&] {
+            for (const FieldRef& f : engine.host().fields()) {
+                list.append(py::dict(py::arg("name") = f.name, py::arg("offset") = f.offset, py::arg("length") = f.length));
+            }
+        });
+        return list;
+    });
+    m.def("open_bits", [&engine](const py::object& bits, const std::string& name, bool packed, std::int64_t bitCount) {
+        requireHost([] {});
+        auto src = sourceFrom(bits, packed, bitCount, name);
+        engine.host().openData(src, name);
+        return Data{src};
+    }, py::arg("bits"), py::arg("name") = "Python output", py::arg("packed") = false, py::arg("bit_count") = -1,
+       "Opens bits as a new document: a 0/1 array, or bytes with packed=True");
+    m.def("select", [&engine](std::uint64_t start, std::uint64_t length) {
+        requireHost([&] { engine.host().select(start, length); });
+    }, py::arg("start"), py::arg("length"));
+    m.def("goto", [&engine](std::uint64_t pos) {
+        requireHost([&] { engine.host().select(pos, 1); });
+    }, py::arg("pos"));
+
+    py::exec(kPrelude, m.attr("__dict__"));
+}
+
+PythonEngine& PythonEngine::instance() {
+    static PythonEngine engine;
+    return engine;
+}
+
+bool PythonEngine::isBuiltIn() {
+    return true;
+}
+
+bool PythonEngine::initialize(std::string* error) {
+    if (m_tried) {
+        if (error) {
+            *error = m_error;
+        }
+        return m_available;
+    }
+    m_tried = true;
+#ifdef _WIN32
+    // BitDigger links Python as a delay-loaded DLL: check it is installed before touching any Python API.
+    if (!LoadLibraryW(BITDIGGER_PYTHON_DLL)) {
+        m_error = "Python " BITDIGGER_PYTHON_VERSION " (64-bit) is not installed or not on the PATH";
+        if (error) {
+            *error = m_error;
+        }
+        return false;
+    }
+#endif
+    try {
+        py::initialize_interpreter(false); // do not install Python's Ctrl+C handler
+        {
+            py::module_ bd = py::module_::import("bitdigger");
+            py::dict& ns = consoleNamespace();
+            ns["bd"] = bd;
+            ns["__name__"] = "__console__";
+            try {
+                ns["np"] = py::module_::import("numpy");
+            } catch (py::error_already_set& e) {
+                m_error = std::string("NumPy is not installed; bits() and Python tools need it (") + e.what() + ")";
+            }
+        }
+        m_savedThread = PyEval_SaveThread(); // let worker threads take the GIL
+        m_available = true;
+    } catch (const std::exception& e) {
+        m_error = e.what();
+    }
+    if (error) {
+        *error = m_error;
+    }
+    return m_available;
+}
+
+std::string PythonEngine::version() const {
+    if (!m_available) {
+        return {};
+    }
+    py::gil_scoped_acquire gil;
+    return py::str(py::module_::import("sys").attr("version"));
+}
+
+void PythonEngine::setHost(Host host) {
+    m_host = std::move(host);
+}
+
+std::string PythonEngine::execute(const std::string& code) {
+    if (!m_available) {
+        return "Python is not available: " + m_error + "\n";
+    }
+    py::gil_scoped_acquire gil;
+    try {
+        return py::str(py::module_::import("bitdigger").attr("_console_run")(code, consoleNamespace()));
+    } catch (const std::exception& e) {
+        return std::string(e.what()) + "\n";
+    }
+}
+
+std::string PythonEngine::runFile(const std::string& path) {
+    if (!m_available) {
+        return "Python is not available: " + m_error + "\n";
+    }
+    py::gil_scoped_acquire gil;
+    try {
+        py::module_ bd = py::module_::import("bitdigger");
+        py::object source = py::module_::import("io").attr("open")(path, "r", py::arg("encoding") = "utf-8").attr("read")();
+        return py::str(bd.attr("_exec_file")(source, path, consoleNamespace()));
+    } catch (const std::exception& e) {
+        return std::string(e.what()) + "\n";
+    }
+}
+
+std::vector<std::string> PythonEngine::loadToolScripts(const std::vector<std::string>& folders, ToolSink& sink) {
+    std::vector<std::string> messages;
+    if (!m_available) {
+        return messages;
+    }
+    py::gil_scoped_acquire gil;
+    py::module_ bd = py::module_::import("bitdigger");
+    namespace fs = std::filesystem;
+    for (const std::string& folder : folders) {
+        std::error_code ec;
+        if (!fs::is_directory(pathFromUtf8(folder), ec)) {
+            continue;
+        }
+        std::vector<fs::path> files;
+        for (const auto& entry : fs::directory_iterator(pathFromUtf8(folder), ec)) {
+            if (entry.path().extension() == ".py") {
+                files.push_back(entry.path());
+            }
+        }
+        std::sort(files.begin(), files.end());
+        for (const fs::path& file : files) {
+            const std::string name = utf8FromPath(file.filename());
+            try {
+                const py::list defs = bd.attr("_load_script")(utf8FromPath(file));
+                for (const py::handle& h : defs) {
+                    sink.add(std::make_unique<PythonTool>(py::reinterpret_borrow<py::dict>(h)));
+                }
+                messages.push_back(name + ": " + std::to_string(defs.size()) + " Python tool(s) loaded");
+            } catch (const std::exception& e) {
+                messages.push_back(name + ": error: " + e.what());
+            }
+        }
+    }
+    return messages;
+}
+
+} // namespace bd

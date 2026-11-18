@@ -21,6 +21,9 @@ public:
     void add(std::unique_ptr<ITool> tool) override;
     const std::vector<std::unique_ptr<ITool>>& tools() const { return m_tools; }
     const ITool* find(const std::string& id) const;
+    /// Removes a tool (e.g. before reloading Python scripts). Do not call while the tool runs.
+    void remove(const std::string& id);
+    void addMessages(const QStringList& messages) { m_messages << messages; }
 
     /// Plugin folders: "plugins" next to the executable, ../lib/bitdigger/plugins (Linux installs) and the
     /// folders in BITDIGGER_PLUGIN_PATH.

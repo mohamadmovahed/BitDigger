@@ -7,7 +7,7 @@ BitDigger memory-maps files of any size (tested with 100 GB) and shows them as a
 of any number of bits — useful for finding frame structure in captured bit streams.
 Search, sort, BCD, descramblers, Viterbi decoding and a plugin system are planned; see [docs/PLAN.md](docs/PLAN.md).
 
-## Current features (milestones 0–5)
+## Current features (milestones 0–6)
 
 - Opens files of any size instantly (read-only memory mapping, 64-bit offsets throughout).
 - One display format at a time: **Image, Binary, Hex, Octal, ASCII, BCD** (`Ctrl+1` … `Ctrl+6`).
@@ -46,6 +46,12 @@ Search, sort, BCD, descramblers, Viterbi decoding and a plugin system are planne
   Built in: Differential / NRZ-I (decode and encode), Manchester (IEEE 802.3, G.E. Thomas, differential),
   Extract Field from Frames, Keep Every N-th Unit, Block Interleave / Deinterleave, Reverse Bit Order in
   Groups, XOR with Pattern.
+- **Python scripting** (optional at build time): a **Python console** (`Ctrl+Shift+P`) with the current data as
+  NumPy arrays (`bd.data().bits()`), the selection, fields and frame width, and `bd.open_bits(...)` to open
+  results as new documents. Python functions decorated with `@bd.tool` become tools in the Tools menu with
+  generated settings dialogs; see [`scripts/examples.py`](scripts/examples.py) (Invert, Frame Column
+  Statistics, Append Even Parity). Scripts load from `scripts` next to the executable, the user scripts folder
+  (Tools → Python → Open Scripts Folder) and `BITDIGGER_SCRIPT_PATH`.
 - **Plugins**: more tools can be added as shared libraries in a `plugins` folder next to the executable (or in
   `BITDIGGER_PLUGIN_PATH`). Each tool declares its settings and BitDigger builds the dialog. See
   [Writing a plugin](#writing-a-plugin); `plugins/example` adds a Bit Statistics tool.
@@ -63,7 +69,7 @@ Catch2 v3 is used if installed, otherwise downloaded automatically.
 ### Linux (Ubuntu 24.04)
 
 ```sh
-sudo apt install build-essential cmake ninja-build qt6-base-dev libgl-dev catch2
+sudo apt install build-essential cmake ninja-build qt6-base-dev libgl-dev catch2 python3-dev pybind11-dev python3-numpy
 cmake --preset release
 cmake --build --preset release
 ctest --preset release
@@ -77,6 +83,9 @@ Install Visual Studio 2022 (C++ workload) and Qt 6.8 for MSVC 2022 64-bit, then 
 
 ```bat
 set CMAKE_PREFIX_PATH=C:\Qt\6.8.3\msvc2022_64
+rem optional, for Python scripting (Python 3.12 64-bit from python.org):
+python -m pip install pybind11 numpy
+for /f %i in ('python -m pybind11 --cmakedir') do set pybind11_DIR=%i
 cmake --preset release
 cmake --build --preset release
 ctest --preset release
@@ -84,6 +93,35 @@ build\release\src\app\BitDigger.exe
 ```
 
 `cpack --config build/release/CPackConfig.cmake` creates a ZIP with the Qt runtime included.
+
+## Python scripting
+
+```python
+>>> d = bd.data(); d                       # current document
+<bitdigger.Data 'capture.bin', 888000 bits>
+>>> b = d.bits()                           # NumPy uint8 array of 0/1
+>>> frames = b[: len(b) // 296 * 296].reshape(-1, 296)
+>>> bd.open_bits(frames[:, 48:208].ravel(), 'payload only')   # new document tab
+```
+
+A tool script:
+
+```python
+import bitdigger as bd
+
+@bd.tool("my.invert", "Invert Bits", "My Tools", "Outputs every bit inverted.",
+         params=[bd.Int("skip", "Skip first bits", 0, 0, 1000)])
+def invert(bits, params, ctx):
+    return 1 - bits[params["skip"]:]   # array -> new document, str -> report
+```
+
+Python tools receive at most 2^31 bits (one byte per bit in memory); use a selection for larger files.
+Console commands run on the GUI thread, so a long computation blocks the window until it finishes.
+
+Build requirements: Python 3.8+ development files and pybind11 (`apt install python3-dev pybind11-dev
+python3-numpy`, or `pip install pybind11 numpy` on Windows). Without them BitDigger builds without scripting
+(or pass `-DBITDIGGER_WITH_PYTHON=OFF`). On Windows Python is loaded only when available, so BitDigger also
+runs on machines without Python; scripting then shows as not available.
 
 ## Writing a plugin
 
@@ -120,6 +158,8 @@ a library was rejected.
 ```
 src/core        Pure C++ core (no Qt): bit sources, memory mapping, formats, search, sort, jobs
 src/plugin_api  Tool / plugin interface (header)
+src/python      Embedded Python (pybind11): console and Python tools
+scripts         Python tool scripts (examples)
 src/tools       Built-in tools
 src/gui         Qt Widgets UI: BitView (virtualized view), main window, panels, dialogs
 plugins/example Example external plugin (Bit Statistics)

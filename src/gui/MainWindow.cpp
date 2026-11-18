@@ -4,6 +4,8 @@
 #include "core/FileSource.h"
 #include "gui/BitView.h"
 #include "gui/BookmarkPanel.h"
+#include "gui/ConsolePanel.h"
+#include "python/PythonEngine.h"
 #include "gui/FieldPanel.h"
 #include "gui/GotoDialog.h"
 #include "gui/InspectorPanel.h"
@@ -32,7 +34,10 @@
 #include <QLocale>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QDesktopServices>
 #include <QMimeData>
+#include <QStandardPaths>
+#include <QUrl>
 #include <QPlainTextEdit>
 #include <QProgressDialog>
 #include <QTabBar>
@@ -125,6 +130,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     m_tools = std::make_unique<ToolRegistry>();
     m_tools->loadPlugins(ToolRegistry::defaultPluginFolders());
+    setupPython();
 
     createActions();
     createToolBar();
@@ -423,6 +429,14 @@ void MainWindow::createDocks() {
     m_resultsDock->setWidget(m_results);
     addDockWidget(Qt::BottomDockWidgetArea, m_resultsDock);
     m_resultsDock->hide();
+
+    m_console = new ConsolePanel(this);
+    m_consoleDock = new QDockWidget(tr("Python Console"), this);
+    m_consoleDock->setObjectName("consoleDock");
+    m_consoleDock->setWidget(m_console);
+    addDockWidget(Qt::BottomDockWidgetArea, m_consoleDock);
+    tabifyDockWidget(m_resultsDock, m_consoleDock);
+    m_consoleDock->hide();
     m_view->setMarkProvider([this](BitPos from, BitPos to, std::vector<BitView::Mark>& out) {
         m_results->provideMarks(from, to, out, m_baseSource.get());
     });
@@ -1470,6 +1484,26 @@ void MainWindow::buildToolsMenu() {
         sub->setToolTipsVisible(true);
     }
     m_toolsMenu->addSeparator();
+    QMenu* python = m_toolsMenu->addMenu(tr("P&ython"));
+    python->addAction(tr("Python &Console"), QKeySequence(tr("Ctrl+Shift+P")), this, [this] {
+        m_consoleDock->show();
+        m_consoleDock->raise();
+        m_console->focusInput();
+    });
+    python->addAction(tr("&Run Python Script..."), this, &MainWindow::runPythonScript);
+    python->addAction(tr("Re&load Python Tools"), this, &MainWindow::reloadPythonTools);
+    python->addAction(tr("Open &Scripts Folder"), this, [this] {
+        const QString dir = scriptFolders().value(1);
+        QDir().mkpath(dir);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+    });
+    python->setEnabled(PythonEngine::instance().isAvailable());
+    if (!PythonEngine::instance().isAvailable()) {
+        std::string why;
+        PythonEngine::instance().initialize(&why);
+        python->setTitle(tr("Python (not available)"));
+        python->setToolTip(QString::fromStdString(why));
+    }
     m_toolsMenu->addAction(tr("&Plugins..."), this, &MainWindow::showPlugins);
 }
 
@@ -1616,6 +1650,112 @@ void MainWindow::saveDataAs() {
         }
     }
     statusBar()->showMessage(tr("Saved %1").arg(QDir::toNativeSeparators(path)), 4000);
+}
+
+// ---- Python ---------------------------------------------------------------------------------------
+
+QStringList MainWindow::scriptFolders() const {
+    QStringList folders{QCoreApplication::applicationDirPath() + "/scripts",
+                        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/scripts"};
+    const QString env = qEnvironmentVariable("BITDIGGER_SCRIPT_PATH");
+    if (!env.isEmpty()) {
+        folders += env.split(QDir::listSeparator(), Qt::SkipEmptyParts);
+    }
+    return folders;
+}
+
+void MainWindow::setupPython() {
+    auto& engine = PythonEngine::instance();
+    std::string error;
+    if (!engine.initialize(&error)) {
+        m_tools->addMessages({tr("Python scripting: not available (%1)").arg(QString::fromStdString(error))});
+        return;
+    }
+    PythonEngine::Host host;
+    host.currentData = [this] { return m_source; };
+    host.selection = [this] { return std::pair<BitPos, BitPos>{m_view->selectionStart(), m_view->selectionEnd()}; };
+    host.cursor = [this] { return m_view->cursor(); };
+    host.frames = [this] {
+        return RowGeometry{m_source ? m_source->bitSize() : 0, m_view->rowBits(), m_view->shift()};
+    };
+    host.fields = [this] {
+        std::vector<FieldRef> fields;
+        for (const Field& f : m_fieldPanel->fields()) {
+            fields.push_back({f.name.toStdString(), f.offset, f.length});
+        }
+        return fields;
+    };
+    host.openData = [this](std::shared_ptr<const BitSource> data, const std::string& name) {
+        addDerivedDocument(std::move(data), QString::fromStdString(name), tr("Created from the Python console"));
+    };
+    host.select = [this](BitPos start, std::uint64_t length) {
+        m_view->selectRange(start, std::max<std::uint64_t>(length, 1));
+    };
+    engine.setHost(host);
+    reloadPythonTools();
+}
+
+void MainWindow::reloadPythonTools() {
+    auto& engine = PythonEngine::instance();
+    if (!engine.isAvailable()) {
+        return;
+    }
+    if (jobRunning()) {
+        statusBar()->showMessage(tr("Wait for the running task before reloading Python tools"), 3000);
+        return;
+    }
+    for (const std::string& id : m_pythonToolIds) {
+        m_tools->remove(id);
+    }
+    m_pythonToolIds.clear();
+
+    // Collect the new tools first to remember their ids.
+    struct Collect : ToolSink {
+        std::vector<std::unique_ptr<ITool>> tools;
+        void add(std::unique_ptr<ITool> t) override { tools.push_back(std::move(t)); }
+    } collect;
+    std::vector<std::string> folders;
+    for (const QString& f : scriptFolders()) {
+        folders.push_back(f.toStdString());
+    }
+    QStringList messages;
+    for (const std::string& m : engine.loadToolScripts(folders, collect)) {
+        messages << QString::fromStdString(m);
+    }
+    for (auto& tool : collect.tools) {
+        const std::string id = tool->info().id;
+        const std::size_t before = m_tools->tools().size();
+        m_tools->add(std::move(tool));
+        if (m_tools->tools().size() > before) {
+            m_pythonToolIds.push_back(id);
+        }
+    }
+    m_tools->addMessages(messages);
+    if (m_toolsMenu) {
+        buildToolsMenu();
+        statusBar()->showMessage(tr("Loaded %n Python tool(s)", nullptr, static_cast<int>(m_pythonToolIds.size())), 3000);
+        for (const QString& m : messages) {
+            if (m.contains(QStringLiteral("error"))) {
+                m_consoleDock->show();
+                m_console->appendOutput(m + '\n');
+            }
+        }
+    }
+}
+
+void MainWindow::runPythonScript() {
+    const QString path = QFileDialog::getOpenFileName(this, tr("Run Python Script"), scriptFolders().value(1),
+                                                      tr("Python scripts (*.py)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    m_consoleDock->show();
+    m_consoleDock->raise();
+    m_console->appendOutput(tr("# running %1\n").arg(QDir::toNativeSeparators(path)));
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const std::string out = PythonEngine::instance().runFile(path.toStdString());
+    QApplication::restoreOverrideCursor();
+    m_console->appendOutput(QString::fromStdString(out));
 }
 
 void MainWindow::showFileOrder() {

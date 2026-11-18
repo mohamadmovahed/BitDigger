@@ -8,6 +8,8 @@
 #include <QFileInfo>
 #include <QLibrary>
 
+#include <algorithm>
+
 namespace bd {
 
 ToolRegistry::ToolRegistry() {
@@ -38,6 +40,11 @@ const ITool* ToolRegistry::find(const std::string& id) const {
         }
     }
     return nullptr;
+}
+
+void ToolRegistry::remove(const std::string& id) {
+    m_tools.erase(std::remove_if(m_tools.begin(), m_tools.end(), [&](const auto& t) { return t->info().id == id; }),
+                  m_tools.end());
 }
 
 QStringList ToolRegistry::defaultPluginFolders() {

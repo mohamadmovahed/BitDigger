@@ -194,7 +194,7 @@ BitDigger/
 
 ## 6. Milestones
 
-Status: M0–M5 done.
+Status: M0–M6 done.
 
 Measured search speed (4 cores, data in page cache): byte-aligned string and pattern search 440–560 MB/s;
 exact pattern at any bit 265 MB/s; ASCII strings at any bit 46 MB/s. The "≥ 1 GB/s unaligned" target in §7

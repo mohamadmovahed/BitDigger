@@ -12,9 +12,9 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build qt6-base-dev libgl-dev catch2
+          sudo apt-get install -y ninja-build qt6-base-dev libgl-dev catch2 python3-dev pybind11-dev python3-numpy
       - name: Configure
-        run: cmake --preset release
+        run: cmake --preset release -DPython3_EXECUTABLE=/usr/bin/python3
       - name: Build
         run: cmake --build --preset release
       - name: Test
@@ -37,8 +37,17 @@ jobs:
           version: '6.8.3'
           arch: win64_msvc2022_64
           cache: true
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pybind11 and NumPy
+        shell: bash
+        run: |
+          python -m pip install --upgrade pybind11 numpy
+          echo "PYBIND11_DIR=$(python -m pybind11 --cmakedir)" >> "$GITHUB_ENV"
       - name: Configure
-        run: cmake --preset release
+        run: cmake --preset release -Dpybind11_DIR="$env:PYBIND11_DIR" -DPython3_ROOT_DIR="$env:pythonLocation"
       - name: Build
         run: cmake --build --preset release
       - name: Test
