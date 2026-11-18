@@ -6,6 +6,8 @@ add_library(bitdigger_core STATIC
     RowLayout.h RowLayout.cpp
     ScrollMapper.h ScrollMapper.cpp
     Offsets.h Offsets.cpp
+    Bcd.h Bcd.cpp
+    Inspector.h Inspector.cpp
 )
 target_include_directories(bitdigger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(bitdigger_core PUBLIC cxx_std_20)

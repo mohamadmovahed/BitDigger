@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GUI smoke tests, run with QT_QPA_PLATFORM=offscreen.
 #include "gui/BitView.h"
+#include "gui/ProjectFile.h"
 
 #define CATCH_CONFIG_RUNNER
 #include <catch2/catch_session.hpp>
@@ -8,6 +9,8 @@
 
 #include <QApplication>
 #include <QImage>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QTest>
 
 using namespace bd;
@@ -101,6 +104,75 @@ TEST_CASE("BitView Image format uses one cell per N bits", "[gui][image]") {
     view.goTo(0);
     view.goTo(4, true);
     CHECK(view.selectionText() == "00000000");
+}
+
+TEST_CASE("BitView TBCD shows swapped nibbles and moves in display order", "[gui][bcd]") {
+    BitView view;
+    view.resize(800, 400);
+    view.setSource(std::make_shared<MemorySource>(std::vector<std::uint8_t>{0x64, 0x00, 0x21, 0xF3}));
+    view.setFormat(DisplayFormat::Bcd);
+    view.setRowBits(32);
+    BcdOptions o;
+    o.swapNibbles = true;
+    view.setBcdOptions(o);
+    view.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&view));
+    CHECK_FALSE(view.grab().toImage().isNull());
+
+    view.goTo(0);
+    view.goTo(31, true);
+    CHECK(view.selectionText() == "4600123F");
+
+    QTest::keyClick(&view, Qt::Key_Home);
+    CHECK(view.cursor() == 4); // first displayed digit '4' is the low nibble of 0x64
+    QTest::keyClick(&view, Qt::Key_Right);
+    CHECK(view.cursor() == 0); // then '6'
+    QTest::keyClick(&view, Qt::Key_Right);
+    CHECK(view.cursor() == 12);
+    QTest::keyClick(&view, Qt::Key_End);
+    CHECK(view.cursor() == 24); // last displayed digit is the high nibble of 0xF3
+}
+
+TEST_CASE("BitView keeps position when the transform changes", "[gui][transform]") {
+    BitView view;
+    view.resize(800, 400);
+    auto base = pattern(1 << 12);
+    view.setSource(base);
+    view.goTo(5000);
+    view.goTo(5100, true);
+    view.setSource(applyTransform(base, {true, true}), true);
+    CHECK(view.cursor() == 5100);
+    CHECK(view.selectionStart() == 5000);
+    view.setMarks({{100, 50, Qt::red}, {10, 5, Qt::blue}});
+    view.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&view));
+    CHECK_FALSE(view.grab().toImage().isNull());
+}
+
+TEST_CASE("ProjectFile round-trips bookmarks and view state", "[gui][project]") {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString data = dir.filePath("capture.bin");
+    {
+        QFile f(data);
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write("abc");
+    }
+    ProjectState state;
+    state.bookmarks.push_back({"sync", 9007199254740993ull, 32, QColor(Qt::red)});
+    state.bookmarks.push_back({"hdr", 8, 4, QColor(Qt::green)});
+    state.view = QJsonObject{{"format", "BCD"}, {"rowBits", 296}};
+    const QString saved = ProjectFile::save(data, state);
+    CHECK(saved == ProjectFile::preferredPath(data));
+
+    ProjectState loaded;
+    REQUIRE(ProjectFile::load(data, loaded));
+    REQUIRE(loaded.bookmarks.size() == 2);
+    CHECK(loaded.bookmarks[0].name == "sync");
+    CHECK(loaded.bookmarks[0].start == 9007199254740993ull); // beyond 2^53 safe as a string
+    CHECK(loaded.bookmarks[0].length == 32);
+    CHECK(loaded.bookmarks[0].color == QColor(Qt::red));
+    CHECK(loaded.view.value("rowBits").toInt() == 296);
 }
 
 int main(int argc, char* argv[]) {

@@ -4,6 +4,7 @@
 #include <QFontDatabase>
 #include <QKeyEvent>
 #include <QPainter>
+#include <QRegion>
 #include <QScrollBar>
 
 #include <algorithm>
@@ -78,8 +79,14 @@ BitView::BitView(QWidget* parent) : QAbstractScrollArea(parent) {
 
 // ---- configuration ------------------------------------------------------------------------------
 
-void BitView::setSource(std::shared_ptr<const BitSource> source) {
+void BitView::setSource(std::shared_ptr<const BitSource> source, bool keepPosition) {
+    const bool sameSize = m_source && source && m_source->bitSize() == source->bitSize();
     m_source = std::move(source);
+    if (keepPosition && sameSize) {
+        viewport()->update();
+        emit cursorChanged();
+        return;
+    }
     m_geometry.totalBits = m_source ? m_source->bitSize() : 0;
     m_topRow = 0;
     m_cursor = m_anchor = snapToUnit(m_geometry.shift);
@@ -145,6 +152,62 @@ void BitView::setOffsetStyle(OffsetStyle style) {
     updateScrollBars();
     m_ruler->update();
     viewport()->update();
+}
+
+void BitView::setBcdOptions(const BcdOptions& options) {
+    if (options == m_bcdOptions) {
+        return;
+    }
+    relayout([&] {
+        m_bcdOptions = options;
+        m_bcdTable = makeBcdTable(options);
+    });
+}
+
+void BitView::setMarks(std::vector<Mark> marks) {
+    std::sort(marks.begin(), marks.end(), [](const Mark& a, const Mark& b) { return a.start < b.start; });
+    m_marks = std::move(marks);
+    viewport()->update();
+}
+
+void BitView::selectRange(BitPos start, std::uint64_t length) {
+    if (m_geometry.rowCount() == 0) {
+        return;
+    }
+    m_anchor = snapToUnit(start);
+    const BitPos last = start + (length ? length - 1 : 0);
+    m_cursor = snapToUnit(last);
+    // Show the start of the range rather than its end.
+    const std::uint64_t row = m_geometry.rowOf(m_anchor);
+    if (row < m_topRow || row >= m_topRow + visibleRows()) {
+        const std::uint64_t context = visibleRows() / 4;
+        setTopRow(row > context ? row - context : 0);
+    }
+    viewport()->update();
+    emit cursorChanged();
+}
+
+bool BitView::swapActive() const {
+    return m_format == DisplayFormat::Bcd && m_bcdOptions.swapNibbles;
+}
+
+std::uint64_t BitView::swapUnit(std::uint64_t unit, std::uint64_t unitsInRow) const {
+    if (!swapActive()) {
+        return unit;
+    }
+    const std::uint64_t other = unit ^ 1;
+    return other < unitsInRow ? other : unit;
+}
+
+std::uint64_t BitView::unitsInRow(std::uint64_t row) const {
+    const unsigned ub = viewUnitBits();
+    return (m_geometry.bitsInRow(row) + ub - 1) / ub;
+}
+
+std::uint64_t BitView::displayColumnOf(BitPos unitStart) const {
+    const std::uint64_t row = m_geometry.rowOf(unitStart);
+    const std::uint64_t unit = (unitStart - m_geometry.rowStart(row)) / viewUnitBits();
+    return layout().columnOfUnit(swapUnit(unit, unitsInRow(row)));
 }
 
 unsigned BitView::viewUnitBits() const {
@@ -318,9 +381,9 @@ BitPos BitView::bitAt(const QPoint& p) const {
     const int xRel = p.x() - gutterWidth() - kPad + horizontalScrollBar()->value();
     const std::uint64_t column = xRel > 0 ? static_cast<std::uint64_t>(xRel / m_charWidth) : 0;
     const unsigned ub = viewUnitBits();
-    const std::uint64_t unitsInRow = (m_geometry.bitsInRow(row) + ub - 1) / ub;
-    const std::uint64_t unit = std::min(layout().unitAtColumn(column), unitsInRow - 1);
-    return m_geometry.rowStart(row) + unit * ub;
+    const std::uint64_t units = unitsInRow(static_cast<std::uint64_t>(row));
+    const std::uint64_t shown = std::min(layout().unitAtColumn(column), units - 1);
+    return m_geometry.rowStart(static_cast<std::uint64_t>(row)) + swapUnit(shown, units) * ub;
 }
 
 // ---- scrolling ----------------------------------------------------------------------------------
@@ -391,8 +454,7 @@ void BitView::ensureCursorVisible() {
     }
 
     // Horizontal
-    const std::uint64_t unit = (m_cursor - m_geometry.rowStart(row)) / viewUnitBits();
-    const auto x = static_cast<long long>(columnX(layout().columnOfUnit(unit))) + kPad;
+    const auto x = static_cast<long long>(columnX(displayColumnOf(m_cursor))) + kPad;
     const int cw = static_cast<int>(std::ceil(m_charWidth));
     const int avail = viewport()->width() - gutterWidth();
     QScrollBar* h = horizontalScrollBar();
@@ -433,12 +495,29 @@ void BitView::keyPressEvent(QKeyEvent* event) {
     const BitPos last = lastUnitStart();
     BitPos target = m_cursor;
 
+    const unsigned ub = viewUnitBits();
+    const BitPos rs = m_geometry.rowStart(row);
+    const std::uint64_t n = unitsInRow(row);
+    // Displayed position of the cursor in its row (differs from bit order only for TBCD).
+    const std::uint64_t shown = swapUnit((m_cursor - rs) / ub, n);
+    auto unitAtShown = [&](std::uint64_t r, std::uint64_t d) {
+        return m_geometry.rowStart(r) + swapUnit(d, unitsInRow(r)) * ub;
+    };
+
     switch (event->key()) {
     case Qt::Key_Left:
-        target = m_cursor > first ? snapToUnit(m_cursor - 1) : m_cursor;
+        if (shown > 0) {
+            target = unitAtShown(row, shown - 1);
+        } else if (row > 0) {
+            target = unitAtShown(row - 1, unitsInRow(row - 1) - 1);
+        }
         break;
     case Qt::Key_Right:
-        target = std::min(last, m_cursor + unitLength(m_cursor));
+        if (shown + 1 < n) {
+            target = unitAtShown(row, shown + 1);
+        } else if (row + 1 < m_geometry.rowCount()) {
+            target = unitAtShown(row + 1, 0);
+        }
         break;
     case Qt::Key_Up:
         if (ctrl) {
@@ -461,10 +540,10 @@ void BitView::keyPressEvent(QKeyEvent* event) {
         target = m_cursor + page <= last ? snapToUnit(m_cursor + page) : last;
         break;
     case Qt::Key_Home:
-        target = ctrl ? first : m_geometry.rowStart(row);
+        target = ctrl ? first : unitAtShown(row, 0);
         break;
     case Qt::Key_End:
-        target = ctrl ? last : snapToUnit(m_geometry.rowStart(row) + m_geometry.bitsInRow(row) - 1);
+        target = ctrl ? last : unitAtShown(row, n - 1);
         break;
     default:
         QAbstractScrollArea::keyPressEvent(event);
@@ -579,6 +658,7 @@ void BitView::paintEvent(QPaintEvent*) {
     } else {
         paintTextRows(p, firstCol, lastCol);
     }
+    paintMarks(p);
     paintCursor(p);
 }
 
@@ -608,7 +688,25 @@ void BitView::paintTextRows(QPainter& p, std::uint64_t firstCol, std::uint64_t l
     const QPalette& pal = palette();
     p.setFont(font());
     const QColor textColor = pal.color(QPalette::Text);
-    const QColor dimColor = blend(textColor, pal.color(QPalette::Base), 0.55);
+    const QColor baseColor = pal.color(QPalette::Base);
+    const bool dark = baseColor.lightnessF() < 0.5;
+    // One color per character style: normal, dim (partial / non-printable), invalid, special (BCD filler/sign).
+    enum Style { Normal, Dim, Invalid, Special, StyleCount };
+    const QColor colors[StyleCount] = {textColor, blend(textColor, baseColor, 0.55),
+                                       dark ? QColor(255, 110, 100) : QColor(200, 30, 30),
+                                       dark ? QColor(110, 170, 255) : QColor(30, 90, 200)};
+    auto styleOf = [](char flag) {
+        switch (flag) {
+        case UnitNormal:
+            return Normal;
+        case UnitInvalid:
+            return Invalid;
+        case UnitSpecial:
+            return Special;
+        default:
+            return Dim;
+        }
+    };
     const QColor selBg = pal.color(QPalette::Highlight);
     const QColor selText = pal.color(QPalette::HighlightedText);
     const QRect dataClip = p.clipBoundingRect().toAlignedRect();
@@ -616,65 +714,143 @@ void BitView::paintTextRows(QPainter& p, std::uint64_t firstCol, std::uint64_t l
     const RowLayout lay = layout();
     const unsigned ub = lay.unitBits;
     const std::uint64_t gu = lay.groupUnits();
+    const bool swap = swapActive();
     const qreal xData = gutterWidth() + kPad - horizontalScrollBar()->value();
     const BitPos selStart = selectionStart();
     const BitPos selEnd = selectionEnd();
     const std::uint64_t rows = m_geometry.rowCount();
     const std::uint64_t linesToDraw = static_cast<std::uint64_t>(viewport()->height() / m_lineHeight) + 1;
-    QString mainText;
-    QString dimText;
+    QString texts[StyleCount];
 
     for (std::uint64_t i = 0; i < linesToDraw && m_topRow + i < rows; ++i) {
         const std::uint64_t row = m_topRow + i;
         const int y = static_cast<int>(i) * m_lineHeight;
         const BitPos rs = m_geometry.rowStart(row);
         const std::uint64_t bits = m_geometry.bitsInRow(row);
-        const std::uint64_t unitsInRow = (bits + ub - 1) / ub;
+        const std::uint64_t n = (bits + ub - 1) / ub;
 
-        const std::uint64_t uA = lay.unitAtColumn(firstCol);
-        if (uA >= unitsInRow) {
+        std::uint64_t uA = lay.unitAtColumn(firstCol);
+        if (uA >= n) {
             continue;
         }
-        const std::uint64_t uB = std::min(lay.unitAtColumn(lastCol), unitsInRow - 1);
+        std::uint64_t uB = std::min(lay.unitAtColumn(lastCol), n - 1);
+        if (swap) { // render whole pairs so they can be swapped
+            uA &= ~std::uint64_t{1};
+            uB = std::min(uB | 1, n - 1);
+        }
         const BitPos visStart = rs + uA * ub;
         const BitPos visEnd = std::min<BitPos>(rs + (uB + 1) * ub, rs + bits);
-        renderRow(*m_source, visStart, visEnd - visStart, m_format, m_rowText, &m_rowFlags);
+        renderRow(*m_source, visStart, visEnd - visStart, m_format, m_rowText, &m_rowFlags, &m_bcdTable);
+        if (swap) {
+            swapUnitPairs(m_rowText);
+            swapUnitPairs(m_rowFlags);
+        }
 
-        mainText.clear();
-        dimText.clear();
+        for (QString& t : texts) {
+            t.clear();
+        }
         for (std::uint64_t u = uA, k = 0; u <= uB && k < m_rowText.size(); ++u, ++k) {
             if (gu && u > uA && u % gu == 0) {
-                mainText += QLatin1Char(' ');
-                dimText += QLatin1Char(' ');
+                for (QString& t : texts) {
+                    t += QLatin1Char(' ');
+                }
             }
-            const QChar ch = QLatin1Char(m_rowText[k]);
-            const bool normal = m_rowFlags[k] == UnitNormal;
-            mainText += normal ? ch : QLatin1Char(' ');
-            dimText += normal ? QLatin1Char(' ') : ch;
+            const int style = styleOf(m_rowFlags[k]);
+            for (int st = 0; st < StyleCount; ++st) {
+                texts[st] += st == style ? QLatin1Char(m_rowText[k]) : QLatin1Char(' ');
+            }
         }
-        const qreal xText = xData + columnX(lay.columnOfUnit(uA));
+        const QPointF textPos(xData + columnX(lay.columnOfUnit(uA)), y + m_ascent);
 
-        QRect selRect;
+        // Selection: one span, or (TBCD) one cell per selected unit at its displayed position.
+        QRegion selRegion;
         if (selEnd > rs && selStart < rs + bits) {
             const std::uint64_t s0 = (std::max(selStart, rs) - rs) / ub;
             const std::uint64_t s1 = (std::min(selEnd, rs + bits) - 1 - rs) / ub;
-            const int x0 = qRound(xData + columnX(lay.columnOfUnit(s0)));
-            const int x1 = qRound(xData + columnX(lay.columnOfUnit(s1) + 1));
-            selRect = QRect(x0, y, x1 - x0, m_lineHeight);
-            p.fillRect(selRect, selBg);
+            auto cellRect = [&](std::uint64_t c0, std::uint64_t c1) {
+                const int x0 = qRound(xData + columnX(lay.columnOfUnit(c0)));
+                const int x1 = qRound(xData + columnX(lay.columnOfUnit(c1) + 1));
+                return QRect(x0, y, x1 - x0, m_lineHeight);
+            };
+            if (!swap) {
+                selRegion = cellRect(s0, s1);
+            } else {
+                for (std::uint64_t u = std::max(s0, uA); u <= std::min(s1, uB); ++u) {
+                    const std::uint64_t d = swapUnit(u, n);
+                    selRegion += cellRect(d, d);
+                }
+            }
+            selRegion &= dataClip;
+            for (const QRect& r : selRegion) {
+                p.fillRect(r, selBg);
+            }
         }
 
-        p.setPen(textColor);
-        p.drawText(QPointF(xText, y + m_ascent), mainText);
-        p.setPen(dimColor);
-        p.drawText(QPointF(xText, y + m_ascent), dimText);
-
-        if (!selRect.isNull()) {
+        for (int st = 0; st < StyleCount; ++st) {
+            p.setPen(colors[st]);
+            p.drawText(textPos, texts[st]);
+        }
+        if (!selRegion.isEmpty()) {
             p.save();
-            p.setClipRect(selRect.intersected(dataClip));
+            p.setClipRegion(selRegion);
             p.setPen(selText);
-            p.drawText(QPointF(xText, y + m_ascent), mainText);
-            p.drawText(QPointF(xText, y + m_ascent), dimText);
+            for (const QString& t : texts) {
+                p.drawText(textPos, t);
+            }
+            p.restore();
+        }
+    }
+}
+
+void BitView::paintMarks(QPainter& p) {
+    if (m_marks.empty()) {
+        return;
+    }
+    const std::uint64_t rows = m_geometry.rowCount();
+    const std::uint64_t lines = std::min<std::uint64_t>(visibleRows() + 1, rows - m_topRow);
+    const BitPos visStart = m_geometry.rowStart(m_topRow);
+    const BitPos visEnd = m_geometry.rowStart(m_topRow + lines);
+    const RowLayout lay = layout();
+    const unsigned ub = lay.unitBits;
+    const qreal xData = gutterWidth() + kPad - horizontalScrollBar()->value();
+    const bool image = m_format == DisplayFormat::Image;
+
+    for (const Mark& mark : m_marks) {
+        if (mark.start >= visEnd) {
+            break; // sorted by start
+        }
+        const BitPos markEnd = mark.start + std::max<std::uint64_t>(mark.length, 1);
+        if (markEnd <= visStart) {
+            continue;
+        }
+        const std::uint64_t r0 = std::max(m_topRow, m_geometry.rowOf(mark.start));
+        const std::uint64_t r1 = std::min(m_topRow + lines - 1, m_geometry.rowOf(markEnd - 1));
+        for (std::uint64_t row = r0; row <= r1; ++row) {
+            const BitPos rs = m_geometry.rowStart(row);
+            const std::uint64_t bits = m_geometry.bitsInRow(row);
+            if (markEnd <= rs || mark.start >= rs + bits) {
+                continue;
+            }
+            const std::uint64_t s0 = (std::max(mark.start, rs) - rs) / ub;
+            const std::uint64_t s1 = (std::min(markEnd, rs + bits) - 1 - rs) / ub;
+            const qreal x0 = xData + columnX(lay.columnOfUnit(s0));
+            const qreal x1 = xData + columnX(lay.columnOfUnit(s1) + 1);
+            const qreal y = static_cast<qreal>(row - m_topRow) * m_lineHeight;
+            if (image) {
+                QColor c = mark.color;
+                c.setAlpha(110);
+                p.fillRect(QRectF(x0, y, x1 - x0, m_lineHeight), c);
+            } else {
+                p.fillRect(QRectF(x0, y + m_lineHeight - 2, x1 - x0, 2), mark.color);
+            }
+        }
+        // Gutter marker on the row where the mark starts.
+        const std::uint64_t startRow = m_geometry.rowOf(mark.start);
+        if (startRow >= m_topRow && startRow < m_topRow + lines) {
+            p.save();
+            p.setClipping(false);
+            const int y = static_cast<int>(startRow - m_topRow) * m_lineHeight;
+            p.fillRect(QRect(0, y, 4, std::max(m_lineHeight, 3)), mark.color);
             p.restore();
         }
     }
@@ -760,9 +936,7 @@ void BitView::paintCursor(QPainter& p) {
     if (row < m_topRow || row > m_topRow + visibleRows() || m_cursor < m_geometry.shift) {
         return;
     }
-    const BitPos rs = m_geometry.rowStart(row);
-    const std::uint64_t cu = (m_cursor - rs) / viewUnitBits();
-    const qreal cx = gutterWidth() + kPad - horizontalScrollBar()->value() + columnX(layout().columnOfUnit(cu));
+    const qreal cx = gutterWidth() + kPad - horizontalScrollBar()->value() + columnX(displayColumnOf(m_cursor));
     const qreal y = static_cast<qreal>(row - m_topRow) * m_lineHeight;
     const QPalette& pal = palette();
     p.setBrush(Qt::NoBrush);
@@ -837,7 +1011,22 @@ QString BitView::selectionText(std::size_t maxChars) const {
         const BitPos rs = m_geometry.rowStart(row);
         const BitPos a = std::max(s, rs);
         const BitPos b = std::min(e, rs + m_geometry.bitsInRow(row));
-        renderRow(*m_source, a, b - a, m_format == DisplayFormat::Image ? DisplayFormat::Binary : m_format, text);
+        if (swapActive()) {
+            // Copy what is shown: render the whole row, swap nibble pairs, then cut the displayed span.
+            const std::uint64_t n = unitsInRow(row);
+            const unsigned ub = viewUnitBits();
+            renderRow(*m_source, rs, m_geometry.bitsInRow(row), m_format, text, nullptr, &m_bcdTable);
+            swapUnitPairs(text);
+            std::uint64_t dMin = n, dMax = 0;
+            for (std::uint64_t u = (a - rs) / ub; u <= (b - 1 - rs) / ub; ++u) {
+                dMin = std::min(dMin, swapUnit(u, n));
+                dMax = std::max(dMax, swapUnit(u, n));
+            }
+            text = text.substr(dMin, dMax - dMin + 1);
+        } else {
+            renderRow(*m_source, a, b - a, m_format == DisplayFormat::Image ? DisplayFormat::Binary : m_format, text,
+                      nullptr, &m_bcdTable);
+        }
         if (!out.isEmpty()) {
             out += QLatin1Char('\n');
         }

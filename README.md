@@ -7,15 +7,24 @@ BitDigger memory-maps files of any size (tested with 100 GB) and shows them as a
 of any number of bits — useful for finding frame structure in captured bit streams.
 Search, sort, BCD, descramblers, Viterbi decoding and a plugin system are planned; see [docs/PLAN.md](docs/PLAN.md).
 
-## Current features (milestones 0–1)
+## Current features (milestones 0–2)
 
 - Opens files of any size instantly (read-only memory mapping, 64-bit offsets throughout).
-- One display format at a time: **Image, Binary, Hex, Octal, ASCII** (`Ctrl+1` … `Ctrl+5`).
+- One display format at a time: **Image, Binary, Hex, Octal, ASCII, BCD** (`Ctrl+1` … `Ctrl+6`).
 - **Image** format: each pixel is N bits (1–16). With 1 bit, 0/1 are black/white; with N bits the gray level is
   proportional to the N-bit value (0 = black, all ones = white). "1 = white" swaps the polarity.
   Pixel size 1–64 px (`Ctrl`+wheel, `Ctrl+=` / `Ctrl+-`). At the correct frame width, fixed fields show as
   vertical stripes; at a wrong width they slant.
 - Row width in bits, any value (`Ctrl+[` / `Ctrl+]` to adjust by 1, with `Shift` by 8); each format remembers its own width.
+- **BCD** format with every variant selectable: digit code 8421 / Excess-3 / 2421 (Aiken) / 5421 / custom
+  16-character table, **TBCD** (low nibble first), F as filler, C/D as sign. Invalid nibbles are shown in red.
+- **LSB first** (bit order within each byte) and **Invert** (`Ctrl+Shift+L`, `Ctrl+Shift+I`) apply to all formats
+  without copying data.
+- **Inspector** panel (`Ctrl+I`): the selection as unsigned/signed (BE and LE), hex, binary, float32/64, ASCII,
+  BCD and TBCD; with no selection, the common 8/16/32/64-bit values at the cursor.
+- **Bookmarks** (`Ctrl+B` adds the selection, `F2` / `Shift+F2` next/previous) with editable names and colors,
+  marked in the view. Saved with the view settings to `<file>.bitdigger` next to the data file (or in the
+  application data folder when that folder is read-only). Nothing is written until you add a bookmark.
 - Grouping (space every N bits) and bit shift (start rows at any bit) for frame alignment.
 - Column ruler, offset gutter as hex byte offset, decimal bit offset or row number.
 - Keyboard and mouse selection, click the gutter to select a row; selection length and value in the status bar.

@@ -2,6 +2,7 @@
 #include "core/DisplayFormat.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace bd {
 
@@ -16,6 +17,8 @@ unsigned unitBits(DisplayFormat format) {
         return 3;
     case DisplayFormat::Ascii:
         return 8;
+    case DisplayFormat::Bcd:
+        return 4;
     }
     return 1;
 }
@@ -32,6 +35,8 @@ std::string_view formatName(DisplayFormat format) {
         return "Octal";
     case DisplayFormat::Ascii:
         return "ASCII";
+    case DisplayFormat::Bcd:
+        return "BCD";
     }
     return "?";
 }
@@ -50,6 +55,7 @@ char unitChar(DisplayFormat format, std::uint64_t value, unsigned bits) {
         return value ? '1' : '0';
     case DisplayFormat::Hex:
     case DisplayFormat::Octal:
+    case DisplayFormat::Bcd:
         return kDigits[value & 0xF];
     case DisplayFormat::Ascii:
         return (bits == 8 && isPrintableAscii(value)) ? static_cast<char>(value) : '.';
@@ -57,8 +63,14 @@ char unitChar(DisplayFormat format, std::uint64_t value, unsigned bits) {
     return '?';
 }
 
+void swapUnitPairs(std::string& text) {
+    for (std::size_t i = 0; i + 1 < text.size(); i += 2) {
+        std::swap(text[i], text[i + 1]);
+    }
+}
+
 void renderRow(const BitSource& src, BitPos start, std::uint64_t bitCount, DisplayFormat format, std::string& text,
-               std::string* flags) {
+               std::string* flags, const BcdTable* bcd) {
     text.clear();
     if (flags) {
         flags->clear();
@@ -76,13 +88,15 @@ void renderRow(const BitSource& src, BitPos start, std::uint64_t bitCount, Displ
     }
 
     const std::uint8_t* data = src.data();
+    const std::uint8_t* map = src.byteMap();
     const std::uint64_t size = src.byteSize();
     BitPos pos = start;
     std::uint64_t left = bitCount;
 
     if (format == DisplayFormat::Binary || format == DisplayFormat::Image) {
         for (std::uint64_t i = 0; i < units; ++i, ++pos) {
-            text.push_back(((data[pos >> 3] >> (7 - (pos & 7))) & 1u) ? '1' : '0');
+            const std::uint8_t b = map ? map[data[pos >> 3]] : data[pos >> 3];
+            text.push_back(((b >> (7 - (pos & 7))) & 1u) ? '1' : '0');
         }
         if (flags) {
             flags->assign(units, UnitNormal);
@@ -90,9 +104,23 @@ void renderRow(const BitSource& src, BitPos start, std::uint64_t bitCount, Displ
         return;
     }
 
+    static const BcdTable kStandardBcd = makeBcdTable(BcdOptions{});
+    if (format == DisplayFormat::Bcd && !bcd) {
+        bcd = &kStandardBcd;
+    }
+
     for (std::uint64_t i = 0; i < units; ++i) {
         const unsigned bits = static_cast<unsigned>(std::min<std::uint64_t>(ub, left));
-        const std::uint64_t value = readBits(data, size, pos, bits);
+        const std::uint64_t value = readBits(data, size, pos, bits, map);
+        if (format == DisplayFormat::Bcd && bits == 4) {
+            text.push_back(bcd->chars[value]);
+            if (flags) {
+                flags->push_back(bcd->flags[value]);
+            }
+            pos += bits;
+            left -= bits;
+            continue;
+        }
         text.push_back(unitChar(format, value, bits));
         if (flags) {
             char flag = UnitNormal;
@@ -121,9 +149,11 @@ std::uint64_t renderGray(const BitSource& src, BitPos start, std::uint64_t bitCo
         // Fast path: one bit per pixel.
         const std::uint8_t one = oneIsWhite ? 255 : 0;
         const std::uint8_t zero = static_cast<std::uint8_t>(255 - one);
+        const std::uint8_t* map = src.byteMap();
         BitPos pos = start;
         for (std::uint64_t i = 0; i < bitCount; ++i, ++pos) {
-            out[i] = ((data[pos >> 3] >> (7 - (pos & 7))) & 1u) ? one : zero;
+            const std::uint8_t b = map ? map[data[pos >> 3]] : data[pos >> 3];
+            out[i] = ((b >> (7 - (pos & 7))) & 1u) ? one : zero;
         }
         return bitCount;
     }
@@ -134,7 +164,7 @@ std::uint64_t renderGray(const BitSource& src, BitPos start, std::uint64_t bitCo
     std::uint64_t left = bitCount;
     for (std::uint64_t i = 0; i < pixels; ++i) {
         const unsigned bits = static_cast<unsigned>(std::min<std::uint64_t>(pixelBits, left));
-        out[i] = grayLevel(readBits(data, size, pos, bits), bits, oneIsWhite);
+        out[i] = grayLevel(readBits(data, size, pos, bits, src.byteMap()), bits, oneIsWhite);
         pos += bits;
         left -= bits;
     }

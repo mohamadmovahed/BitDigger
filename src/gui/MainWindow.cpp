@@ -3,7 +3,10 @@
 
 #include "core/FileSource.h"
 #include "gui/BitView.h"
+#include "gui/BookmarkPanel.h"
 #include "gui/GotoDialog.h"
+#include "gui/InspectorPanel.h"
+#include "gui/ProjectFile.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -13,6 +16,9 @@
 #include <QHBoxLayout>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDockWidget>
+#include <QLineEdit>
+#include <QRegularExpressionValidator>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QFileDialog>
@@ -62,6 +68,8 @@ QString unitName(DisplayFormat f, std::uint64_t n) {
         return QObject::tr("%n octal digit(s)", nullptr, static_cast<int>(n));
     case DisplayFormat::Ascii:
         return QObject::tr("%n char(s)", nullptr, static_cast<int>(n));
+    case DisplayFormat::Bcd:
+        return QObject::tr("%n digit(s)", nullptr, static_cast<int>(n));
     }
     return {};
 }
@@ -74,6 +82,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         {DisplayFormat::Hex, {128, 8}},
         {DisplayFormat::Octal, {96, 24}},
         {DisplayFormat::Ascii, {512, 0}},
+        {DisplayFormat::Bcd, {128, 8}},
     };
 
     m_view = new BitView(this);
@@ -83,9 +92,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     createActions();
     createToolBar();
     createStatusBar();
+    createDocks();
     loadSettings();
 
     connect(m_view, &BitView::cursorChanged, this, &MainWindow::updateStatus);
+    connect(m_view, &BitView::cursorChanged, this, &MainWindow::updateInspector);
     connect(m_view, &BitView::pixelSizeChanged, this, [this](int size) {
         const QSignalBlocker block(m_pixelSizeSpin);
         m_pixelSizeSpin->setValue(size);
@@ -112,6 +123,11 @@ void MainWindow::createActions() {
     QMenu* edit = menuBar()->addMenu(tr("&Edit"));
     edit->addAction(tr("&Copy"), QKeySequence::Copy, this, &MainWindow::copySelection);
     edit->addAction(tr("&Go to Offset..."), QKeySequence(tr("Ctrl+G")), this, &MainWindow::goToDialog);
+    edit->addSeparator();
+    edit->addAction(tr("Add &Bookmark"), QKeySequence(tr("Ctrl+B")), this, &MainWindow::addBookmark);
+    edit->addAction(tr("&Next Bookmark"), QKeySequence(Qt::Key_F2), this, [this] { jumpToBookmark(1); });
+    edit->addAction(tr("&Previous Bookmark"), QKeySequence(Qt::SHIFT | Qt::Key_F2), this,
+                    [this] { jumpToBookmark(-1); });
 
     // View
     QMenu* view = menuBar()->addMenu(tr("&View"));
@@ -150,6 +166,19 @@ void MainWindow::createActions() {
     }
 
     view->addSeparator();
+    m_lsbFirstAction = view->addAction(tr("&LSB First in Each Byte"));
+    m_lsbFirstAction->setCheckable(true);
+    m_lsbFirstAction->setShortcut(QKeySequence(tr("Ctrl+Shift+L")));
+    m_lsbFirstAction->setToolTip(tr("Read the bits of each byte least-significant first (affects all formats)"));
+    m_invertAction = view->addAction(tr("&Invert Bits"));
+    m_invertAction->setCheckable(true);
+    m_invertAction->setShortcut(QKeySequence(tr("Ctrl+Shift+I")));
+    m_invertAction->setToolTip(tr("Show every bit inverted (affects all formats)"));
+    auto onTransform = [this] { setTransform({m_lsbFirstAction->isChecked(), m_invertAction->isChecked()}); };
+    connect(m_lsbFirstAction, &QAction::toggled, this, onTransform);
+    connect(m_invertAction, &QAction::toggled, this, onTransform);
+
+    view->addSeparator();
     view->addAction(tr("Zoom &In"), QKeySequence::ZoomIn, this, [this] { m_view->zoom(1); });
     view->addAction(tr("Zoom &Out"), QKeySequence::ZoomOut, this, [this] { m_view->zoom(-1); });
 
@@ -168,7 +197,7 @@ void MainWindow::createToolBar() {
     for (DisplayFormat f : kAllDisplayFormats) {
         m_formatCombo->addItem(settingsKey(f), static_cast<int>(f));
     }
-    m_formatCombo->setToolTip(tr("Display format (Ctrl+1 .. Ctrl+5)"));
+    m_formatCombo->setToolTip(tr("Display format (Ctrl+1 .. Ctrl+6)"));
     tb->addWidget(m_formatCombo);
     connect(m_formatCombo, &QComboBox::activated, this,
             [this](int i) { applyFormat(static_cast<DisplayFormat>(m_formatCombo->itemData(i).toInt())); });
@@ -220,6 +249,40 @@ void MainWindow::createToolBar() {
     m_imageTools << tb->addWidget(m_oneWhiteCheck);
     connect(m_oneWhiteCheck, &QCheckBox::toggled, m_view, &BitView::setOneIsWhite);
 
+    // BCD format controls
+    m_bcdCodeCombo = new QComboBox(tb);
+    for (BcdCode code : kAllBcdCodes) {
+        m_bcdCodeCombo->addItem(QString::fromLatin1(bcdCodeName(code).data(),
+                                                    static_cast<qsizetype>(bcdCodeName(code).size())),
+                                static_cast<int>(code));
+    }
+    m_bcdCodeCombo->setToolTip(tr("BCD digit code"));
+    m_bcdTools << tb->addWidget(labeled(tr("Code:"), m_bcdCodeCombo, tb));
+    m_bcdCustomEdit = new QLineEdit(tb);
+    m_bcdCustomEdit->setMaxLength(16);
+    m_bcdCustomEdit->setFixedWidth(QFontMetrics(m_bcdCustomEdit->font()).horizontalAdvance(QString(20, 'W')));
+    m_bcdCustomEdit->setToolTip(tr("Custom code: the character shown for nibble values 0..F, '.' = invalid. "
+                                   "Exactly 16 characters."));
+    m_bcdCustomEdit->setValidator(
+        new QRegularExpressionValidator(QRegularExpression(QStringLiteral("[\\x20-\\x7E]{0,16}")), m_bcdCustomEdit));
+    m_bcdCustomTool = tb->addWidget(labeled(tr("Table:"), m_bcdCustomEdit, tb));
+    m_bcdTools << m_bcdCustomTool;
+    m_bcdSwapCheck = new QCheckBox(tr("TBCD"), tb);
+    m_bcdSwapCheck->setToolTip(tr("Low nibble first in each byte (TBCD, as in GSM/3GPP IMSI and phone numbers). "
+                                  "Pairs count from the row start; use Shift to align."));
+    m_bcdTools << tb->addWidget(m_bcdSwapCheck);
+    m_bcdFillerCheck = new QCheckBox(tr("F = filler"), tb);
+    m_bcdFillerCheck->setToolTip(tr("Show nibble F as a filler instead of an error"));
+    m_bcdTools << tb->addWidget(m_bcdFillerCheck);
+    m_bcdSignCheck = new QCheckBox(tr("C/D = sign"), tb);
+    m_bcdSignCheck->setToolTip(tr("Packed-decimal sign nibbles: C = +, D = -"));
+    m_bcdTools << tb->addWidget(m_bcdSignCheck);
+    connect(m_bcdCodeCombo, &QComboBox::activated, this, &MainWindow::applyBcdFromWidgets);
+    connect(m_bcdCustomEdit, &QLineEdit::textEdited, this, &MainWindow::applyBcdFromWidgets);
+    for (QCheckBox* c : {m_bcdSwapCheck, m_bcdFillerCheck, m_bcdSignCheck}) {
+        connect(c, &QCheckBox::toggled, this, &MainWindow::applyBcdFromWidgets);
+    }
+
     tb->addSeparator();
     tb->addWidget(new QLabel(tr(" Shift: "), tb));
     m_shiftSpin = new QSpinBox(tb);
@@ -229,6 +292,52 @@ void MainWindow::createToolBar() {
     m_shiftSpin->setKeyboardTracking(false);
     tb->addWidget(m_shiftSpin);
     connect(m_shiftSpin, &QSpinBox::valueChanged, this, &MainWindow::onShiftChanged);
+
+    tb->addSeparator();
+    m_lsbFirstAction->setIconText(tr("LSB first"));
+    m_invertAction->setIconText(tr("Invert"));
+    tb->addAction(m_lsbFirstAction);
+    tb->addAction(m_invertAction);
+}
+
+void MainWindow::createDocks() {
+    m_inspector = new InspectorPanel(this);
+    m_inspectorDock = new QDockWidget(tr("Inspector"), this);
+    m_inspectorDock->setObjectName("inspectorDock");
+    m_inspectorDock->setWidget(m_inspector);
+    addDockWidget(Qt::RightDockWidgetArea, m_inspectorDock);
+
+    m_bookmarks = new BookmarkModel(this);
+    m_bookmarkPanel = new BookmarkPanel(m_bookmarks, this);
+    m_bookmarkDock = new QDockWidget(tr("Bookmarks"), this);
+    m_bookmarkDock->setObjectName("bookmarkDock");
+    m_bookmarkDock->setWidget(m_bookmarkPanel);
+    addDockWidget(Qt::RightDockWidgetArea, m_bookmarkDock);
+
+    connect(m_inspectorDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (visible) {
+            updateInspector();
+        }
+    });
+    connect(m_bookmarkPanel, &BookmarkPanel::activated, this, &MainWindow::showBookmark);
+    connect(m_bookmarkPanel, &BookmarkPanel::addRequested, this, &MainWindow::addBookmark);
+    connect(m_bookmarks, &BookmarkModel::bookmarksChanged, this, [this] {
+        updateMarks();
+        if (!m_restoringProject) {
+            saveProject();
+        }
+    });
+
+    // Panel toggles in the View menu.
+    for (QMenu* menu : menuBar()->findChildren<QMenu*>()) {
+        if (menu->title() == tr("&View")) {
+            menu->addSeparator();
+            QAction* inspector = m_inspectorDock->toggleViewAction();
+            inspector->setShortcut(QKeySequence(tr("Ctrl+I")));
+            menu->addAction(inspector);
+            menu->addAction(m_bookmarkDock->toggleViewAction());
+        }
+    }
 }
 
 void MainWindow::createStatusBar() {
@@ -259,6 +368,14 @@ void MainWindow::loadSettings() {
         a->setChecked(a->data().toInt() == static_cast<int>(style));
     }
     m_view->setOffsetStyle(style);
+    BcdOptions bcd;
+    bcd.code = static_cast<BcdCode>(std::clamp(s.value("bcd/code", 0).toInt(), 0, 4));
+    bcd.swapNibbles = s.value("bcd/swapNibbles", false).toBool();
+    bcd.fillerF = s.value("bcd/fillerF", true).toBool();
+    bcd.signCD = s.value("bcd/signCD", false).toBool();
+    bcd.custom = s.value("bcd/custom", QString::fromStdString(bcd.custom)).toString().toStdString();
+    m_view->setBcdOptions(bcd);
+    syncBcdWidgets();
     m_view->setPixelBits(static_cast<unsigned>(s.value("image/pixelBits", 1).toInt()));
     m_view->setPixelSize(s.value("image/pixelSize", 2).toInt());
     m_view->setOneIsWhite(s.value("image/oneIsWhite", false).toBool());
@@ -274,8 +391,9 @@ void MainWindow::loadSettings() {
         m_view->setFont(f);
     }
     if (!restoreGeometry(s.value("window/geometry").toByteArray())) {
-        resize(1200, 800);
+        resize(1300, 800);
     }
+    restoreState(s.value("window/state").toByteArray());
 }
 
 void MainWindow::saveSettings() const {
@@ -293,9 +411,17 @@ void MainWindow::saveSettings() const {
     s.setValue("image/pixelSize", m_view->pixelSize());
     s.setValue("image/oneIsWhite", m_view->oneIsWhite());
     s.setValue("window/geometry", saveGeometry());
+    s.setValue("window/state", saveState());
+    const BcdOptions& bcd = m_view->bcdOptions();
+    s.setValue("bcd/code", static_cast<int>(bcd.code));
+    s.setValue("bcd/swapNibbles", bcd.swapNibbles);
+    s.setValue("bcd/fillerF", bcd.fillerF);
+    s.setValue("bcd/signCD", bcd.signCD);
+    s.setValue("bcd/custom", QString::fromStdString(bcd.custom));
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    saveProject();
     saveSettings();
     event->accept();
 }
@@ -318,6 +444,10 @@ void MainWindow::applyFormat(DisplayFormat format) {
     for (QAction* a : m_imageTools) {
         a->setVisible(image);
     }
+    for (QAction* a : m_bcdTools) {
+        a->setVisible(format == DisplayFormat::Bcd);
+    }
+    m_bcdCustomTool->setVisible(format == DisplayFormat::Bcd && m_view->bcdOptions().code == BcdCode::Custom);
     syncSpinBoxes();
 }
 
@@ -374,15 +504,18 @@ void MainWindow::openDialog() {
 bool MainWindow::openFile(const QString& path) {
     std::string error;
     const std::filesystem::path fsPath(path.toStdU16String());
-    std::shared_ptr<FileSource> src = FileSource::open(fsPath, &error);
+    std::shared_ptr<const BitSource> src = FileSource::open(fsPath, &error);
     if (!src) {
         QMessageBox::warning(this, tr("Open File"),
                              tr("Cannot open %1:\n%2").arg(QDir::toNativeSeparators(path), QString::fromStdString(error)));
         return false;
     }
-    m_source = src;
+    saveProject(); // the previous file's bookmarks
+    m_baseSource = src;
+    m_source = applyTransform(m_baseSource, m_transform);
     m_filePath = QFileInfo(path).absoluteFilePath();
     m_view->setSource(m_source);
+    loadProject();
     setWindowTitle(tr("%1 — BitDigger").arg(QFileInfo(path).fileName()));
     addRecentFile(m_filePath);
     updateStatus();
@@ -390,9 +523,14 @@ bool MainWindow::openFile(const QString& path) {
 }
 
 void MainWindow::closeFile() {
+    saveProject();
     m_view->setSource(nullptr);
     m_source.reset();
+    m_baseSource.reset();
     m_filePath.clear();
+    m_restoringProject = true;
+    m_bookmarks->clear();
+    m_restoringProject = false;
     setWindowTitle(tr("BitDigger"));
     updateStatus();
 }
@@ -496,7 +634,8 @@ void MainWindow::updateStatus() {
     const BitPos s = m_view->selectionStart();
     const BitPos e = m_view->selectionEnd();
     const std::uint64_t len = e - s;
-    m_statusSelection->setText(tr("Selected: %1 bits").arg(loc.toString(static_cast<qulonglong>(len))));
+    m_statusSelection->setText((len == 1 ? tr("Selected: %1 bit") : tr("Selected: %1 bits"))
+                                   .arg(loc.toString(static_cast<qulonglong>(len))));
     if (len <= 64) {
         const std::uint64_t v = readBits(*m_source, s, static_cast<unsigned>(len));
         m_statusValue->setText(tr("Value: %1  (0x%2)")
@@ -504,6 +643,230 @@ void MainWindow::updateStatus() {
     } else {
         m_statusValue->clear();
     }
+}
+
+// ---- bit order, BCD, inspector ------------------------------------------------------------------
+
+void MainWindow::setTransform(BitTransform transform) {
+    if (transform == m_transform) {
+        return;
+    }
+    m_transform = transform;
+    {
+        const QSignalBlocker b1(m_lsbFirstAction), b2(m_invertAction);
+        m_lsbFirstAction->setChecked(transform.lsbFirst);
+        m_invertAction->setChecked(transform.invert);
+    }
+    if (m_baseSource) {
+        m_source = applyTransform(m_baseSource, m_transform);
+        m_view->setSource(m_source, true);
+    }
+    QStringList active;
+    if (transform.lsbFirst) {
+        active << tr("LSB first");
+    }
+    if (transform.invert) {
+        active << tr("inverted");
+    }
+    statusBar()->showMessage(active.isEmpty() ? tr("Bits shown as stored") : tr("Bits shown: %1").arg(active.join(", ")),
+                             3000);
+}
+
+void MainWindow::syncBcdWidgets() {
+    const BcdOptions& o = m_view->bcdOptions();
+    const QSignalBlocker b1(m_bcdCodeCombo), b2(m_bcdSwapCheck), b3(m_bcdFillerCheck), b4(m_bcdSignCheck),
+        b5(m_bcdCustomEdit);
+    m_bcdCodeCombo->setCurrentIndex(m_bcdCodeCombo->findData(static_cast<int>(o.code)));
+    m_bcdSwapCheck->setChecked(o.swapNibbles);
+    m_bcdFillerCheck->setChecked(o.fillerF);
+    m_bcdSignCheck->setChecked(o.signCD);
+    m_bcdCustomEdit->setText(QString::fromStdString(o.custom));
+}
+
+void MainWindow::applyBcdFromWidgets() {
+    BcdOptions o = m_view->bcdOptions();
+    o.code = static_cast<BcdCode>(m_bcdCodeCombo->currentData().toInt());
+    o.swapNibbles = m_bcdSwapCheck->isChecked();
+    o.fillerF = m_bcdFillerCheck->isChecked();
+    o.signCD = m_bcdSignCheck->isChecked();
+    const std::string custom = m_bcdCustomEdit->text().toStdString();
+    const bool customOk = isValidCustomBcd(custom);
+    if (customOk) {
+        o.custom = custom;
+    }
+    m_bcdCustomEdit->setStyleSheet(customOk ? QString() : QStringLiteral("color: #c0392b;"));
+    m_view->setBcdOptions(o);
+    m_bcdCustomTool->setVisible(m_view->format() == DisplayFormat::Bcd && o.code == BcdCode::Custom);
+    updateInspector();
+}
+
+void MainWindow::updateInspector() {
+    if (!m_inspector || !m_inspectorDock->isVisible()) {
+        return;
+    }
+    const BitPos s = m_view->selectionStart();
+    const BitPos e = m_view->selectionEnd();
+    m_inspector->inspect(m_source.get(), s, e - s, m_view->viewUnitBits(), m_view->bcdOptions());
+}
+
+// ---- bookmarks and project file ----------------------------------------------------------------
+
+void MainWindow::addBookmark() {
+    if (!m_source || m_source->bitSize() == 0) {
+        return;
+    }
+    Bookmark b;
+    b.start = m_view->selectionStart();
+    b.length = std::max<std::uint64_t>(1, m_view->selectionEnd() - b.start);
+    b.color = m_bookmarks->nextColor();
+    b.name = tr("Bookmark %1").arg(m_bookmarks->rowCount() + 1);
+    const int row = m_bookmarks->add(b);
+    m_bookmarkDock->show();
+    m_bookmarkDock->raise();
+    m_bookmarkPanel->selectRow(row, true);
+}
+
+void MainWindow::jumpToBookmark(int direction) {
+    const auto& items = m_bookmarks->bookmarks();
+    if (items.empty()) {
+        statusBar()->showMessage(tr("No bookmarks (Ctrl+B adds one)"), 2000);
+        return;
+    }
+    const BitPos cursor = m_view->selectionStart();
+    int target = -1;
+    if (direction > 0) {
+        for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+            if (items[static_cast<std::size_t>(i)].start > cursor) {
+                target = i;
+                break;
+            }
+        }
+        if (target < 0) {
+            target = 0; // wrap around
+        }
+    } else {
+        for (int i = static_cast<int>(items.size()) - 1; i >= 0; --i) {
+            if (items[static_cast<std::size_t>(i)].start < cursor) {
+                target = i;
+                break;
+            }
+        }
+        if (target < 0) {
+            target = static_cast<int>(items.size()) - 1;
+        }
+    }
+    m_bookmarkPanel->selectRow(target);
+    showBookmark(items[static_cast<std::size_t>(target)]);
+}
+
+void MainWindow::showBookmark(const Bookmark& bookmark) {
+    m_view->selectRange(bookmark.start, bookmark.length);
+    m_view->setFocus();
+}
+
+void MainWindow::updateMarks() {
+    std::vector<BitView::Mark> marks;
+    for (const Bookmark& b : m_bookmarks->bookmarks()) {
+        marks.push_back({b.start, b.length, b.color});
+    }
+    m_view->setMarks(std::move(marks));
+}
+
+QJsonObject MainWindow::viewState() const {
+    const BcdOptions& bcd = m_view->bcdOptions();
+    return QJsonObject{
+        {"format", settingsKey(m_view->format())},
+        {"rowBits", static_cast<int>(m_view->rowBits())},
+        {"groupBits", static_cast<int>(m_view->groupBits())},
+        {"shift", static_cast<int>(m_view->shift())},
+        {"pixelBits", static_cast<int>(m_view->pixelBits())},
+        {"pixelSize", m_view->pixelSize()},
+        {"oneIsWhite", m_view->oneIsWhite()},
+        {"lsbFirst", m_transform.lsbFirst},
+        {"invert", m_transform.invert},
+        {"cursor", QString::number(m_view->cursor())},
+        {"bcd", QJsonObject{{"code", static_cast<int>(bcd.code)},
+                            {"swapNibbles", bcd.swapNibbles},
+                            {"fillerF", bcd.fillerF},
+                            {"signCD", bcd.signCD},
+                            {"custom", QString::fromStdString(bcd.custom)}}},
+    };
+}
+
+void MainWindow::applyViewState(const QJsonObject& v) {
+    if (v.isEmpty()) {
+        return;
+    }
+    setTransform({v.value("lsbFirst").toBool(), v.value("invert").toBool()});
+    const QJsonObject b = v.value("bcd").toObject();
+    if (!b.isEmpty()) {
+        BcdOptions bcd;
+        bcd.code = static_cast<BcdCode>(std::clamp(b.value("code").toInt(), 0, 4));
+        bcd.swapNibbles = b.value("swapNibbles").toBool();
+        bcd.fillerF = b.value("fillerF").toBool(true);
+        bcd.signCD = b.value("signCD").toBool();
+        bcd.custom = b.value("custom").toString(QString::fromStdString(bcd.custom)).toStdString();
+        m_view->setBcdOptions(bcd);
+        syncBcdWidgets();
+    }
+    m_view->setPixelBits(static_cast<unsigned>(v.value("pixelBits").toInt(static_cast<int>(m_view->pixelBits()))));
+    m_view->setPixelSize(v.value("pixelSize").toInt(m_view->pixelSize()));
+    m_view->setOneIsWhite(v.value("oneIsWhite").toBool(m_view->oneIsWhite()));
+    {
+        const QSignalBlocker b1(m_pixelBitsSpin), b2(m_pixelSizeSpin), b3(m_oneWhiteCheck);
+        m_pixelBitsSpin->setValue(static_cast<int>(m_view->pixelBits()));
+        m_pixelSizeSpin->setValue(m_view->pixelSize());
+        m_oneWhiteCheck->setChecked(m_view->oneIsWhite());
+    }
+
+    DisplayFormat format = m_view->format();
+    for (DisplayFormat f : kAllDisplayFormats) {
+        if (settingsKey(f) == v.value("format").toString()) {
+            format = f;
+        }
+    }
+    FormatSettings& fs = m_formatSettings[format];
+    fs.rowBits = std::clamp(v.value("rowBits").toInt(fs.rowBits), 1, kMaxRowBits);
+    fs.groupBits = std::clamp(v.value("groupBits").toInt(fs.groupBits), 0, kMaxRowBits);
+    applyFormat(format);
+    m_view->setShift(static_cast<std::uint64_t>(std::max(0, v.value("shift").toInt())));
+    syncSpinBoxes();
+    m_view->goTo(v.value("cursor").toString().toULongLong());
+}
+
+void MainWindow::saveProject() {
+    if (m_filePath.isEmpty() || m_restoringProject) {
+        return;
+    }
+    // Only create a project file when there is something worth keeping; keep updating an existing one.
+    if (m_bookmarks->rowCount() == 0 && ProjectFile::existingPath(m_filePath).isEmpty()) {
+        return;
+    }
+    ProjectState state{m_bookmarks->bookmarks(), viewState()};
+    QString error;
+    if (ProjectFile::save(m_filePath, state, &error).isEmpty()) {
+        statusBar()->showMessage(tr("Could not save bookmarks: %1").arg(error), 5000);
+    }
+}
+
+void MainWindow::loadProject() {
+    m_restoringProject = true;
+    ProjectState state;
+    QString error;
+    if (ProjectFile::load(m_filePath, state, &error)) {
+        m_bookmarks->setBookmarks(std::move(state.bookmarks));
+        applyViewState(state.view);
+        statusBar()->showMessage(tr("Loaded project %1").arg(QDir::toNativeSeparators(ProjectFile::existingPath(m_filePath))),
+                                 4000);
+    } else {
+        m_bookmarks->clear();
+        if (!error.isEmpty()) {
+            statusBar()->showMessage(tr("Could not read project file: %1").arg(error), 5000);
+        }
+    }
+    m_restoringProject = false;
+    updateMarks();
+    updateInspector();
 }
 
 } // namespace bd

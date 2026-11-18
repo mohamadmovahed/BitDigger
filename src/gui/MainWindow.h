@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "core/BitSource.h"
 #include "core/DisplayFormat.h"
 #include "core/Offsets.h"
 
+#include <QJsonObject>
 #include <QMainWindow>
 
 #include <map>
@@ -13,14 +15,19 @@ class QAction;
 class QActionGroup;
 class QCheckBox;
 class QComboBox;
+class QDockWidget;
+class QLineEdit;
 class QLabel;
 class QMenu;
 class QSpinBox;
 
 namespace bd {
 
-class BitSource;
 class BitView;
+class BookmarkModel;
+class BookmarkPanel;
+class InspectorPanel;
+struct Bookmark;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -44,6 +51,7 @@ private:
     void createActions();
     void createToolBar();
     void createStatusBar();
+    void createDocks();
     void loadSettings();
     void saveSettings() const;
 
@@ -60,12 +68,27 @@ private:
     void goToDialog();
     void copySelection();
     void about();
+
+    void setTransform(BitTransform transform);
+    void applyBcdFromWidgets();
+    void syncBcdWidgets();
+    void updateInspector();
+    void addBookmark();
+    void jumpToBookmark(int direction);
+    void showBookmark(const Bookmark& bookmark);
+    void updateMarks();
+    void saveProject();
+    void loadProject();
+    QJsonObject viewState() const;
+    void applyViewState(const QJsonObject& state);
     void updateStatus();
     void addRecentFile(const QString& path);
     void updateRecentMenu();
 
     BitView* m_view = nullptr;
-    std::shared_ptr<const BitSource> m_source;
+    std::shared_ptr<const BitSource> m_baseSource; ///< the file as stored
+    std::shared_ptr<const BitSource> m_source;     ///< with bit order / inversion applied
+    BitTransform m_transform;
     QString m_filePath;
 
     std::map<DisplayFormat, FormatSettings> m_formatSettings;
@@ -81,6 +104,22 @@ private:
     QCheckBox* m_oneWhiteCheck = nullptr;
     QAction* m_groupTool = nullptr;      // toolbar entries shown only for text formats
     QList<QAction*> m_imageTools;        // toolbar entries shown only for the Image format
+    QList<QAction*> m_bcdTools;          // toolbar entries shown only for the BCD format
+    QComboBox* m_bcdCodeCombo = nullptr;
+    QCheckBox* m_bcdSwapCheck = nullptr;
+    QCheckBox* m_bcdFillerCheck = nullptr;
+    QCheckBox* m_bcdSignCheck = nullptr;
+    QLineEdit* m_bcdCustomEdit = nullptr;
+    QAction* m_bcdCustomTool = nullptr;
+    QAction* m_lsbFirstAction = nullptr;
+    QAction* m_invertAction = nullptr;
+
+    InspectorPanel* m_inspector = nullptr;
+    QDockWidget* m_inspectorDock = nullptr;
+    BookmarkModel* m_bookmarks = nullptr;
+    BookmarkPanel* m_bookmarkPanel = nullptr;
+    QDockWidget* m_bookmarkDock = nullptr;
+    bool m_restoringProject = false;
     QActionGroup* m_formatActions = nullptr;
     QActionGroup* m_offsetActions = nullptr;
     QMenu* m_recentMenu = nullptr;

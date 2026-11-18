@@ -17,6 +17,8 @@ add_executable(core_tests
     test_layout.cpp
     test_scroll.cpp
     test_offsets.cpp
+    test_bcd.cpp
+    test_inspector.cpp
 )
 target_link_libraries(core_tests PRIVATE bitdigger_core Catch2::Catch2WithMain)
 catch_discover_tests(core_tests)

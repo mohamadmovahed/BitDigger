@@ -194,7 +194,7 @@ BitDigger/
 
 ## 6. Milestones
 
-Status: M0 and M1 done; Image format from M2 done.
+Status: M0, M1 and M2 done.
 
 | # | Milestone | Content |
 |---|---|---|

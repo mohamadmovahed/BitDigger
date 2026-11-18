@@ -26,7 +26,9 @@ class BitView : public QAbstractScrollArea {
 public:
     explicit BitView(QWidget* parent = nullptr);
 
-    void setSource(std::shared_ptr<const BitSource> source);
+    /// Shows `source`. With keepPosition the cursor, selection and scroll position are kept
+    /// (used when switching bit order / inversion, which does not change the size).
+    void setSource(std::shared_ptr<const BitSource> source, bool keepPosition = false);
     const BitSource* source() const { return m_source.get(); }
 
     void setFormat(DisplayFormat format);
@@ -53,6 +55,21 @@ public:
     /// Image format: true shows 1 bits (high values) as white, false as black.
     void setOneIsWhite(bool white);
     bool oneIsWhite() const { return m_oneIsWhite; }
+
+    /// BCD format: digit code, nibble order (TBCD), filler and sign handling.
+    void setBcdOptions(const BcdOptions& options);
+    const BcdOptions& bcdOptions() const { return m_bcdOptions; }
+
+    /// Colored ranges drawn over the data (bookmarks). Kept sorted by start.
+    struct Mark {
+        BitPos start = 0;
+        std::uint64_t length = 0;
+        QColor color;
+    };
+    void setMarks(std::vector<Mark> marks);
+
+    /// Selects [start, start + length) and scrolls it into view.
+    void selectRange(BitPos start, std::uint64_t length);
 
     /// Bits per displayed unit: a character in text formats, a pixel in Image.
     unsigned viewUnitBits() const;
@@ -109,6 +126,15 @@ private:
     void paintGutterLabels(QPainter& p);
     void paintSelection(QPainter& p, bool translucent);
     void paintCursor(QPainter& p);
+    void paintMarks(QPainter& p);
+
+    /// TBCD display: units are shown swapped in pairs within a row. Maps an actual unit index to its displayed
+    /// index and back (the mapping is its own inverse).
+    bool swapActive() const;
+    std::uint64_t swapUnit(std::uint64_t unit, std::uint64_t unitsInRow) const;
+    std::uint64_t unitsInRow(std::uint64_t row) const;
+    /// Displayed column (in character cells) of the unit starting at `unitStart`.
+    std::uint64_t displayColumnOf(BitPos unitStart) const;
     void updateScrollBars();
     void setTopRow(std::uint64_t row);
     void scrollRows(long long delta);
@@ -138,6 +164,10 @@ private:
     bool m_dragging = false;
     QPoint m_lastMousePos;
     QTimer m_autoScrollTimer;
+
+    BcdOptions m_bcdOptions;
+    BcdTable m_bcdTable = makeBcdTable(BcdOptions{});
+    std::vector<Mark> m_marks;
 
     unsigned m_pixelBits = 1;
     int m_pixelSize = 2;

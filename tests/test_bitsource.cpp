@@ -46,3 +46,23 @@ TEST_CASE("readBits matches reference at every offset and length", "[bits]") {
         }
     }
 }
+
+TEST_CASE("TransformSource reverses bit order and inverts", "[bits][transform]") {
+    auto base = std::make_shared<MemorySource>(std::vector<std::uint8_t>{0b1100'0001, 0x0F});
+    auto lsb = applyTransform(base, {true, false});
+    CHECK(readBits(*lsb, 0, 8) == 0b1000'0011);
+    CHECK(readBits(*lsb, 8, 8) == 0xF0);
+    CHECK(readBits(*lsb, 4, 8) == 0b0011'1111); // fast and slow paths agree across bytes
+
+    auto inv = applyTransform(base, {false, true});
+    CHECK(readBits(*inv, 0, 16) == 0x3EF0);
+    CHECK_FALSE(readBit(*inv, 0));
+
+    auto both = applyTransform(base, {true, true});
+    CHECK(readBits(*both, 0, 8) == 0b0111'1100);
+
+    CHECK(applyTransform(base, {}) == base); // identity: no wrapper
+    // Transforms compose when stacked.
+    auto twice = applyTransform(lsb, {true, false});
+    CHECK(readBits(*twice, 0, 16) == 0xC10F);
+}
