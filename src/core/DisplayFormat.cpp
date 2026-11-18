@@ -7,6 +7,7 @@ namespace bd {
 
 unsigned unitBits(DisplayFormat format) {
     switch (format) {
+    case DisplayFormat::Image:
     case DisplayFormat::Binary:
         return 1;
     case DisplayFormat::Hex:
@@ -21,6 +22,8 @@ unsigned unitBits(DisplayFormat format) {
 
 std::string_view formatName(DisplayFormat format) {
     switch (format) {
+    case DisplayFormat::Image:
+        return "Image";
     case DisplayFormat::Binary:
         return "Binary";
     case DisplayFormat::Hex:
@@ -42,6 +45,7 @@ inline bool isPrintableAscii(std::uint64_t v) {
 char unitChar(DisplayFormat format, std::uint64_t value, unsigned bits) {
     static constexpr char kDigits[] = "0123456789ABCDEF";
     switch (format) {
+    case DisplayFormat::Image:
     case DisplayFormat::Binary:
         return value ? '1' : '0';
     case DisplayFormat::Hex:
@@ -76,7 +80,7 @@ void renderRow(const BitSource& src, BitPos start, std::uint64_t bitCount, Displ
     BitPos pos = start;
     std::uint64_t left = bitCount;
 
-    if (format == DisplayFormat::Binary) {
+    if (format == DisplayFormat::Binary || format == DisplayFormat::Image) {
         for (std::uint64_t i = 0; i < units; ++i, ++pos) {
             text.push_back(((data[pos >> 3] >> (7 - (pos & 7))) & 1u) ? '1' : '0');
         }
@@ -102,6 +106,39 @@ void renderRow(const BitSource& src, BitPos start, std::uint64_t bitCount, Displ
         pos += bits;
         left -= bits;
     }
+}
+
+std::uint64_t renderGray(const BitSource& src, BitPos start, std::uint64_t bitCount, unsigned pixelBits,
+                         bool oneIsWhite, std::uint8_t* out) {
+    const std::uint64_t total = src.bitSize();
+    if (start >= total || pixelBits == 0 || pixelBits > kMaxPixelBits) {
+        return 0;
+    }
+    bitCount = std::min(bitCount, total - start);
+    const std::uint8_t* data = src.data();
+
+    if (pixelBits == 1) {
+        // Fast path: one bit per pixel.
+        const std::uint8_t one = oneIsWhite ? 255 : 0;
+        const std::uint8_t zero = static_cast<std::uint8_t>(255 - one);
+        BitPos pos = start;
+        for (std::uint64_t i = 0; i < bitCount; ++i, ++pos) {
+            out[i] = ((data[pos >> 3] >> (7 - (pos & 7))) & 1u) ? one : zero;
+        }
+        return bitCount;
+    }
+
+    const std::uint64_t size = src.byteSize();
+    const std::uint64_t pixels = (bitCount + pixelBits - 1) / pixelBits;
+    BitPos pos = start;
+    std::uint64_t left = bitCount;
+    for (std::uint64_t i = 0; i < pixels; ++i) {
+        const unsigned bits = static_cast<unsigned>(std::min<std::uint64_t>(pixelBits, left));
+        out[i] = grayLevel(readBits(data, size, pos, bits), bits, oneIsWhite);
+        pos += bits;
+        left -= bits;
+    }
+    return pixels;
 }
 
 } // namespace bd

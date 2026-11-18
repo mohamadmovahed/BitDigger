@@ -2,20 +2,25 @@
 
 Bit-level analyzer for large binary files, for Linux and Windows.
 
-BitDigger memory-maps files of any size (tested with 100 GB) and shows them as binary, hex, octal or ASCII
-with a row width of any number of bits — useful for finding frame structure in captured bit streams.
+BitDigger memory-maps files of any size (tested with 100 GB) and shows them as a black-and-white image
+(one pixel per bit, or grayscale with N bits per pixel) or as binary, hex, octal or ASCII text, with a row width
+of any number of bits — useful for finding frame structure in captured bit streams.
 Search, sort, BCD, descramblers, Viterbi decoding and a plugin system are planned; see [docs/PLAN.md](docs/PLAN.md).
 
 ## Current features (milestones 0–1)
 
 - Opens files of any size instantly (read-only memory mapping, 64-bit offsets throughout).
-- One display format at a time: **Binary, Hex, Octal, ASCII** (`Ctrl+1` … `Ctrl+4`).
+- One display format at a time: **Image, Binary, Hex, Octal, ASCII** (`Ctrl+1` … `Ctrl+5`).
+- **Image** format: each pixel is N bits (1–16). With 1 bit, 0/1 are black/white; with N bits the gray level is
+  proportional to the N-bit value (0 = black, all ones = white). "1 = white" swaps the polarity.
+  Pixel size 1–64 px (`Ctrl`+wheel, `Ctrl+=` / `Ctrl+-`). At the correct frame width, fixed fields show as
+  vertical stripes; at a wrong width they slant.
 - Row width in bits, any value (`Ctrl+[` / `Ctrl+]` to adjust by 1, with `Shift` by 8); each format remembers its own width.
 - Grouping (space every N bits) and bit shift (start rows at any bit) for frame alignment.
 - Column ruler, offset gutter as hex byte offset, decimal bit offset or row number.
 - Keyboard and mouse selection, click the gutter to select a row; selection length and value in the status bar.
 - Go to offset (`Ctrl+G`): decimal, hex (`0x400`, `400h`) and byte.bit (`0x400.3`).
-- Copy selection as displayed text, recent files, drag and drop, zoom (`Ctrl+=` / `Ctrl+-`, `Ctrl`+wheel).
+- Copy selection as displayed text (Image copies as 0/1), recent files, drag and drop, zoom (`Ctrl+=` / `Ctrl+-`, `Ctrl`+wheel).
 
 ## Building
 

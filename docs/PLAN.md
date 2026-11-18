@@ -55,12 +55,13 @@ It shows data as binary, hex, ASCII and BCD, with adjustable column widths, and 
 - Custom `QAbstractScrollArea` that paints **only the visible rows**, so rendering cost doesn't depend on file size.
 - **Row width in bits**, any value (e.g. 7, 204, 1023). Not limited to multiples of 8, which matters for frame analysis.
 - **One display format at a time**, chosen by the user from a toolbar selector (with keyboard shortcuts):
-  **Binary · Hex · Octal · ASCII · BCD · Bitmap**. No side-by-side panes. Switching format keeps the current
+  **Image · Binary · Hex · Octal · ASCII · BCD**. No side-by-side panes. Switching format keeps the current
   position and selection.
 - Each format has its own row width: in bits for Binary/Bitmap, in characters/digits for Hex, ASCII and BCD.
   Configurable **group size** (spacing every N bits) and **start offset** (bit shift).
-- Bitmap mode: each bit shown as a black/white pixel at adjustable width. Frame structure and sync words show up
-  as vertical stripes, which makes it the fastest way to find the frame length.
+- **Image** format (default, done): each pixel shows N bits (1–16). One bit per pixel gives black/white; with N bits
+  the gray level is proportional to the N-bit value. Pixel size and polarity are adjustable. Frame structure and
+  sync words show up as vertical stripes, which makes it the fastest way to find the frame length.
 - A left gutter always shows the row's offset (bit, byte or hex, user's choice) and the frame number.
 - Scrollbar workaround: `QScrollBar` uses 32-bit ints but a 100 GB file at 8 bits/row has ~10¹¹ rows,
   so the scrollbar position is scaled to a 64-bit row index.
@@ -193,13 +194,13 @@ BitDigger/
 
 ## 6. Milestones
 
-Status: M0 and M1 done.
+Status: M0 and M1 done; Image format from M2 done.
 
 | # | Milestone | Content |
 |---|---|---|
 | M0 | Skeleton | CMake/vcpkg setup, Qt window, CI building on Linux and Windows, packaging stubs. |
 | M1 | Large-file viewer | mmap `FileSource`, virtualized BitView, format selector (binary/hex/ASCII), adjustable bit width, bit offset, 64-bit scrolling, go-to offset. Tested with a 100 GB sparse file. |
-| M2 | Formats & navigation | Octal, BCD (all variants) and bitmap formats, mouse selection, value inspector, bookmarks, MSB/LSB order, inversion. |
+| M2 | Formats & navigation | BCD (all variants) format (Image and Octal done), mouse selection, value inspector, bookmarks, MSB/LSB order, inversion. |
 | M3 | Job framework + Search | Thread pool, progress/cancel, ResultStore, ASCII/BCD string finder, pattern search, results table. |
 | M4 | Fields + Sort frames | Mouse field selection and Fields panel, multi-key sort, external merge sort, permutation view, grouping. |
 | M5 | Plugin API + transforms | `ITool`, auto-generated parameter forms, DerivedSource, pipelines; small transforms from 3.3. |

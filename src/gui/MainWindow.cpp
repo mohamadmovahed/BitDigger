@@ -8,7 +8,9 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
+#include <QHBoxLayout>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDir>
@@ -37,8 +39,21 @@ QString settingsKey(DisplayFormat f) {
     return QString::fromLatin1(formatName(f).data(), static_cast<qsizetype>(formatName(f).size()));
 }
 
+/// Label + widget in one toolbar item, so both can be shown or hidden together.
+QWidget* labeled(const QString& label, QWidget* widget, QWidget* parent) {
+    auto* box = new QWidget(parent);
+    auto* layout = new QHBoxLayout(box);
+    layout->setContentsMargins(4, 0, 4, 0);
+    layout->setSpacing(4);
+    layout->addWidget(new QLabel(label, box));
+    layout->addWidget(widget);
+    return box;
+}
+
 QString unitName(DisplayFormat f, std::uint64_t n) {
     switch (f) {
+    case DisplayFormat::Image:
+        return QObject::tr("%n pixel(s)", nullptr, static_cast<int>(n));
     case DisplayFormat::Binary:
         return QObject::tr("%n bit(s)", nullptr, static_cast<int>(n));
     case DisplayFormat::Hex:
@@ -54,6 +69,7 @@ QString unitName(DisplayFormat f, std::uint64_t n) {
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     m_formatSettings = {
+        {DisplayFormat::Image, {512, 0}},
         {DisplayFormat::Binary, {64, 8}},
         {DisplayFormat::Hex, {128, 8}},
         {DisplayFormat::Octal, {96, 24}},
@@ -70,7 +86,13 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     loadSettings();
 
     connect(m_view, &BitView::cursorChanged, this, &MainWindow::updateStatus);
-    applyFormat(DisplayFormat::Binary);
+    connect(m_view, &BitView::pixelSizeChanged, this, [this](int size) {
+        const QSignalBlocker block(m_pixelSizeSpin);
+        m_pixelSizeSpin->setValue(size);
+    });
+    const auto initial = static_cast<DisplayFormat>(
+        QSettings().value("view/format", static_cast<int>(DisplayFormat::Image)).toInt());
+    applyFormat(m_formatSettings.count(initial) ? initial : DisplayFormat::Image);
     setWindowTitle(tr("BitDigger"));
     updateStatus();
 }
@@ -146,7 +168,7 @@ void MainWindow::createToolBar() {
     for (DisplayFormat f : kAllDisplayFormats) {
         m_formatCombo->addItem(settingsKey(f), static_cast<int>(f));
     }
-    m_formatCombo->setToolTip(tr("Display format (Ctrl+1 .. Ctrl+4)"));
+    m_formatCombo->setToolTip(tr("Display format (Ctrl+1 .. Ctrl+5)"));
     tb->addWidget(m_formatCombo);
     connect(m_formatCombo, &QComboBox::activated, this,
             [this](int i) { applyFormat(static_cast<DisplayFormat>(m_formatCombo->itemData(i).toInt())); });
@@ -165,15 +187,38 @@ void MainWindow::createToolBar() {
     connect(m_rowSpin, &QSpinBox::valueChanged, this, &MainWindow::onRowBitsChanged);
 
     tb->addSeparator();
-    tb->addWidget(new QLabel(tr(" Group: "), tb));
     m_groupSpin = new QSpinBox(tb);
     m_groupSpin->setRange(0, kMaxRowBits);
     m_groupSpin->setSpecialValueText(tr("none"));
     m_groupSpin->setSuffix(tr(" bits"));
     m_groupSpin->setToolTip(tr("Insert a space every N bits"));
     m_groupSpin->setKeyboardTracking(false);
-    tb->addWidget(m_groupSpin);
+    m_groupTool = tb->addWidget(labeled(tr("Group:"), m_groupSpin, tb));
     connect(m_groupSpin, &QSpinBox::valueChanged, this, &MainWindow::onGroupBitsChanged);
+
+    // Image format controls
+    m_pixelBitsSpin = new QSpinBox(tb);
+    m_pixelBitsSpin->setRange(1, static_cast<int>(kMaxPixelBits));
+    m_pixelBitsSpin->setSuffix(tr(" bits"));
+    m_pixelBitsSpin->setToolTip(tr("Bits per pixel. With N > 1 the gray level is proportional to the N-bit value "
+                                   "(0 = black, all ones = white)."));
+    m_imageTools << tb->addWidget(labeled(tr("Per pixel:"), m_pixelBitsSpin, tb));
+    connect(m_pixelBitsSpin, &QSpinBox::valueChanged, this, [this](int bits) {
+        m_view->setPixelBits(static_cast<unsigned>(bits));
+        syncSpinBoxes();
+    });
+
+    m_pixelSizeSpin = new QSpinBox(tb);
+    m_pixelSizeSpin->setRange(1, 64);
+    m_pixelSizeSpin->setSuffix(tr(" px"));
+    m_pixelSizeSpin->setToolTip(tr("Size of one pixel on screen (Ctrl+wheel or Ctrl+= / Ctrl+- to zoom)"));
+    m_imageTools << tb->addWidget(labeled(tr("Zoom:"), m_pixelSizeSpin, tb));
+    connect(m_pixelSizeSpin, &QSpinBox::valueChanged, this, [this](int size) { m_view->setPixelSize(size); });
+
+    m_oneWhiteCheck = new QCheckBox(tr("1 = white"), tb);
+    m_oneWhiteCheck->setToolTip(tr("Show 1 bits (high values) as white instead of black"));
+    m_imageTools << tb->addWidget(m_oneWhiteCheck);
+    connect(m_oneWhiteCheck, &QCheckBox::toggled, m_view, &BitView::setOneIsWhite);
 
     tb->addSeparator();
     tb->addWidget(new QLabel(tr(" Shift: "), tb));
@@ -214,6 +259,15 @@ void MainWindow::loadSettings() {
         a->setChecked(a->data().toInt() == static_cast<int>(style));
     }
     m_view->setOffsetStyle(style);
+    m_view->setPixelBits(static_cast<unsigned>(s.value("image/pixelBits", 1).toInt()));
+    m_view->setPixelSize(s.value("image/pixelSize", 2).toInt());
+    m_view->setOneIsWhite(s.value("image/oneIsWhite", false).toBool());
+    {
+        const QSignalBlocker b1(m_pixelBitsSpin), b2(m_pixelSizeSpin), b3(m_oneWhiteCheck);
+        m_pixelBitsSpin->setValue(static_cast<int>(m_view->pixelBits()));
+        m_pixelSizeSpin->setValue(m_view->pixelSize());
+        m_oneWhiteCheck->setChecked(m_view->oneIsWhite());
+    }
     if (const int pt = s.value("view/fontSize", 0).toInt(); pt > 0) {
         QFont f = m_view->font();
         f.setPointSize(pt);
@@ -234,6 +288,10 @@ void MainWindow::saveSettings() const {
     s.setValue("recentFiles", m_recentFiles);
     s.setValue("view/offsetStyle", static_cast<int>(m_view->offsetStyle()));
     s.setValue("view/fontSize", m_view->font().pointSize());
+    s.setValue("view/format", static_cast<int>(m_view->format()));
+    s.setValue("image/pixelBits", static_cast<int>(m_view->pixelBits()));
+    s.setValue("image/pixelSize", m_view->pixelSize());
+    s.setValue("image/oneIsWhite", m_view->oneIsWhite());
     s.setValue("window/geometry", saveGeometry());
 }
 
@@ -255,6 +313,11 @@ void MainWindow::applyFormat(DisplayFormat format) {
     }
     m_formatCombo->setCurrentIndex(m_formatCombo->findData(static_cast<int>(format)));
     m_groupSpin->setSingleStep(static_cast<int>(unitBits(format)));
+    const bool image = format == DisplayFormat::Image;
+    m_groupTool->setVisible(!image);
+    for (QAction* a : m_imageTools) {
+        a->setVisible(image);
+    }
     syncSpinBoxes();
 }
 
@@ -266,7 +329,7 @@ void MainWindow::syncSpinBoxes() {
     m_shiftSpin->setValue(static_cast<int>(m_view->shift()));
 
     const DisplayFormat f = m_view->format();
-    const std::uint64_t ub = unitBits(f);
+    const std::uint64_t ub = m_view->viewUnitBits();
     const std::uint64_t bits = m_view->rowBits();
     QString text = QStringLiteral("= ") + unitName(f, (bits + ub - 1) / ub);
     if (ub > 1 && bits % ub) {

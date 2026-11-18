@@ -9,7 +9,9 @@
 #include <map>
 #include <memory>
 
+class QAction;
 class QActionGroup;
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QMenu;
@@ -74,6 +76,11 @@ private:
     QSpinBox* m_groupSpin = nullptr;
     QSpinBox* m_shiftSpin = nullptr;
     QLabel* m_rowUnitsLabel = nullptr;
+    QSpinBox* m_pixelBitsSpin = nullptr;
+    QSpinBox* m_pixelSizeSpin = nullptr;
+    QCheckBox* m_oneWhiteCheck = nullptr;
+    QAction* m_groupTool = nullptr;      // toolbar entries shown only for text formats
+    QList<QAction*> m_imageTools;        // toolbar entries shown only for the Image format
     QActionGroup* m_formatActions = nullptr;
     QActionGroup* m_offsetActions = nullptr;
     QMenu* m_recentMenu = nullptr;

@@ -72,6 +72,37 @@ TEST_CASE("BitView copies the selection", "[gui]") {
     CHECK(view.selectionText() == "AB\nCD");
 }
 
+TEST_CASE("BitView Image format uses one cell per N bits", "[gui][image]") {
+    BitView view;
+    view.resize(800, 400);
+    view.setSource(pattern(4096));
+    view.setFormat(DisplayFormat::Image);
+    view.setRowBits(256);
+    view.setPixelSize(4);
+    view.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&view));
+    CHECK(view.viewUnitBits() == 1);
+
+    view.goTo(13);
+    CHECK(view.cursor() == 13);
+    view.setPixelBits(4);
+    CHECK(view.viewUnitBits() == 4);
+    CHECK(view.cursor() == 12); // snapped to the 4-bit pixel
+    QTest::keyClick(&view, Qt::Key_Right);
+    CHECK(view.cursor() == 16);
+    QTest::keyClick(&view, Qt::Key_Down);
+    CHECK(view.cursor() == 16 + 256);
+
+    view.zoom(1);
+    CHECK(view.pixelSize() == 6);
+    CHECK_FALSE(view.grab().toImage().isNull());
+
+    // Copy in Image mode gives the bits as 0/1 text.
+    view.goTo(0);
+    view.goTo(4, true);
+    CHECK(view.selectionText() == "00000000");
+}
+
 int main(int argc, char* argv[]) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);

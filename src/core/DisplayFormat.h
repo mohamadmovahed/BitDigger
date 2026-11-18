@@ -10,12 +10,14 @@
 namespace bd {
 
 /// How the bit stream is shown. Exactly one format is active at a time.
-/// Every format renders one character per "unit" of unitBits() bits.
-enum class DisplayFormat { Binary, Hex, Octal, Ascii };
+/// Text formats render one character per "unit" of unitBits() bits.
+/// Image shows each unit of N bits (N chosen by the user) as one gray pixel; as text (copy) it renders like Binary.
+enum class DisplayFormat { Image, Binary, Hex, Octal, Ascii };
 
-inline constexpr std::array kAllDisplayFormats = {DisplayFormat::Binary, DisplayFormat::Hex,
+inline constexpr std::array kAllDisplayFormats = {DisplayFormat::Image, DisplayFormat::Binary, DisplayFormat::Hex,
                                                    DisplayFormat::Octal, DisplayFormat::Ascii};
 
+/// Bits per character for text formats (1 for Image, whose pixel width is configurable).
 unsigned unitBits(DisplayFormat format);
 std::string_view formatName(DisplayFormat format);
 
@@ -33,5 +35,22 @@ enum UnitFlag : char {
 /// Bits beyond the end of the source are not rendered. `flags` (optional) receives a UnitFlag per character.
 void renderRow(const BitSource& src, BitPos start, std::uint64_t bitCount, DisplayFormat format, std::string& text,
                std::string* flags = nullptr);
+
+/// Maximum bits per pixel in the Image format.
+inline constexpr unsigned kMaxPixelBits = 16;
+
+/// Gray level for an n-bit value: 0 maps to black and the maximum (all ones) to white, linearly in between.
+/// With `oneIsWhite` false the scale is reversed (1 bits are dark).
+inline std::uint8_t grayLevel(std::uint64_t value, unsigned bits, bool oneIsWhite) {
+    const std::uint64_t maxValue = (std::uint64_t{1} << bits) - 1;
+    const auto level = static_cast<std::uint8_t>((value * 255 + maxValue / 2) / maxValue);
+    return oneIsWhite ? level : static_cast<std::uint8_t>(255 - level);
+}
+
+/// Writes one gray level per `pixelBits`-bit unit for `bitCount` bits from `start` into `out`
+/// (which must hold ceil(bitCount / pixelBits) bytes). A shorter last unit is scaled by its own width.
+/// Bits beyond the end of the source are not rendered. Returns the number of pixels written.
+std::uint64_t renderGray(const BitSource& src, BitPos start, std::uint64_t bitCount, unsigned pixelBits,
+                         bool oneIsWhite, std::uint8_t* out);
 
 } // namespace bd

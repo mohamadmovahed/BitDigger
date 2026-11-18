@@ -8,12 +8,14 @@
 #include "core/ScrollMapper.h"
 
 #include <QAbstractScrollArea>
+#include <QImage>
 #include <QTimer>
 
 class QPainter;
 
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace bd {
 
@@ -40,6 +42,21 @@ public:
     void setShift(std::uint64_t bits);
     std::uint64_t shift() const { return m_geometry.shift; }
 
+    /// Image format: bits per pixel (1..16); the gray level is proportional to the N-bit value.
+    void setPixelBits(unsigned bits);
+    unsigned pixelBits() const { return m_pixelBits; }
+
+    /// Image format: size of one pixel on screen, in device-independent pixels.
+    void setPixelSize(int size);
+    int pixelSize() const { return m_pixelSize; }
+
+    /// Image format: true shows 1 bits (high values) as white, false as black.
+    void setOneIsWhite(bool white);
+    bool oneIsWhite() const { return m_oneIsWhite; }
+
+    /// Bits per displayed unit: a character in text formats, a pixel in Image.
+    unsigned viewUnitBits() const;
+
     void setOffsetStyle(OffsetStyle style);
     OffsetStyle offsetStyle() const { return m_offsetStyle; }
 
@@ -61,6 +78,7 @@ public:
 signals:
     void cursorChanged();
     void zoomChanged(int pointSize);
+    void pixelSizeChanged(int size);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -85,6 +103,12 @@ private:
     QString offsetText(std::uint64_t row) const;
 
     void updateFontMetrics();
+    void updateCellMetrics();
+    void paintTextRows(QPainter& p, std::uint64_t firstCol, std::uint64_t lastCol);
+    void paintImageRows(QPainter& p, std::uint64_t firstCol, std::uint64_t lastCol);
+    void paintGutterLabels(QPainter& p);
+    void paintSelection(QPainter& p, bool translucent);
+    void paintCursor(QPainter& p);
     void updateScrollBars();
     void setTopRow(std::uint64_t row);
     void scrollRows(long long delta);
@@ -115,13 +139,24 @@ private:
     QPoint m_lastMousePos;
     QTimer m_autoScrollTimer;
 
-    qreal m_charWidth = 8; ///< fractional advance, so box positions match the drawn text
-    int m_lineHeight = 16;
+    unsigned m_pixelBits = 1;
+    int m_pixelSize = 2;
+    bool m_oneIsWhite = false;
+
+    // Font metrics (gutter, ruler, text formats). Fractional advance, so positions match the drawn text.
+    qreal m_fontCharWidth = 8;
+    int m_fontLineHeight = 16;
     int m_ascent = 12;
+    // Cell metrics: one unit is m_charWidth x m_lineHeight. Equal to the font metrics in text formats and to
+    // the pixel size in Image.
+    qreal m_charWidth = 8;
+    int m_lineHeight = 16;
 
     // Reused buffers for painting.
     mutable std::string m_rowText;
     mutable std::string m_rowFlags;
+    std::vector<std::uint8_t> m_grayBuffer;
+    QImage m_image;
 };
 
 } // namespace bd
