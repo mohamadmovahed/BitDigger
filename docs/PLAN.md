@@ -123,13 +123,13 @@ on XOR. Results go to the same kind of results table as the string finder.
 ### 3.3 Selecting fields with the mouse
 Sort and the other field-based tools (extract field, filter, histogram, group/count) get their fields
 from the view, not from typed numbers:
-- **Drag across bits in any row** to mark a field. Because all rows are frames of the same width, the field is
-  a column: it is highlighted in **every row** in its own color.
-- Shift-drag (or a toolbar button) adds more fields; each appears in a **Fields panel** with name, color,
-  bit offset, length, and interpretation (unsigned/signed, big/little-endian, hex, BCD, ASCII).
-  Values can be fine-tuned there, and edge handles on the highlighted field can be dragged to resize it.
-- Selection snaps to pixels in Image, to bits in Binary, to nibbles in Hex/BCD, to bytes in ASCII
-  (hold Alt to select individual bits in any format).
+- **Drag across the ruler** above the data to mark a field (or select bits in a row and press Ctrl+D). Because all
+  rows are frames of the same width, the field is a column: it is highlighted in **every row** in its own color.
+- Each field appears in a **Fields panel** with name, color, bit offset, length, and interpretation
+  (unsigned/signed, big/little-endian, hex, binary, ASCII, BCD, TBCD). Values can be fine-tuned there, and the
+  field's edges on the ruler can be dragged to resize it.
+- Dragging snaps to the units of the current format (pixels/bits, nibbles in Hex/BCD, bytes in ASCII); exact
+  bit positions can be typed in the Fields panel.
 - Tools offer the defined fields in a dropdown, e.g. Sort → "Sort by: Field 1 (ID), then Field 2".
 - Fields are saved with the project file; a field that no longer fits the row width is shown as "outside the row".
 
