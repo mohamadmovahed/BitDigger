@@ -29,6 +29,7 @@ public:
 
     StringFinderOptions options() const;
     QString summary() const;
+    bool extractRows() const;
 
 private:
     void updateEnabled();
@@ -46,6 +47,7 @@ private:
     QComboBox* m_alignment;
     QRadioButton* m_selectionOnly;
     QSpinBox* m_maxHits;
+    QCheckBox* m_extract;
     QDialogButtonBox* m_buttons;
     QGroupBox* m_asciiBox;
     QGroupBox* m_bcdBox;
@@ -59,6 +61,7 @@ public:
     PatternSearchOptions options() const;
     QString patternText() const;
     QString summary() const;
+    bool extractRows() const;
 
 private:
     std::optional<BitPattern> buildPattern(std::string* error) const;
@@ -79,6 +82,7 @@ private:
     QCheckBox* m_inverted;
     QRadioButton* m_selectionOnly;
     QSpinBox* m_maxHits;
+    QCheckBox* m_extract;
     QDialogButtonBox* m_buttons;
     QWidget* m_textOptions;
     QWidget* m_bcdOptions;

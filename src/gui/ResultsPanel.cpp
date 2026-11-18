@@ -236,11 +236,14 @@ ResultsTab::ResultsTab(std::shared_ptr<ResultSet> set, QWidget* parent) : QWidge
     m_showInView = new QCheckBox(tr("Highlight in view"), this);
     m_showInView->setChecked(true);
     auto* exportButton = new QPushButton(tr("Export CSV..."), this);
+    auto* extractButton = new QPushButton(tr("Extract Rows..."), this);
+    extractButton->setToolTip(tr("Open the rows (frames) that contain a result as a new document"));
 
     auto* bar = new QHBoxLayout;
     bar->addWidget(m_status, 1);
     bar->addWidget(m_filter);
     bar->addWidget(m_showInView);
+    bar->addWidget(extractButton);
     bar->addWidget(exportButton);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
@@ -255,6 +258,7 @@ ResultsTab::ResultsTab(std::shared_ptr<ResultSet> set, QWidget* parent) : QWidge
     });
     connect(m_showInView, &QCheckBox::toggled, this, &ResultsTab::showInViewChanged);
     connect(exportButton, &QPushButton::clicked, this, &ResultsTab::exportCsv);
+    connect(extractButton, &QPushButton::clicked, this, &ResultsTab::extractRowsRequested);
     connect(m_table->horizontalHeader(), &QHeaderView::sortIndicatorChanged, this,
             [this](int column, Qt::SortOrder order) {
                 if (resultSet()->running) {
@@ -405,6 +409,7 @@ ResultsTab* ResultsPanel::addResultSet(std::shared_ptr<ResultSet> set) {
     }
     connect(tab, &ResultsTab::hitActivated, this, &ResultsPanel::hitActivated);
     connect(tab, &ResultsTab::showInViewChanged, this, &ResultsPanel::marksChanged);
+    connect(tab, &ResultsTab::extractRowsRequested, this, [this, set] { emit extractRowsRequested(set); });
     return tab;
 }
 

@@ -25,7 +25,7 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - Opens files of any size instantly (read-only memory mapping, 64-bit offsets throughout).
 - Modern light and dark themes (View → Theme; follows the system by default), icon toolbar.
 - One display format at a time: **Image, Binary, Hex, Octal, ASCII, BCD** (`Ctrl+1` … `Ctrl+6`).
-- **Image** format: each pixel is N bits (1–16). With 1 bit, 0/1 are black/white; with N bits the gray level is
+- **Image** format (empty space is gray, so it never looks like 0 or 1 bits): each pixel is N bits (1–16). With 1 bit, 0/1 are black/white; with N bits the gray level is
   proportional to the N-bit value (0 = black, all ones = white). "1 = white" swaps the polarity.
   Pixel size 1–64 px (`Ctrl`+wheel, `Ctrl+=` / `Ctrl+-`). At the correct frame width, fixed fields show as
   vertical stripes; at a wrong width they slant.
@@ -46,6 +46,9 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - Searches run in the background on all cores with progress and cancel. Results appear in the **Results** panel
   (`Ctrl+R`): one tab per search, millions of rows (kept on disk), filter by text, sort, export to CSV,
   highlighted in the view; `F3` / `Shift+F3` jump to the next / previous result.
+- **Extract rows** from search results into a new document (Results → *Extract Rows…*, or the checkbox in the
+  search dialogs): either every row (frame) that contains a result, or one row starting at each result, which
+  lines scattered frames up on their sync word.
 - **Fields**: drag across the ruler above the data (or select bits in a row and press `Ctrl+D`) to define a
   named bit range in every frame. Fields show as colored columns and ruler bands; drag a band's edge to resize.
   The **Fields** panel edits name, offset, length and type (unsigned/signed BE/LE, hex, binary, ASCII, BCD, TBCD)

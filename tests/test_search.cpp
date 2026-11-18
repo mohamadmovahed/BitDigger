@@ -315,3 +315,32 @@ TEST_CASE("Text pattern is case-insensitive", "[pattern]") {
     searchPattern(src, o, store, c);
     CHECK(store.size() == 3);
 }
+
+#include "core/ExtractRows.h"
+
+TEST_CASE("Extract the rows that contain search results", "[search][extract]") {
+    // Five 8-bit frames; the pattern 0xAA occurs in frames 1 and 3 (and once spanning frames 3/4).
+    MemorySource src({0x00, 0xAA, 0x11, 0x0A, 0xA0});
+    PatternSearchOptions o;
+    o.pattern = *parseHexPattern("AA");
+    o.alignment = Alignment::Nibble;
+    ResultStore store;
+    JobControl c;
+    searchPattern(src, o, store, c);
+    REQUIRE(store.size() == 2); // bit 8 and bit 28
+
+    const RowGeometry frames{src.bitSize(), 8, 0};
+    BitWriter rows;
+    JobControl c1;
+    CHECK(extractRows(src, store, frames, RowExtraction::ContainingResults, rows, c1) == 3); // frames 1, 3, 4
+    auto out = rows.finish("rows");
+    REQUIRE(out->bitSize() == 24);
+    CHECK(readBits(*out, 0, 24) == 0xAA0AA0);
+
+    BitWriter aligned;
+    JobControl c2;
+    CHECK(extractRows(src, store, frames, RowExtraction::StartAtResult, aligned, c2) == 2);
+    auto a = aligned.finish("aligned");
+    REQUIRE(a->bitSize() == 16); // 8 bits from bit 8 and 8 bits from bit 28
+    CHECK(readBits(*a, 0, 16) == 0xAAAA);   // both rows start with the match
+}

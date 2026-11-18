@@ -161,6 +161,7 @@ private:
     void cancelJob();
     bool jobRunning() const;
     void jumpToResult(int direction);
+    void extractRows(const std::shared_ptr<ResultSet>& set, bool ask);
     void updateStatus();
     void addRecentFile(const QString& path);
     void updateRecentMenu();

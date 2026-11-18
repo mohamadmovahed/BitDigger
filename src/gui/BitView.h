@@ -197,6 +197,7 @@ private:
     void paintRuler(QPainter& painter, const QRect& rect);
     void paintFields(QPainter& p, bool overlay);
     int rulerHeight() const;
+    QColor imageBackground() const;
     /// Pixel span [x0, x1) of a field in the data area, or false when it does not fit the row.
     bool fieldSpan(std::uint64_t offset, std::uint64_t length, qreal& x0, qreal& x1) const;
     std::uint64_t unitAtX(int x) const;

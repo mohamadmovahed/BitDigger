@@ -2,6 +2,7 @@
 #include "gui/MainWindow.h"
 
 #include "core/Export.h"
+#include "core/ExtractRows.h"
 #include "core/FileSource.h"
 #include "gui/BitView.h"
 #include "gui/BookmarkPanel.h"
@@ -37,6 +38,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QDesktopServices>
+#include <QInputDialog>
 #include <QMimeData>
 #include <QStandardPaths>
 #include <QUrl>
@@ -548,6 +550,8 @@ void MainWindow::createDocks() {
         }
         m_view->selectRange(pos, bits);
     });
+    connect(m_results, &ResultsPanel::extractRowsRequested, this,
+            [this](const std::shared_ptr<ResultSet>& set) { extractRows(set, true); });
     connect(m_results, &ResultsPanel::cancelRequested, this, [](const std::shared_ptr<ResultSet>& set) {
         set->control.cancel();
     });
@@ -1373,6 +1377,7 @@ void MainWindow::findStrings() {
     auto set = std::make_shared<ResultSet>();
     set->type = ResultSet::Type::Strings;
     set->strings = dialog.options();
+    set->extractRowsWhenDone = dialog.extractRows();
     set->description = dialog.summary();
     set->title = shortTitle(set->description);
     const StringFinderOptions options = set->strings;
@@ -1393,6 +1398,7 @@ void MainWindow::findPattern() {
     }
     auto set = std::make_shared<ResultSet>();
     set->type = ResultSet::Type::Pattern;
+    set->extractRowsWhenDone = dialog.extractRows();
     set->description = dialog.summary();
     set->title = shortTitle(dialog.patternText());
     const PatternSearchOptions options = dialog.options();
@@ -1423,6 +1429,9 @@ void MainWindow::startJob(std::shared_ptr<ResultSet> set, std::function<JobResul
                                  5000);
         m_results->refreshRunning();
         m_view->refreshMarks();
+        if (set->extractRowsWhenDone && !result.cancelled && result.error.empty()) {
+            extractRows(set, false);
+        }
     };
     if (runTask(task)) {
         m_results->addResultSet(set);
@@ -1489,6 +1498,80 @@ void MainWindow::cancelJob() {
     if (m_task) {
         m_task->control->cancel();
     }
+}
+
+void MainWindow::extractRows(const std::shared_ptr<ResultSet>& set, bool ask) {
+    if (set->running) {
+        statusBar()->showMessage(tr("Wait for the search to finish"), 3000);
+        return;
+    }
+    if (set->store->size() == 0) {
+        QMessageBox::information(this, tr("Extract Rows"), tr("The search found nothing, so there are no rows to extract."));
+        return;
+    }
+    // Rows are defined by the searched document's current frame width: switch to it first.
+    if (set->base != m_baseSource) {
+        for (std::size_t i = 0; i < m_docs.size(); ++i) {
+            if (m_docs[i]->base == set->base) {
+                m_docTabs->setCurrentIndex(static_cast<int>(i));
+            }
+        }
+        if (set->base != m_baseSource) {
+            statusBar()->showMessage(tr("The document of these results is closed"), 3000);
+            return;
+        }
+    }
+    RowExtraction mode = RowExtraction::ContainingResults;
+    if (ask) {
+        const QStringList choices{tr("Rows that contain a result (each row once, in file order)"),
+                                  tr("One row starting at each result (lines the rows up on the match)")};
+        bool ok = false;
+        const QString choice = QInputDialog::getItem(
+            this, tr("Extract Rows"),
+            tr("Row width: %L1 bits. Which rows go into the new document?").arg(m_view->rowBits()), choices, 0, false, &ok);
+        if (!ok) {
+            return;
+        }
+        mode = choice == choices[1] ? RowExtraction::StartAtResult : RowExtraction::ContainingResults;
+    }
+    const RowGeometry frames{set->source->bitSize(), m_view->rowBits(), m_view->shift()};
+    const QString docTitle = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
+
+    struct Output {
+        std::shared_ptr<const BitSource> bits;
+        std::uint64_t rows = 0;
+    };
+    auto output = std::make_shared<Output>();
+    auto control = std::make_shared<JobControl>();
+    auto task = std::make_shared<Task>();
+    task->label = tr("Extracting rows");
+    task->control = control.get();
+    task->owner = control;
+    task->work = [set, frames, mode, control, output] {
+        BitWriter writer;
+        output->rows = bd::extractRows(*set->source, *set->store, frames, mode, writer, *control);
+        JobResult r;
+        r.cancelled = control->cancelled();
+        if (!r.cancelled && writer.bitCount() > 0) {
+            output->bits = writer.finish("rows");
+        }
+        return r;
+    };
+    task->done = [this, output, set, docTitle, mode, width = frames.rowBits](const JobResult& r, double) {
+        if (!r.error.empty()) {
+            QMessageBox::warning(this, tr("Extract Rows"), QString::fromStdString(r.error));
+            return;
+        }
+        if (r.cancelled || !output->bits) {
+            statusBar()->showMessage(tr("No rows extracted"), 3000);
+            return;
+        }
+        const QString what = mode == RowExtraction::StartAtResult ? tr("Rows at %1") : tr("Rows with %1");
+        addDerivedDocument(output->bits, what.arg(set->title) + tr(" of ") + docTitle,
+                           tr("%L1 rows of %L2 bits from the results of %3").arg(output->rows).arg(width).arg(set->description));
+        statusBar()->showMessage(tr("Extracted %L1 rows").arg(output->rows), 5000);
+    };
+    runTask(task);
 }
 
 void MainWindow::jumpToResult(int direction) {

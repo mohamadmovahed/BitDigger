@@ -188,6 +188,10 @@ void BitView::setMarks(std::vector<Mark> marks) {
     viewport()->update();
 }
 
+QColor BitView::imageBackground() const {
+    return isDarkTheme() ? QColor(64, 72, 86) : QColor(146, 156, 172);
+}
+
 int BitView::rulerHeight() const {
     return 2 * m_fontLineHeight + 6; // labels + field bands
 }
@@ -988,6 +992,8 @@ void BitView::paintEvent(QPaintEvent*) {
 
     p.setClipRect(QRect(gw, 0, avail, area.height()));
     if (m_format == DisplayFormat::Image) {
+        // Neutral blue-gray where there are no bits, so empty space never looks like 0 or 1 bits.
+        p.fillRect(QRect(gw, 0, avail, area.height()), imageBackground());
         paintImageRows(p, firstCol, lastCol);
         paintFields(p, true);
         paintSelection(p, true);
@@ -1231,7 +1237,7 @@ void BitView::paintImageRows(QPainter& p, std::uint64_t firstCol, std::uint64_t 
         m_image = QImage(cols, static_cast<int>(lines), QImage::Format_RGB32);
     }
     m_grayBuffer.resize(static_cast<std::size_t>(cols));
-    const QRgb noData = palette().color(QPalette::Window).rgb();
+    const QRgb noData = imageBackground().rgb();
 
     for (std::uint64_t i = 0; i < lines; ++i) {
         const std::uint64_t row = m_topRow + i;

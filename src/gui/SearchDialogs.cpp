@@ -84,6 +84,13 @@ QRadioButton* scopeButtons(QWidget* parent, const SearchScope& scope, QFormLayou
     return selection;
 }
 
+QCheckBox* extractCheck(QWidget* parent, bool checked) {
+    auto* c = new QCheckBox(QObject::tr("Then extract the rows that contain a result into a new document"), parent);
+    c->setChecked(checked);
+    c->setToolTip(QObject::tr("Uses the current row (frame) width. The results panel can also extract rows later."));
+    return c;
+}
+
 BitRange rangeOf(const SearchScope& scope, const QRadioButton* selectionOnly) {
     if (selectionOnly->isChecked()) {
         return {scope.selectionStart, scope.selectionEnd};
@@ -145,6 +152,8 @@ StringFinderDialog::StringFinderDialog(const SearchScope& scope, const BcdOption
     m_selectionOnly = scopeButtons(this, scope, common);
     m_maxHits = maxHitsSpin(this, s.value("maxHits", 10'000'000).toInt());
     common->addRow(tr("Maximum results:"), m_maxHits);
+    m_extract = extractCheck(this, s.value("extractRows", false).toBool());
+    common->addRow(m_extract);
 
     m_buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     m_buttons->button(QDialogButtonBox::Ok)->setText(tr("Find"));
@@ -217,6 +226,11 @@ void StringFinderDialog::saveSettings() const {
     s.setValue("terminator", m_terminator->isChecked());
     s.setValue("alignment", m_alignment->currentData());
     s.setValue("maxHits", m_maxHits->value());
+    s.setValue("extractRows", m_extract->isChecked());
+}
+
+bool StringFinderDialog::extractRows() const {
+    return m_extract->isChecked();
 }
 
 // ---- pattern ------------------------------------------------------------------------------------
@@ -284,6 +298,8 @@ PatternSearchDialog::PatternSearchDialog(const SearchScope& scope, const BcdOpti
     form->addRow(m_inverted);
     m_selectionOnly = scopeButtons(this, scope, form);
     form->addRow(tr("Maximum results:"), m_maxHits);
+    m_extract = extractCheck(this, s.value("extractRows", false).toBool());
+    form->addRow(m_extract);
 
     m_buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     m_buttons->button(QDialogButtonBox::Ok)->setText(tr("Find"));
@@ -395,6 +411,11 @@ void PatternSearchDialog::saveSettings() const {
     s.setValue("maxErrors", m_maxErrors->value());
     s.setValue("inverted", m_inverted->isChecked());
     s.setValue("maxHits", m_maxHits->value());
+    s.setValue("extractRows", m_extract->isChecked());
+}
+
+bool PatternSearchDialog::extractRows() const {
+    return m_extract->isChecked();
 }
 
 } // namespace bd

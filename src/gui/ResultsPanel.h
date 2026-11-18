@@ -69,6 +69,7 @@ public:
 signals:
     void hitActivated(bd::BitPos pos, std::uint64_t bits);
     void showInViewChanged();
+    void extractRowsRequested();
 
 private:
     void exportCsv();
@@ -100,6 +101,7 @@ signals:
     void hitActivated(bd::BitPos pos, std::uint64_t bits);
     void marksChanged();
     void cancelRequested(const std::shared_ptr<bd::ResultSet>& set);
+    void extractRowsRequested(const std::shared_ptr<bd::ResultSet>& set);
 
 private:
     QTabWidget* m_tabs;

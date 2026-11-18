@@ -23,6 +23,7 @@ struct ResultSet {
     std::shared_ptr<const BitSource> base;   ///< the document's data, to match results with documents
     std::shared_ptr<ResultStore> store = std::make_shared<ResultStore>();
     StringFinderOptions strings; ///< for decoding string hits
+    bool extractRowsWhenDone = false; ///< open the rows that contain a result as a new document
     JobControl control;
     bool running = true;
     JobResult result;
