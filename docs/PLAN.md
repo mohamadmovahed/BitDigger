@@ -54,10 +54,14 @@ It shows data as binary, hex, ASCII and BCD, with adjustable column widths, and 
 ### 2.2 Display (BitView)
 - Custom `QAbstractScrollArea` that paints **only the visible rows**, so rendering cost doesn't depend on file size.
 - **Row width in bits**, any value (e.g. 7, 204, 1023). Not limited to multiples of 8, which matters for frame analysis.
-- Configurable **group size** (spacing every N bits), **start offset** (bit shift), and synchronized panes:
-  Binary · Hex · Octal · ASCII · BCD, any combination side by side.
+- **One display format at a time**, chosen by the user from a toolbar selector (with keyboard shortcuts):
+  **Binary · Hex · Octal · ASCII · BCD · Bitmap**. No side-by-side panes. Switching format keeps the current
+  position and selection.
+- Each format has its own row width: in bits for Binary/Bitmap, in characters/digits for Hex, ASCII and BCD.
+  Configurable **group size** (spacing every N bits) and **start offset** (bit shift).
 - Bitmap mode: each bit shown as a black/white pixel at adjustable width. Frame structure and sync words show up
   as vertical stripes, which makes it the fastest way to find the frame length.
+- A left gutter always shows the row's offset (bit, byte or hex, user's choice) and the frame number.
 - Scrollbar workaround: `QScrollBar` uses 32-bit ints but a 100 GB file at 8 bits/row has ~10¹¹ rows,
   so the scrollbar position is scaled to a 64-bit row index.
 - Selection by bit, copy as bin/hex/C array, bookmarks, colored annotations (search hits, fields).
@@ -80,28 +84,63 @@ One configurable codec instead of hard-coded variants:
 
 ## 3. Analysis tools (v1)
 
-### 3.1 Search
+### 3.1 String finder (ASCII and BCD sequences)
+Scans the data for **runs that are valid ASCII (human readable) or valid BCD**, like the Unix `strings` tool
+but working at bit level. The user does not type what to look for; the app finds and lists what is there.
+
+| Setting | Options |
+|---|---|
+| Type | ASCII, BCD, or both in one pass. |
+| Minimum length | Characters (ASCII) or digits (BCD); shorter runs are ignored. |
+| Endianness / order | ASCII: MSB-first or LSB-first bits per byte; UTF-16 LE/BE. BCD: high-nibble-first (packed) or low-nibble-first (TBCD). |
+| Character set | ASCII: printable 0x20–0x7E, optionally TAB/CR/LF. BCD: digit code (8421, Excess-3, 2421, custom), whether filler (0xF) and sign nibbles are allowed inside or at the end. |
+| Alignment | Byte, nibble, or **any bit offset** (finds strings in bit-shifted data). |
+| Range | Whole file, selection, or a field across frames. |
+
+**Results table**: offset (bit and byte), alignment/bit shift, length, and the decoded text or digits.
+Sortable, filterable by text (e.g. show only results containing `460`), exportable to CSV.
+Clicking a result jumps to it in the view and highlights it; all hits can be shown as colored annotations.
+
+Implementation: one pass per bit shift (up to 8 for ASCII, up to 4 for BCD, or 1 when byte-aligned), each a
+simple state machine over a lookup table that marks valid bytes/nibbles, run on all cores in chunks.
+Unaligned scanning of 100 GB is heavy, so byte-aligned is the default and any-bit is an option.
+
+### 3.2 Pattern search
+For when the user knows what to look for:
+
 | Mode | Details |
 |---|---|
-| ASCII / text | Case-insensitive option, encodings (ASCII, UTF-8, UTF-16 LE/BE, EBCDIC), **any bit alignment**. |
+| Text | Exact text, case-insensitive option, encodings (ASCII, UTF-16 LE/BE, EBCDIC). |
 | Hex | Byte pattern with `??` wildcards. |
 | Binary | Bit pattern with `x` don't-care bits, e.g. `0111 1110 xx01`. |
-| BCD | Digit string (e.g. an IMSI or phone number) in any BCD variant from 2.3, at any alignment. |
-| Options | Allow up to N **bit errors** (Hamming distance), also search the **inverted** pattern, limit to a range. |
+| BCD | Known digit string (e.g. an IMSI) in any BCD variant. |
+| Options | Any bit alignment, allow up to N **bit errors**, also match the **inverted** pattern, limit to a range. |
 
-Implementation: unaligned search uses a 64-bit sliding window compared against the pattern with a mask
-(bit-parallel, SIMD where useful). Tolerant search uses popcount on XOR. Hits are listed with offset,
-alignment and error count, sortable, exportable to CSV, and clicking one jumps to it in the view.
+Implementation: 64-bit sliding window compared with the pattern under a mask; tolerant search uses popcount
+on XOR. Results go to the same kind of results table as the string finder.
 
-### 3.2 Sort rows/frames
+### 3.3 Selecting fields with the mouse
+Sort and the other field-based tools (extract field, filter, histogram, group/count) get their fields
+from the view, not from typed numbers:
+- **Drag across bits in any row** to mark a field. Because all rows are frames of the same width, the field is
+  a column: it is highlighted in **every row** in its own color.
+- Shift-drag (or a toolbar button) adds more fields; each appears in a **Fields panel** with name, color,
+  bit offset, length, and interpretation (unsigned/signed, big/little-endian, hex, BCD, ASCII).
+  Values can be fine-tuned there, and edge handles on the highlighted field can be dragged to resize it.
+- Selection snaps to bits in Binary/Bitmap, to nibbles in Hex/BCD, to bytes in ASCII
+  (hold Alt to select individual bits in any format).
+- Tools offer the defined fields in a dropdown, e.g. Sort → "Sort by: Field 1 (ID), then Field 2".
+- Fields are saved with the project file and stay valid when the row width changes only if they still fit.
+
+### 3.4 Sort rows/frames
 - A **frame** is a row of the current width (or a frame found by a sync word, later).
-- Sort keys: one or more bit fields `(bit offset in frame, length, unsigned/signed, BE/LE, asc/desc)`.
+- Sort keys: one or more **fields selected with the mouse** (3.3), each ascending or descending.
 - Output is a **permutation view**: only an index of `(key, frame number)` is sorted, not the data.
   For 100 GB inputs the index is sorted with an **external merge sort** on disk.
 - Options: stable sort, **group identical keys** with counts, remove duplicates, jump from a sorted row to its
   original position.
 
-### 3.3 Small built-in transforms (cheap, high value)
+### 3.5 Small built-in transforms (cheap, high value)
 Bit reversal per byte/word, inversion, bit shift, differential decode, NRZ-I, Manchester decode, extract bit field
 from every frame, frame stride/deinterleave. These are ViewSource transforms or simple plugins.
 
@@ -157,10 +196,10 @@ BitDigger/
 | # | Milestone | Content |
 |---|---|---|
 | M0 | Skeleton | CMake/vcpkg setup, Qt window, CI building on Linux and Windows, packaging stubs. |
-| M1 | Large-file viewer | mmap `FileSource`, virtualized BitView, binary + hex + ASCII panes, adjustable bit width, bit offset, 64-bit scrolling, go-to offset. Tested with a 100 GB sparse file. |
-| M2 | Formats & navigation | BCD codec with all variants, bitmap mode, selection value inspector, bookmarks, MSB/LSB order, inversion. |
-| M3 | Job framework + Search | Thread pool, progress/cancel, ResultStore, all search modes, results table. |
-| M4 | Sort frames | Multi-key sort, external merge sort, permutation view, grouping. |
+| M1 | Large-file viewer | mmap `FileSource`, virtualized BitView, format selector (binary/hex/ASCII), adjustable bit width, bit offset, 64-bit scrolling, go-to offset. Tested with a 100 GB sparse file. |
+| M2 | Formats & navigation | Octal, BCD (all variants) and bitmap formats, mouse selection, value inspector, bookmarks, MSB/LSB order, inversion. |
+| M3 | Job framework + Search | Thread pool, progress/cancel, ResultStore, ASCII/BCD string finder, pattern search, results table. |
+| M4 | Fields + Sort frames | Mouse field selection and Fields panel, multi-key sort, external merge sort, permutation view, grouping. |
 | M5 | Plugin API + transforms | `ITool`, auto-generated parameter forms, DerivedSource, pipelines; small transforms from 3.3. |
 | M6 | Python scripting | Embedded interpreter, NumPy bridge, console, Python tools. |
 | M7 | First advanced plugins | Descrambler + Viterbi decoder. |
