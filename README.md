@@ -83,6 +83,14 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   pivot is reported as the XOR of earlier columns, e.g. `bit 28 = bit 4 xor bit 12 xor bit 20`. Finds parity bits,
   checksums, copied and constant fields; an optional constant-1 column also finds odd parity and inverted copies.
   Works on whole rows or a selected Columns block, and can open the reduced matrix as a new document.
+- **IPv4 Packet Search** (Tools → Network): finds IPv4 packets whose header is valid (version 4, header length
+  5–15 words, consistent total length, reserved flag 0, TTL > 0) and whose **header checksum is correct**, at byte
+  boundaries or at any bit. The packets open in a new tab, one per row, zero-padded at the end to the length of the
+  longest packet (the row width is set to match). The report lists lengths, protocols, offsets and addresses.
+- **Write IPv4 Packets to PCAP** (Tools → Network): the same search, saved as a `.pcap` file (raw IPv4 link type)
+  for Wireshark or tcpdump.
+
+  ![IPv4 packets found in a bit stream that is 3 bits off byte alignment](docs/images/ipv4_packets.png)
 - **Plugins**: more tools can be added as shared libraries in a `plugins` folder next to the executable (or in
   `BITDIGGER_PLUGIN_PATH`). Each tool declares its settings and BitDigger builds the dialog. See
   [Writing a plugin](#writing-a-plugin); `plugins/example` adds a Bit Statistics tool.

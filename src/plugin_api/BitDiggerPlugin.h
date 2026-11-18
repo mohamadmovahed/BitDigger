@@ -45,7 +45,9 @@ struct ParamDef {
         Boolean, ///< check box
         Choice,  ///< combo box of `choices`; value = index
         Text,    ///< line edit (e.g. a hex key or a polynomial)
-        Field    ///< combo box of the document's fields; value = index into ToolInput::fields
+        Field,   ///< combo box of the document's fields; value = index into ToolInput::fields
+        SaveFile ///< path of a file to write, with a Browse button; `choices[0]` is the file filter, e.g.
+                 ///< "PCAP files (*.pcap)". Value = text.
     };
 
     std::string id;

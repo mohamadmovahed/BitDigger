@@ -299,6 +299,7 @@ public:
             for (const ParamDef& p : m_params) {
                 switch (p.type) {
                 case ParamDef::Type::Text:
+                case ParamDef::Type::SaveFile:
                     params[py::str(p.id)] = values.text(p.id);
                     break;
                 case ParamDef::Type::Boolean:

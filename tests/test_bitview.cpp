@@ -632,3 +632,114 @@ int main(int argc, char* argv[]) {
     QApplication::setOrganizationName("BitDiggerTests");
     return Catch::Session().run(argc, argv);
 }
+
+namespace {
+/// An IPv4 packet with a correct header checksum and `payload` bytes of data.
+std::vector<std::uint8_t> ipv4Packet(std::uint8_t protocol, std::size_t payload, std::uint8_t seed) {
+    std::vector<std::uint8_t> p(20 + payload);
+    const std::size_t total = p.size();
+    const std::uint8_t header[20] = {0x45, 0, std::uint8_t(total >> 8), std::uint8_t(total), 0x12, seed, 0x40, 0,
+                                     64,   protocol, 0, 0, 10, 0, 0, seed, 192, 168, 1, 2};
+    std::copy(header, header + 20, p.begin());
+    std::uint32_t sum = 0;
+    for (int i = 0; i < 20; i += 2) {
+        sum += (std::uint32_t{p[i]} << 8) | p[i + 1];
+    }
+    while (sum >> 16) {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    p[10] = std::uint8_t(~sum >> 8);
+    p[11] = std::uint8_t(~sum);
+    for (std::size_t i = 20; i < p.size(); ++i) {
+        p[i] = std::uint8_t(i * 7 + seed);
+    }
+    return p;
+}
+
+std::string bytesToBits(const std::vector<std::uint8_t>& bytes) {
+    std::string s;
+    for (std::uint8_t b : bytes) {
+        for (int k = 7; k >= 0; --k) {
+            s += ((b >> k) & 1) ? '1' : '0';
+        }
+    }
+    return s;
+}
+} // namespace
+
+TEST_CASE("Network plugin: IPv4 packet search and PCAP writer", "[gui][plugins][network]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* search = registry.find("network.ipv4_search");
+    const ITool* pcap = registry.find("network.ipv4_pcap");
+    REQUIRE(search);
+    REQUIRE(pcap);
+
+    std::mt19937 rng(5);
+    auto noise = [&](std::size_t n) {
+        std::vector<std::uint8_t> v(n);
+        for (auto& b : v) {
+            b = std::uint8_t(rng() & 0x3F); // never 0x45..0x4F: no accidental headers
+        }
+        return v;
+    };
+    const auto a = ipv4Packet(17, 30, 1);
+    const auto b = ipv4Packet(6, 80, 2);
+    const auto c = ipv4Packet(1, 10, 3);
+    auto broken = ipv4Packet(17, 30, 4);
+    broken[11] ^= 1; // bad checksum: must be ignored
+
+    std::vector<std::uint8_t> data;
+    for (const std::vector<std::uint8_t>* part : std::initializer_list<const std::vector<std::uint8_t>*>{&a, &broken, &b, &c}) {
+        const auto n = noise(37);
+        data.insert(data.end(), n.begin(), n.end());
+        data.insert(data.end(), part->begin(), part->end());
+    }
+    const auto tail = noise(40);
+    data.insert(data.end(), tail.begin(), tail.end());
+
+    auto padded = [](std::vector<std::uint8_t> p, std::size_t len) {
+        p.resize(len, 0);
+        return bytesToBits(p);
+    };
+    const std::string expected = padded(a, b.size()) + bytesToBits(b) + padded(c, b.size());
+
+    ParamValues p;
+    p.set("align", 0);
+    p.set("skip", 1);
+    p.set("min_len", 20);
+    p.set("max", 1000);
+    const auto [rows, report] = runRegistryTool(*search, *fromBits(bytesToBits(data)), p);
+    INFO(report);
+    CHECK(report.find("Found 3 IPv4 packets") != std::string::npos);
+    CHECK(report.find("TCP 1") != std::string::npos);
+    CHECK(rows == expected);
+
+    // Unaligned stream (5 junk bits in front): byte-aligned search finds nothing, any-bit search finds all.
+    const auto shifted = fromBits("10110" + bytesToBits(data));
+    CHECK(runRegistryTool(*search, *shifted, p).first.empty());
+    p.set("align", 1);
+    CHECK(runRegistryTool(*search, *shifted, p).first == expected);
+
+    // PCAP file: global header + 3 records.
+    QTemporaryDir dir;
+    const std::string path = dir.filePath("found.pcap").toStdString();
+    p.setText("file", path);
+    const auto pcapReport = runRegistryTool(*pcap, *shifted, p).second;
+    INFO(pcapReport);
+    CHECK(pcapReport.find("Wrote 3 packets") != std::string::npos);
+    QFile file(QString::fromStdString(path));
+    REQUIRE(file.open(QIODevice::ReadOnly));
+    const QByteArray bytes = file.readAll();
+    REQUIRE(bytes.size() == 24 + 3 * 16 + qsizetype(a.size() + b.size() + c.size()));
+    auto u32 = [&](int at) {
+        return std::uint32_t(std::uint8_t(bytes[at])) | std::uint32_t(std::uint8_t(bytes[at + 1])) << 8 |
+               std::uint32_t(std::uint8_t(bytes[at + 2])) << 16 | std::uint32_t(std::uint8_t(bytes[at + 3])) << 24;
+    };
+    CHECK(u32(0) == 0xA1B2C3D4);
+    CHECK(u32(20) == 101); // LINKTYPE_RAW
+    CHECK(u32(24 + 8) == a.size());
+    CHECK(std::equal(a.begin(), a.end(), bytes.begin() + 40, [](std::uint8_t x, char y) { return x == std::uint8_t(y); }));
+    const int second = 40 + int(a.size());
+    CHECK(u32(second + 8) == b.size());
+}

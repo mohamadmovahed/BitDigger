@@ -3,6 +3,8 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
+#include <QFileDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -69,6 +71,29 @@ ToolDialog::ToolDialog(const ITool& tool, const ToolInput& input, BitPos selecti
             editor = combo;
             break;
         }
+        case ParamDef::Type::SaveFile: {
+            auto* row = new QWidget(this);
+            auto* layout = new QHBoxLayout(row);
+            layout->setContentsMargins(0, 0, 0, 0);
+            auto* edit = new QLineEdit(row);
+            edit->setText(settings.value(key, qs(p.defaultText)).toString());
+            auto* browse = new QPushButton(tr("Browse..."), row);
+            layout->addWidget(edit, 1);
+            layout->addWidget(browse);
+            const QString filter = p.choices.empty() ? tr("All files (*)") : qs(p.choices.front());
+            connect(browse, &QPushButton::clicked, this, [this, edit, filter] {
+                const QString path = QFileDialog::getSaveFileName(this, tr("Save As"), edit->text(), filter);
+                if (!path.isEmpty()) {
+                    edit->setText(QDir::toNativeSeparators(path));
+                }
+            });
+            m_readers[p.id] = [edit, id = p.id](ParamValues& v) {
+                v.setText(id, QDir::fromNativeSeparators(edit->text().trimmed()).toStdString());
+            };
+            connect(edit, &QLineEdit::textChanged, this, &ToolDialog::validate);
+            editor = row;
+            break;
+        }
         case ParamDef::Type::Text: {
             auto* edit = new QLineEdit(this);
             edit->setText(settings.value(key, qs(p.defaultText)).toString());
@@ -131,7 +156,7 @@ ToolDialog::ToolDialog(const ITool& tool, const ToolInput& input, BitPos selecti
         s.beginGroup("tools/" + id);
         const ParamValues v = values();
         for (const ParamDef& p : m_params) {
-            if (p.type == ParamDef::Type::Text) {
+            if (p.type == ParamDef::Type::Text || p.type == ParamDef::Type::SaveFile) {
                 s.setValue(qs(p.id), qs(v.text(p.id)));
             } else {
                 s.setValue(qs(p.id), static_cast<qlonglong>(v.integer(p.id)));
