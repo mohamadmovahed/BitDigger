@@ -1,0 +1,11 @@
+# Core library: pure C++20, no Qt dependency, so it can also back a command-line tool.
+add_library(bitdigger_core STATIC
+    BitSource.h BitSource.cpp
+    FileSource.h FileSource.cpp
+    DisplayFormat.h DisplayFormat.cpp
+    RowLayout.h RowLayout.cpp
+    ScrollMapper.h ScrollMapper.cpp
+    Offsets.h Offsets.cpp
+)
+target_include_directories(bitdigger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_features(bitdigger_core PUBLIC cxx_std_20)

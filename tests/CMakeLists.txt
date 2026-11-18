@@ -1,0 +1,27 @@
+find_package(Catch2 3 QUIET)
+if(NOT Catch2_FOUND)
+    include(FetchContent)
+    FetchContent_Declare(Catch2
+        GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+        GIT_TAG v3.7.1
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(Catch2)
+    list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
+endif()
+include(Catch)
+
+add_executable(core_tests
+    test_bitsource.cpp
+    test_filesource.cpp
+    test_format.cpp
+    test_layout.cpp
+    test_scroll.cpp
+    test_offsets.cpp
+)
+target_link_libraries(core_tests PRIVATE bitdigger_core Catch2::Catch2WithMain)
+catch_discover_tests(core_tests)
+
+find_package(Qt6 REQUIRED COMPONENTS Test)
+add_executable(gui_tests test_bitview.cpp)
+target_link_libraries(gui_tests PRIVATE bitdigger_gui Qt6::Test Catch2::Catch2)
+catch_discover_tests(gui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

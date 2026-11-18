@@ -11,8 +11,8 @@ It shows data as binary, hex, ASCII and BCD, with adjustable column widths, and 
 | Language | **C++20** | Bit-level work on 100 GB files needs native speed, SIMD and threads. |
 | GUI | **Qt 6.8 LTS (Widgets)** | Mature, native look on Linux and Windows, and custom-painted views scale to huge data. |
 | Docking UI | **Qt Advanced Docking System** (LGPL) | Lets users arrange views, tool panels and results in tabs or side by side. |
-| Build | **CMake + Ninja**, dependencies via **vcpkg** (manifest mode) | One build description for both OSes, reproducible dependency versions. |
-| Compilers | GCC 13+ / Clang 17+ on Linux, MSVC 2022 on Windows | Full C++20 support. |
+| Build | **CMake + Ninja**. Qt from the official installer (CI uses `install-qt-action`) or distro packages; small dependencies (Catch2) via CMake `FetchContent`. Move to **vcpkg** once dependencies grow (Python, pybind11). | One build description for both OSes. |
+| Compilers | GCC 13+ / Clang 17+ on Linux, MSVC 2022 on Windows | Full C++20 support. Minimum Qt version 6.4 so Ubuntu 24.04 packages work; releases ship with 6.8 LTS. |
 | File size target | **2–100 GB** | Requires 64-bit offsets, memory-mapping, background jobs with progress/cancel, and disk-backed results. |
 | File access | **Read-only**; tool outputs go to new tabs or exported files | The source file is never modified. |
 | Extensibility | **C++ plugins** (shared libraries) + **embedded Python** (pybind11 + NumPy) | Speed for built-in tools; quick scripting for one-off analyses. |
@@ -20,7 +20,7 @@ It shows data as binary, hex, ASCII and BCD, with adjustable column widths, and 
 | Logging | **spdlog** | |
 | CI | **GitHub Actions**: Ubuntu + Windows build, test, package on each push | Catches platform breakage early. |
 | Packaging | Windows: **NSIS/WiX installer** via CPack + `windeployqt`. Linux: **AppImage** (plus `.deb` later) | Single-download install on both OSes. |
-| License | Open source. Recommended: **GPL-3.0-or-later** (MIT also works) | All dependencies (Qt LGPL, ADS LGPL, pybind11 BSD, Catch2 BSL) are compatible with either. |
+| License | **GPL-3.0-or-later** (decided) | All dependencies (Qt LGPL, ADS LGPL, pybind11 BSD, Catch2 BSL) are compatible. |
 
 ## 2. Architecture
 
@@ -193,6 +193,8 @@ BitDigger/
 
 ## 6. Milestones
 
+Status: M0 and M1 done.
+
 | # | Milestone | Content |
 |---|---|---|
 | M0 | Skeleton | CMake/vcpkg setup, Qt window, CI building on Linux and Windows, packaging stubs. |
@@ -210,6 +212,9 @@ BitDigger/
 - Scrolling and resizing at 60 fps at any position in the file.
 - Byte-aligned search close to disk speed; bit-unaligned search ≥ 1 GB/s on a modern 8-core CPU when the data is cached.
 
-## 8. Open items
+## 8. Decided details
 - Python is optional at build time, so a build without it stays small.
-- Should project files (`.bitdigger`: view settings, bookmarks, annotations, pipelines) be saved next to the data file? Proposed: yes, as JSON.
+- Project files (`.bitdigger`, JSON) are saved next to the data file and hold view settings, bookmarks, fields,
+  annotations and pipelines.
+- Endianness in the string finder: ASCII = bit order within each byte (MSB/LSB first) and UTF-16 LE/BE;
+  BCD = nibble order (high-first packed vs low-first TBCD).
