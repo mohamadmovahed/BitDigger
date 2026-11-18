@@ -15,6 +15,7 @@
 #include <QImage>
 #include <QMouseEvent>
 #include <QFile>
+#include <bit>
 #include <random>
 #include <QSettings>
 #include <QSignalSpy>
@@ -562,6 +563,67 @@ TEST_CASE("Channel coding plugin: scrambler, polynomial finder, Viterbi", "[gui]
     REQUIRE(decoded.size() >= data.size() - 2);
     // The first few bits may differ (unknown start state); the rest must match exactly.
     CHECK(decoded.substr(16, data.size() - 16) == data.substr(16));
+}
+
+TEST_CASE("Rank analysis finds parity, copies and constants without moving columns", "[gui][plugins][rank]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* rank = registry.find("analysis.rank");
+    REQUIRE(rank);
+    std::mt19937 rng(5);
+    BitWriter w;
+    const int frames = 400;
+    for (int f = 0; f < frames; ++f) {
+        const std::uint32_t d = rng() & 0xFFFF;
+        const std::uint32_t evenLow = std::popcount(d >> 8) & 1;        // parity of bits 0-7 (first byte)
+        const std::uint32_t oddHigh = (std::popcount(d & 0xFF) & 1) ^ 1; // odd parity of bits 8-15
+        w.writeBits(d, 16);
+        w.writeBit(evenLow);
+        w.writeBit(oddHigh);
+        w.writeBits(d >> 10, 6); // copy of bits 0-5
+        w.writeBits(0xA5, 8);
+    }
+    auto src = w.finish("frames");
+    const RowGeometry g{src->bitSize(), 32, 0};
+
+    ParamValues p;
+    p.set("affine", 1);
+    p.set("maxLines", 500);
+    p.set("maxRows", 100000);
+    p.set("output", 1);
+    ToolInput in{*src, 0, src->bitSize(), g, {}};
+    REQUIRE(rank->validate(p, in).empty());
+    BitWriter outBits;
+    ToolOutput out{outBits, {}, {}};
+    JobControl control;
+    rank->run(in, p, out, control);
+    INFO(out.report);
+    CHECK(out.report.find("Rank of the data columns: 16 of 32") != std::string::npos);
+    CHECK(out.report.find("bit 16 = bit 0 xor bit 1 xor bit 2 xor bit 3 xor bit 4 xor bit 5 xor bit 6 xor bit 7\n") !=
+          std::string::npos);
+    CHECK(out.report.find("bit 17 = 1 xor bit 8 xor bit 9 xor bit 10 xor bit 11 xor bit 12 xor bit 13 xor bit 14 xor bit 15") !=
+          std::string::npos);
+    CHECK(out.report.find("bit 18 = bit 0\n") != std::string::npos);
+    CHECK(out.report.find("bit 23 = bit 5\n") != std::string::npos);
+    CHECK(out.report.find("bit 24 = 1   (always 1)") != std::string::npos);
+    CHECK(out.report.find("bit 25 = 0   (always 0)") != std::string::npos);
+    CHECK(out.rowBits == 32);
+    // Reduced matrix: one row per pivot (the constant column plus 16 data columns).
+    CHECK(outBits.finish("rref")->bitSize() == 17 * 32);
+
+    // A column block (bits 8-17) as passed from a Columns selection: only bit 17 depends on the others there.
+    ToolInput block{*src, 0, src->bitSize(), g, {}};
+    block.columnFirst = 8;
+    block.columnBits = 10;
+    BitWriter w2;
+    ToolOutput out2{w2, {}, {}};
+    JobControl c2;
+    p.set("output", 0);
+    rank->run(block, p, out2, c2);
+    INFO(out2.report);
+    CHECK(out2.report.find("bits 8-17") != std::string::npos);
+    CHECK(out2.report.find("Rank of the data columns: 9 of 10") != std::string::npos);
+    CHECK(out2.report.find("bit 17 = 1 xor bit 8") != std::string::npos);
 }
 
 int main(int argc, char* argv[]) {

@@ -188,3 +188,58 @@ TEST_CASE("Viterbi corrects channel errors", "[coding][viterbi]") {
     CHECK(r13.K == 9);
     CHECK(roundTrip(r13, 3000, 12) == 0);
 }
+
+#include "coding/Gf2.h"
+
+namespace {
+std::vector<std::uint64_t> row(const std::string& bits) {
+    std::vector<std::uint64_t> w((bits.size() + 63) / 64, 0);
+    for (std::size_t i = 0; i < bits.size(); ++i) {
+        if (bits[i] == '1') {
+            w[i / 64] |= std::uint64_t{1} << (i % 64);
+        }
+    }
+    return w;
+}
+} // namespace
+
+TEST_CASE("GF(2) elimination keeps column order and finds dependent columns", "[coding][gf2]") {
+    // Columns: c0, c1, c2 = c0^c1, c3 always 0, c4 independent, c5 = c1^c4
+    Gf2Elimination g(6);
+    for (const char* r : {"101000", "011001", "000011", "110010", "011001"}) {
+        g.addRow(row(r).data());
+    }
+    g.reduce();
+    CHECK(g.rank() == 3);
+    CHECK(g.pivotColumns() == std::vector<std::size_t>{0, 1, 4});
+    CHECK(g.relation(2) == std::vector<std::size_t>{0, 1});
+    CHECK(g.relation(3).empty());
+    CHECK(g.relation(5) == std::vector<std::size_t>{1, 4});
+}
+
+TEST_CASE("GF(2) elimination finds parity bits of a code over many rows", "[coding][gf2]") {
+    // 70-bit rows: 64 random data bits + 6 parity bits over fixed subsets (crosses a word boundary).
+    std::mt19937_64 rng(4);
+    Gf2Elimination g(70);
+    for (int i = 0; i < 500; ++i) {
+        std::vector<std::uint64_t> r(2, 0);
+        r[0] = rng();
+        for (int p = 0; p < 6; ++p) {
+            const std::uint64_t subset = 0x9E3779B97F4A7C15ull * static_cast<std::uint64_t>(p + 1);
+            r[1] |= static_cast<std::uint64_t>(std::popcount(r[0] & subset) & 1) << p;
+        }
+        g.addRow(r.data());
+    }
+    g.reduce();
+    CHECK(g.rank() == 64);
+    for (std::size_t p = 0; p < 6; ++p) {
+        CHECK_FALSE(g.isPivot(64 + p));
+        // The relation must be exactly the subset of data bits.
+        const std::uint64_t subset = 0x9E3779B97F4A7C15ull * (p + 1);
+        std::uint64_t got = 0;
+        for (std::size_t c : g.relation(64 + p)) {
+            got |= std::uint64_t{1} << c;
+        }
+        CHECK(got == subset);
+    }
+}

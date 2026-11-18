@@ -2,6 +2,7 @@
 // Channel coding tools: LFSR descrambler/scrambler, scrambler polynomial finder, convolutional encoder and
 // Viterbi decoder. Built as a plugin (bitdigger_coding) and loaded from the plugins folder.
 #include "coding/Convolutional.h"
+#include "coding/Gf2.h"
 #include "coding/Lfsr.h"
 #include "plugin_api/BitDiggerPlugin.h"
 
@@ -515,6 +516,196 @@ public:
     }
 };
 
+// ---- rank analysis ----------------------------------------------------------------------------------
+
+std::uint64_t reverse64(std::uint64_t v) {
+    v = ((v >> 1) & 0x5555555555555555ull) | ((v & 0x5555555555555555ull) << 1);
+    v = ((v >> 2) & 0x3333333333333333ull) | ((v & 0x3333333333333333ull) << 2);
+    v = ((v >> 4) & 0x0F0F0F0F0F0F0F0Full) | ((v & 0x0F0F0F0F0F0F0F0Full) << 4);
+    v = ((v >> 8) & 0x00FF00FF00FF00FFull) | ((v & 0x00FF00FF00FF00FFull) << 8);
+    v = ((v >> 16) & 0x0000FFFF0000FFFFull) | ((v & 0x0000FFFF0000FFFFull) << 16);
+    return (v >> 32) | (v << 32);
+}
+
+/// "0-3, 8, 10-12" from sorted numbers
+std::string ranges(const std::vector<std::uint64_t>& v) {
+    std::ostringstream s;
+    for (std::size_t i = 0; i < v.size();) {
+        std::size_t j = i;
+        while (j + 1 < v.size() && v[j + 1] == v[j] + 1) {
+            ++j;
+        }
+        s << (i ? ", " : "") << v[i];
+        if (j > i) {
+            s << "-" << v[j];
+        }
+        i = j + 1;
+    }
+    return v.empty() ? std::string("none") : s.str();
+}
+
+class RankTool : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"analysis.rank", "Rank Analysis (Gaussian Elimination)", "Analysis",
+                "Treats every row (frame) as a row of a binary matrix and runs Gaussian elimination over GF(2), "
+                "keeping the column order: rows may be swapped, columns never. Columns without a pivot are XOR "
+                "combinations of earlier columns, which reveals parity bits, checksums, constant and copied fields. "
+                "Select a Columns block to analyze only those bits."};
+    }
+    std::vector<ParamDef> params() const override {
+        return {integer("first", "First column (bit in the row)", 0, 0, 1 << 20,
+                        "Ignored when a Columns block is selected"),
+                integer("count", "Number of columns (0 = to the end of the row)", 0, 0, 65536,
+                        "Ignored when a Columns block is selected"),
+                integer("maxRows", "Use at most this many rows", 100000, 1, 100000000),
+                boolean("affine", "Include a constant 1 column (finds odd parity, inverted copies)", true),
+                boolean("output", "Open the reduced matrix as a new document", false,
+                        "Reduced row echelon form: one row per pivot, showing which columns each pivot covers"),
+                integer("maxLines", "List at most this many dependent columns", 500, 10, 100000)};
+    }
+    std::string validate(const ParamValues& p, const ToolInput& in) const override {
+        const std::uint64_t first = in.columnBits ? in.columnFirst : static_cast<std::uint64_t>(p.integer("first"));
+        if (first >= in.frames.rowBits) {
+            return "The first column is beyond the row width (" + std::to_string(in.frames.rowBits) + " bits).";
+        }
+        return {};
+    }
+
+    void run(const ToolInput& in, const ParamValues& p, ToolOutput& out, JobControl& control) const override {
+        const RowGeometry& g = in.frames;
+        std::uint64_t first = static_cast<std::uint64_t>(p.integer("first"));
+        std::uint64_t count = static_cast<std::uint64_t>(p.integer("count"));
+        if (in.columnBits) {
+            first = in.columnFirst;
+            count = in.columnBits;
+        }
+        if (count == 0 || first + count > g.rowBits) {
+            count = g.rowBits - first;
+        }
+        const bool affine = p.flag("affine");
+        const std::size_t offset = affine ? 1 : 0; // matrix column of data bit 0
+        const std::size_t columns = static_cast<std::size_t>(count) + offset;
+        Gf2Elimination elim(columns);
+
+        std::uint64_t frame = g.rowOf(in.begin);
+        if (g.rowStart(frame) < in.begin) {
+            ++frame;
+        }
+        const auto maxRows = static_cast<std::uint64_t>(p.integer("maxRows"));
+        control.setTotal(std::min<std::uint64_t>(maxRows, g.rowCount() > frame ? g.rowCount() - frame : 0));
+        std::vector<std::uint64_t> row(elim.words());
+        std::uint64_t rows = 0;
+        std::uint64_t fullAfter = 0;
+        for (; rows < maxRows && g.rowStart(frame) + first + count <= in.end; ++frame) {
+            std::fill(row.begin(), row.end(), 0);
+            if (affine) {
+                row[0] = 1;
+            }
+            // Copy the bits, first bit -> lowest matrix column.
+            const BitPos start = g.rowStart(frame) + first;
+            for (std::uint64_t c = 0; c < count; c += 64) {
+                const auto n = static_cast<unsigned>(std::min<std::uint64_t>(64, count - c));
+                std::uint64_t v = reverse64(readBits(in.source, start + c, n) << (64 - n)); // bit 0 = first
+                const std::size_t at = static_cast<std::size_t>(c) + offset;
+                row[at / 64] |= v << (at % 64);
+                if (at % 64 && at / 64 + 1 < row.size()) {
+                    row[at / 64 + 1] |= v >> (64 - at % 64);
+                }
+            }
+            elim.addRow(row.data());
+            ++rows;
+            if ((rows & 0x3FF) == 0) {
+                control.advance(0x400);
+                if (control.cancelled()) {
+                    return;
+                }
+            }
+            if (elim.fullRank()) {
+                fullAfter = rows;
+                break; // more rows cannot change anything
+            }
+        }
+        control.advance(rows & 0x3FF);
+        elim.reduce();
+
+        auto name = [&](std::size_t matrixColumn) -> std::string {
+            if (affine && matrixColumn == 0) {
+                return "1";
+            }
+            return "bit " + std::to_string(first + matrixColumn - offset);
+        };
+        const std::size_t rank = elim.rank();
+        const std::size_t dataRank = rank - (affine && elim.isPivot(0) ? 1 : 0);
+        std::vector<std::uint64_t> independent, dependent;
+        for (std::size_t c = offset; c < columns; ++c) {
+            (elim.isPivot(c) ? independent : dependent).push_back(first + c - offset);
+        }
+
+        std::ostringstream r;
+        r << "Matrix: " << rows << " rows x " << count << " columns (bits " << first << "-" << first + count - 1
+          << " of each row" << (affine ? ", plus a constant 1 column" : "") << ").\n";
+        if (rows == 0) {
+            out.report = r.str() + "No complete rows in the input.";
+            return;
+        }
+        r << "Rank of the data columns: " << dataRank << " of " << count << ".  Rank deficiency: " << dependent.size()
+          << " columns are XOR combinations of earlier columns.\n";
+        if (fullAfter) {
+            r << "Full rank after " << fullAfter << " rows: every column is independent.\n";
+        }
+        if (rows < 2 * columns && !fullAfter) {
+            r << "\nNote: only " << rows << " rows for " << columns << " columns. With fewer rows than about twice the "
+              << "columns, some relations below may hold only by chance; use more rows.\n";
+        }
+        r << "\nIndependent columns: " << ranges(independent) << "\n";
+        if (!dependent.empty()) {
+            r << "\nDependent columns (each equals the XOR of the listed columns in every row):\n";
+            std::size_t lines = 0;
+            const auto maxLines = static_cast<std::size_t>(p.integer("maxLines"));
+            std::size_t constants = 0;
+            for (std::uint64_t bitIndex : dependent) {
+                const std::size_t c = static_cast<std::size_t>(bitIndex - first) + offset;
+                const auto rel = elim.relation(c);
+                const bool constant = rel.empty() || (rel.size() == 1 && affine && rel[0] == 0);
+                constants += constant;
+                if (lines++ >= maxLines) {
+                    continue;
+                }
+                r << "  bit " << bitIndex << " = ";
+                if (rel.empty()) {
+                    r << "0   (always 0)";
+                } else {
+                    for (std::size_t i = 0; i < rel.size(); ++i) {
+                        r << (i ? " xor " : "") << name(rel[i]);
+                    }
+                    if (constant) {
+                        r << "   (always 1)";
+                    }
+                }
+                r << "\n";
+            }
+            if (lines > maxLines) {
+                r << "  ... and " << lines - maxLines << " more\n";
+            }
+            r << "\n" << constants << " of the dependent columns are constant.\n";
+        }
+        out.report = r.str();
+
+        if (p.flag("output")) {
+            // Reduced row echelon form of the data columns, one row per pivot (left to right).
+            for (std::size_t pc : elim.pivotColumns()) {
+                const std::uint64_t* prow = elim.pivotRow(pc);
+                for (std::size_t c = offset; c < columns; ++c) {
+                    out.bits.writeBit((prow[c / 64] >> (c % 64)) & 1u);
+                }
+            }
+            out.rowBits = count;
+            out.outputName = "Reduced matrix";
+        }
+    }
+};
+
 } // namespace
 
 BD_PLUGIN_EXPORT int bitdigger_plugin_api_version() {
@@ -526,4 +717,5 @@ BD_PLUGIN_EXPORT void bitdigger_register_tools(ToolSink& sink) {
     sink.add(std::make_unique<FindPolynomialTool>());
     sink.add(std::make_unique<ConvEncodeTool>());
     sink.add(std::make_unique<ViterbiTool>());
+    sink.add(std::make_unique<RankTool>());
 }

@@ -93,12 +93,17 @@ struct ToolInput {
     BitPos end = 0;
     RowGeometry frames;         ///< current frame width and shift (for frame-based tools)
     std::vector<FieldRef> fields;
+    /// When the user selected a Columns block: the block's bits inside each row ([begin, end) then covers its rows).
+    /// 0 bits = whole rows.
+    std::uint64_t columnFirst = 0;
+    std::uint64_t columnBits = 0;
 };
 
 struct ToolOutput {
     BitWriter& bits;     ///< output bits; leave empty when the tool only reports
     std::string report;  ///< optional text shown to the user (statistics, warnings)
     std::string outputName; ///< optional title for the output document
+    std::uint64_t rowBits = 0; ///< optional row width for showing the output (0 = keep the current width)
 };
 
 struct ToolInfo {

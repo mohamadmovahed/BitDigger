@@ -1983,15 +1983,30 @@ void MainWindow::runTool(const ITool* tool) {
         fields.push_back({f.name.toStdString(), f.offset, f.length});
     }
     const RowGeometry frames{m_source->bitSize(), m_view->rowBits(), m_view->shift()};
-    const ToolInput preview{*m_source, 0, m_source->bitSize(), frames, fields};
-    const SearchScope scope = scopeOf(m_view);
+    // Rows / Columns selections (in file order) cover whole rows; a Columns block also passes its bits.
+    SearchScope scope = scopeOf(m_view);
+    std::uint64_t columnFirst = 0, columnBits = 0;
+    if (const BitSelection sel = m_view->selection(); sel.mode != SelectionMode::Linear && !m_view->rowOrder()) {
+        const RowGeometry& g = m_view->geometry();
+        scope.selectionStart = g.rowStart(sel.firstRow);
+        scope.selectionEnd = g.rowStart(sel.lastRow) + g.bitsInRow(sel.lastRow);
+        if (sel.mode == SelectionMode::Columns) {
+            columnFirst = sel.column;
+            columnBits = sel.columnBits;
+        }
+    }
+    ToolInput preview{*m_source, 0, m_source->bitSize(), frames, fields};
     ToolDialog dialog(*tool, preview, scope.selectionStart, scope.selectionEnd, this);
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
     const ParamValues params = dialog.values();
-    const BitPos begin = dialog.selectionOnly() ? scope.selectionStart : 0;
-    const BitPos end = dialog.selectionOnly() ? scope.selectionEnd : m_source->bitSize();
+    const bool selectionOnly = dialog.selectionOnly();
+    const BitPos begin = selectionOnly ? scope.selectionStart : 0;
+    const BitPos end = selectionOnly ? scope.selectionEnd : m_source->bitSize();
+    if (!selectionOnly) {
+        columnFirst = columnBits = 0;
+    }
     const QString toolName = QString::fromStdString(tool->info().name);
     const QString docTitle = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
 
@@ -1999,6 +2014,7 @@ void MainWindow::runTool(const ITool* tool) {
         std::shared_ptr<const BitSource> bits;
         std::string report;
         std::string name;
+        std::uint64_t rowBits = 0;
     };
     auto output = std::make_shared<Output>();
     auto control = std::make_shared<JobControl>();
@@ -2007,9 +2023,11 @@ void MainWindow::runTool(const ITool* tool) {
     task->label = toolName;
     task->control = control.get();
     task->owner = control;
-    task->work = [tool, source = m_source, begin, end, frames, fields, params, control, output,
+    task->work = [tool, source = m_source, begin, end, frames, fields, params, control, output, columnFirst, columnBits,
                   name = toolName.toStdString()] {
-        const ToolInput input{*source, begin, end, frames, fields};
+        ToolInput input{*source, begin, end, frames, fields};
+        input.columnFirst = columnFirst;
+        input.columnBits = columnBits;
         BitWriter writer;
         ToolOutput out{writer, {}, {}};
         tool->run(input, params, out, *control);
@@ -2020,6 +2038,7 @@ void MainWindow::runTool(const ITool* tool) {
         }
         output->report = out.report;
         output->name = out.outputName;
+        output->rowBits = out.rowBits;
         return r;
     };
     task->done = [this, output, toolName, docTitle](const JobResult& r, double seconds) {
@@ -2035,6 +2054,9 @@ void MainWindow::runTool(const ITool* tool) {
             const QString what = output->name.empty() ? toolName : QString::fromStdString(output->name);
             addDerivedDocument(output->bits, tr("%1 of %2").arg(what, docTitle),
                                tr("%1 applied to %2").arg(toolName, docTitle));
+            if (output->rowBits > 0) {
+                m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(output->rowBits, kMaxRowBits)));
+            }
             statusBar()->showMessage(tr("%1: %L2 bits in %3 s").arg(toolName).arg(output->bits->bitSize()).arg(seconds, 0, 'f', 1),
                                      5000);
         }
