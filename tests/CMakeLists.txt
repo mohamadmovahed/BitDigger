@@ -22,8 +22,9 @@ add_executable(core_tests
     test_search.cpp
     test_frames.cpp
     test_tools.cpp
+    test_coding.cpp
 )
-target_link_libraries(core_tests PRIVATE bitdigger_core bitdigger_tools Catch2::Catch2WithMain)
+target_link_libraries(core_tests PRIVATE bitdigger_core bitdigger_tools bitdigger_coding Catch2::Catch2WithMain)
 catch_discover_tests(core_tests)
 
 find_package(Qt6 REQUIRED COMPONENTS Test)

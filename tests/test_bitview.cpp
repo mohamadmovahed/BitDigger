@@ -15,6 +15,7 @@
 #include <QImage>
 #include <QMouseEvent>
 #include <QFile>
+#include <random>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -342,7 +343,8 @@ TEST_CASE("ToolRegistry loads the example plugin", "[gui][plugins]") {
     CHECK(builtin >= 7);
     const QStringList messages = registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
     INFO(messages.join("; ").toStdString());
-    REQUIRE(registry.tools().size() == builtin + 1);
+    REQUIRE(registry.tools().size() > builtin);
+    const std::size_t loaded = registry.tools().size();
     const ITool* stats = registry.find("example.statistics");
     REQUIRE(stats != nullptr);
 
@@ -357,7 +359,7 @@ TEST_CASE("ToolRegistry loads the example plugin", "[gui][plugins]") {
 
     // Loading the same folder again does not register duplicates.
     registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
-    CHECK(registry.tools().size() == builtin + 1);
+    CHECK(registry.tools().size() == loaded);
 }
 
 TEST_CASE("ToolDialog builds editors from parameter definitions", "[gui][plugins]") {
@@ -471,6 +473,95 @@ TEST_CASE("Row and column selections", "[gui][selection]") {
     QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::AltModifier, QPoint(200, 5));
     CHECK(view.selectionMode() == SelectionMode::Columns);
     CHECK(modes.count() == 1);
+}
+
+namespace {
+/// Runs a tool from the registry on `bits` (0/1 string or a BitSource) and returns output bits and report.
+std::pair<std::string, std::string> runRegistryTool(const ITool& tool, const BitSource& src, const ParamValues& p) {
+    const ToolInput in{src, 0, src.bitSize(), RowGeometry{src.bitSize(), 8, 0}, {}};
+    INFO(tool.validate(p, in));
+    REQUIRE(tool.validate(p, in).empty());
+    BitWriter w;
+    ToolOutput out{w, {}, {}};
+    JobControl control;
+    tool.run(in, p, out, control);
+    auto data = w.finish("out");
+    std::string bits;
+    for (BitPos i = 0; i < data->bitSize(); ++i) {
+        bits += readBit(*data, i) ? '1' : '0';
+    }
+    return {bits, out.report};
+}
+
+std::shared_ptr<const BitSource> fromBits(const std::string& bits) {
+    BitWriter w;
+    for (char c : bits) {
+        w.writeBit(c == '1');
+    }
+    return w.finish("in");
+}
+} // namespace
+
+TEST_CASE("Channel coding plugin: scrambler, polynomial finder, Viterbi", "[gui][plugins][coding]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* scrambler = registry.find("coding.scrambler");
+    const ITool* finder = registry.find("coding.find_polynomial");
+    const ITool* encoder = registry.find("coding.conv_encode");
+    const ITool* viterbi = registry.find("coding.viterbi");
+    REQUIRE(scrambler);
+    REQUIRE(finder);
+    REQUIRE(encoder);
+    REQUIRE(viterbi);
+
+    std::mt19937 rng(11);
+    std::string data;
+    for (int i = 0; i < 3000; ++i) {
+        data += (rng() & 1) ? '1' : '0';
+    }
+
+    // WiFi scramble then descramble restores the data.
+    ParamValues wifi;
+    wifi.set("preset", 1);
+    wifi.set("mode", 1);
+    const auto scrambled = runRegistryTool(*scrambler, *fromBits(data), wifi).first;
+    CHECK(scrambled != data);
+    wifi.set("mode", 0);
+    CHECK(runRegistryTool(*scrambler, *fromBits(scrambled), wifi).first == data);
+
+    // Scrambled zeros reveal the polynomial and a seed that descrambles from the first bit.
+    ParamValues custom;
+    custom.set("preset", 0);
+    custom.set("mode", 1);
+    custom.set("type", 0);
+    custom.setText("polynomial", "x^9 + x^5 + 1");
+    custom.setText("seed", "101100111");
+    const auto prbs = runRegistryTool(*scrambler, *fromBits(std::string(600, '0')), custom).first;
+    ParamValues find;
+    find.set("bits", 600);
+    const auto report = runRegistryTool(*finder, *fromBits(prbs), find).second;
+    INFO(report);
+    CHECK(report.find("x^9 + x^5 + 1") != std::string::npos);
+    CHECK(report.find("seed 101100111") != std::string::npos);
+
+    // Viterbi: rate 3/4 punctured stream with errors and 3 junk bits in front; automatic alignment.
+    ParamValues code;
+    code.set("preset", 5); // K=7 rate 3/4
+    std::string coded = runRegistryTool(*encoder, *fromBits(data), code).first;
+    for (std::size_t i = 50; i < coded.size(); i += 97) {
+        coded[i] = coded[i] == '1' ? '0' : '1';
+    }
+    coded = "101" + coded;
+    ParamValues dec = code;
+    dec.set("input", 0);
+    dec.set("align", 1);
+    dec.set("start", 1); // unknown start state (junk in front)
+    const auto [decoded, vreport] = runRegistryTool(*viterbi, *fromBits(coded), dec);
+    INFO(vreport);
+    CHECK(vreport.find("Using 3.") != std::string::npos);
+    REQUIRE(decoded.size() >= data.size() - 2);
+    // The first few bits may differ (unknown start state); the rest must match exactly.
+    CHECK(decoded.substr(16, data.size() - 16) == data.substr(16));
 }
 
 int main(int argc, char* argv[]) {

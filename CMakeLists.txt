@@ -41,10 +41,12 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON) # core is also linked into plugin module
 
 add_subdirectory(src/core)
 add_subdirectory(src/tools)
+add_subdirectory(src/coding)
 add_subdirectory(src/python)
 add_subdirectory(src/gui)
 add_subdirectory(src/app)
 add_subdirectory(plugins/example)
+add_subdirectory(plugins/coding)
 
 if(BITDIGGER_BUILD_TESTS)
     enable_testing()

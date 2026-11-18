@@ -194,7 +194,10 @@ BitDigger/
 
 ## 6. Milestones
 
-Status: M0–M6 done.
+Status: M0–M7 done.
+
+Viterbi decoding is scalar (about 7 Mbit/s for K=7, 2.4 Mbit/s for K=9 on one core); a SIMD version is part of
+M8 performance tuning. Tail-biting codes (LTE) are not supported yet.
 
 Measured search speed (4 cores, data in page cache): byte-aligned string and pattern search 440–560 MB/s;
 exact pattern at any bit 265 MB/s; ASCII strings at any bit 46 MB/s. The "≥ 1 GB/s unaligned" target in §7

@@ -69,6 +69,15 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   generated settings dialogs; see [`scripts/examples.py`](scripts/examples.py) (Invert, Frame Column
   Statistics, Append Even Parity). Scripts load from `scripts` next to the executable, the user scripts folder
   (Tools → Python → Open Scripts Folder) and `BITDIGGER_SCRIPT_PATH`.
+- **Channel coding** (Tools → Channel Coding, the `bitdigger_coding` plugin):
+  - **Descrambler / Scrambler**: additive (synchronous) and self-synchronizing LFSR scramblers with presets
+    (IEEE 802.11, DVB, CCSDS, SONET/SDH, PRBS7–31, V.34/V.32, 64b/66b) or any polynomial and seed; optional restart
+    at every row.
+  - **Find Scrambler Polynomial**: Berlekamp–Massey on scrambled idle data or a PRBS gives the polynomial and the
+    seed to descramble from the first bit.
+  - **Convolutional Encode** and **Viterbi Decode**: rate 1/2–1/8 codes in octal notation, puncturing, inverted
+    outputs, presets (NASA/CCSDS K=7, IEEE 802.11, DVB-S 2/3–7/8, GSM, 3GPP K=9, LTE); hard or 8-bit soft input;
+    automatic alignment; the report estimates the channel error rate. About 7 Mbit/s for K=7 on one core.
 - **Plugins**: more tools can be added as shared libraries in a `plugins` folder next to the executable (or in
   `BITDIGGER_PLUGIN_PATH`). Each tool declares its settings and BitDigger builds the dialog. See
   [Writing a plugin](#writing-a-plugin); `plugins/example` adds a Bit Statistics tool.
