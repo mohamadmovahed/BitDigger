@@ -67,3 +67,21 @@ TEST_CASE("inspectAt gives fixed widths", "[inspector]") {
     CHECK(m.at("UInt32 BE") == "16909060");
     CHECK(m.count("UInt64 BE") == 0);
 }
+
+#include "core/Export.h"
+
+TEST_CASE("Copy formats", "[export]") {
+    MemorySource src({'H', 'i', 0x0F});
+    CHECK(bitsAsBinary(src, 0, 16, 1000) == "01001000 01101001");
+    CHECK(bitsAsBinary(src, 4, 6, 1000) == "100001");
+    CHECK(bitsAsHex(src, 0, 24, 1000) == "48 69 0F");
+    CHECK(bitsAsHex(src, 4, 12, 1000) == "86 90"); // unaligned, last byte zero padded
+    CHECK(bitsAsBase64(src, 0, 16, 1000) == "SGk=");
+    CHECK(bitsAsBase64(src, 0, 24, 1000) == "SGkP");
+    CHECK(bitsAsCArray(src, 0, 16, 1000) == "const unsigned char data[2] = {\n    0x48, 0x69\n};");
+    bool cut = false;
+    CHECK(bitsAsHex(src, 0, 24, 4, &cut).size() <= 6);
+    CHECK(cut);
+    bitsAsHex(src, 0, 8, 100, &cut);
+    CHECK_FALSE(cut);
+}

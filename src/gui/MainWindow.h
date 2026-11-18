@@ -95,6 +95,9 @@ private:
     void closeFile();
     void goToDialog();
     void copySelection();
+    enum class CopyFormat { Displayed, Binary, Hex, CArray, Base64, Offset, ViewImage };
+    void copyAs(CopyFormat format);
+    QMenu* createCopyMenu(QWidget* parent);
     void about();
 
     void setTransform(BitTransform transform);

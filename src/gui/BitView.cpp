@@ -86,6 +86,8 @@ BitView::BitView(QWidget* parent) : QAbstractScrollArea(parent) {
     });
     m_autoScrollTimer.setInterval(40);
     connect(&m_autoScrollTimer, &QTimer::timeout, this, &BitView::autoScroll);
+    m_inertiaTimer.setInterval(16);
+    connect(&m_inertiaTimer, &QTimer::timeout, this, &BitView::inertiaStep);
 
     updateFontMetrics();
 }
@@ -706,6 +708,13 @@ void BitView::moveCursor(BitPos pos, bool extend) {
 // ---- input --------------------------------------------------------------------------------------
 
 void BitView::keyPressEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_Space && event->modifiers() == Qt::NoModifier) {
+        if (!event->isAutoRepeat()) {
+            m_spaceHand = true;
+            updateCursorShape();
+        }
+        return;
+    }
     if (rowCount() == 0) {
         QAbstractScrollArea::keyPressEvent(event);
         return;
@@ -781,7 +790,64 @@ void BitView::keyPressEvent(QKeyEvent* event) {
     moveCursor(target, extend);
 }
 
+void BitView::setInteraction(Interaction mode) {
+    m_interaction = mode;
+    updateCursorShape();
+}
+
+void BitView::updateCursorShape() {
+    viewport()->setCursor(handActive() || m_panning ? (m_panning ? Qt::ClosedHandCursor : Qt::OpenHandCursor)
+                                                    : Qt::IBeamCursor);
+}
+
+void BitView::panBy(qreal dx, qreal dy) {
+    QScrollBar* h = horizontalScrollBar();
+    h->setValue(h->value() - qRound(dx));
+    // Vertical movement in whole rows; keep the remainder so slow drags still move.
+    const qreal rows = m_panRowRemainder - dy / m_lineHeight;
+    const auto whole = static_cast<long long>(rows);
+    m_panRowRemainder = rows - static_cast<qreal>(whole);
+    if (whole != 0) {
+        scrollRows(whole);
+    }
+}
+
+void BitView::inertiaStep() {
+    panBy(m_panVelocity.x() * 16, m_panVelocity.y() * 16);
+    m_panVelocity *= 0.92;
+    if (std::abs(m_panVelocity.x()) < 0.02 && std::abs(m_panVelocity.y()) < 0.02) {
+        m_inertiaTimer.stop();
+    }
+}
+
+void BitView::keyReleaseEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
+        m_spaceHand = false;
+        updateCursorShape();
+        return;
+    }
+    QAbstractScrollArea::keyReleaseEvent(event);
+}
+
+void BitView::focusOutEvent(QFocusEvent* event) {
+    m_spaceHand = false;
+    updateCursorShape();
+    QAbstractScrollArea::focusOutEvent(event);
+}
+
 void BitView::mousePressEvent(QMouseEvent* event) {
+    m_inertiaTimer.stop();
+    const bool pan = event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && handActive());
+    if (pan) {
+        setFocus();
+        m_panning = true;
+        m_panLast = event->position();
+        m_panLastTime = event->timestamp();
+        m_panVelocity = {};
+        m_panRowRemainder = 0;
+        updateCursorShape();
+        return;
+    }
     if (event->button() != Qt::LeftButton || rowCount() == 0) {
         return;
     }
@@ -804,6 +870,16 @@ void BitView::mousePressEvent(QMouseEvent* event) {
 }
 
 void BitView::mouseMoveEvent(QMouseEvent* event) {
+    if (m_panning) {
+        const QPointF delta = event->position() - m_panLast;
+        const qint64 dt = std::max<qint64>(1, static_cast<qint64>(event->timestamp()) - m_panLastTime);
+        // Smoothed velocity for the glide after release.
+        m_panVelocity = m_panVelocity * 0.6 + (delta / static_cast<qreal>(dt)) * 0.4;
+        m_panLast = event->position();
+        m_panLastTime = event->timestamp();
+        panBy(delta.x(), delta.y());
+        return;
+    }
     if (!m_dragging) {
         return;
     }
@@ -812,6 +888,16 @@ void BitView::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void BitView::mouseReleaseEvent(QMouseEvent* event) {
+    if (m_panning && (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton)) {
+        m_panning = false;
+        updateCursorShape();
+        // Glide on if the view was still moving when the button was released.
+        const bool recent = static_cast<qint64>(event->timestamp()) - m_panLastTime < 80;
+        if (recent && std::hypot(m_panVelocity.x(), m_panVelocity.y()) > 0.3) {
+            m_inertiaTimer.start();
+        }
+        return;
+    }
     if (event->button() == Qt::LeftButton) {
         m_dragging = false;
         m_autoScrollTimer.stop();
@@ -830,6 +916,7 @@ void BitView::autoScroll() {
 }
 
 void BitView::wheelEvent(QWheelEvent* event) {
+    m_inertiaTimer.stop();
     const int delta = event->angleDelta().y();
     if (event->modifiers() & Qt::ControlModifier) {
         if (delta != 0) {

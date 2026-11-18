@@ -113,6 +113,11 @@ QToolButton { border: 1px solid transparent; border-radius: 6px; padding: 4px 6p
 QToolButton:hover { background: @hover; }
 QToolButton:pressed { background: @accentSoft; }
 QToolButton:checked { background: @accentSoft; border-color: @accent; }
+QToolButton[popupMode="1"] { padding-right: 18px; }
+QToolButton::menu-button { border: none; width: 16px; border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
+QToolButton::menu-button:hover { background: @hover; }
+QToolButton::menu-arrow { image: url(@img/down.png); width: 8px; height: 8px; }
+QToolButton::menu-indicator { image: none; width: 0; }
 QLineEdit, QSpinBox, QComboBox, QPlainTextEdit {
     background: @base; border: 1px solid @border; border-radius: 6px; padding: 3px 7px;
     selection-background-color: @accent; selection-color: #ffffff;
@@ -348,6 +353,35 @@ private:
             p.drawEllipse(QPointF(16, 8), 4, 4);
             p.drawLine(QPointF(4, 6), QPointF(9, 6));
             p.drawLine(QPointF(6.5, 3.5), QPointF(6.5, 8.5));
+        } else if (n == "copy") {
+            p.drawRoundedRect(QRectF(8, 8, 12, 13), 2, 2);
+            p.drawPolyline(QPolygonF({{5, 16}, {4, 16}, {4, 4}, {16, 4}, {16, 5}}));
+        } else if (n == "select") {
+            // Mouse pointer
+            p.drawPolygon(QPolygonF({{6, 3}, {6, 18.5}, {10, 14.5}, {13, 21}, {15.5, 20}, {12.6, 13.6}, {18, 13.4}}));
+        } else if (n == "hand") {
+            // Open hand: four fingers, thumb and palm
+            QPainterPath path;
+            path.moveTo(7, 13);
+            path.lineTo(7, 7.5);
+            path.arcTo(QRectF(7, 6, 3, 3), 180, -180);
+            path.lineTo(10, 12);
+            path.lineTo(10, 5);
+            path.arcTo(QRectF(10, 3.5, 3, 3), 180, -180);
+            path.lineTo(13, 12);
+            path.lineTo(13, 5.5);
+            path.arcTo(QRectF(13, 4, 3, 3), 180, -180);
+            path.lineTo(16, 12.5);
+            path.lineTo(16, 8);
+            path.arcTo(QRectF(16, 6.5, 3, 3), 180, -180);
+            path.lineTo(19, 15);
+            path.cubicTo(19, 19, 16.5, 21, 13, 21);
+            path.lineTo(11.5, 21);
+            path.cubicTo(9, 21, 8, 19.5, 6.5, 17.5);
+            path.lineTo(3.8, 13.8);
+            path.cubicTo(3, 12.6, 4.6, 11.2, 5.8, 12.2);
+            path.lineTo(7, 13.5);
+            p.drawPath(path);
         } else if (n == "close") {
             p.drawLine(QPointF(6, 6), QPointF(18, 18));
             p.drawLine(QPointF(18, 6), QPointF(6, 18));

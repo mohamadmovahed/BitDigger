@@ -17,7 +17,7 @@ QColor accentColor();
 
 /// Line icon drawn in the current text color (accent when checked), sharp at any size.
 /// Names: open, save, search, strings, next, previous, bookmark, field, sort, unsort, inspector, console, goto,
-/// lsb, invert, zoom-in, zoom-out, tools, close.
+/// lsb, invert, zoom-in, zoom-out, tools, close, copy, select, hand.
 QIcon lineIcon(const QString& name);
 
 /// The application icon (bit grid with a search lens).

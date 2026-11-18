@@ -13,6 +13,7 @@
 
 #include <QApplication>
 #include <QImage>
+#include <QMouseEvent>
 #include <QFile>
 #include <QSettings>
 #include <QSignalSpy>
@@ -372,6 +373,59 @@ TEST_CASE("ToolDialog builds editors from parameter definitions", "[gui][plugins
     CHECK(v.integer("phase", -1) == 0);
     CHECK(v.integer("invalid", -1) == 0);
     CHECK_FALSE(dialog.selectionOnly());
+}
+
+TEST_CASE("Hand tool moves the view without changing the selection", "[gui][hand]") {
+    BitView view;
+    view.resize(800, 400);
+    view.setSource(pattern(1 << 16));
+    view.setFormat(DisplayFormat::Hex);
+    view.setRowBits(64);
+    view.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&view));
+    view.goTo(80);
+    const BitPos cursor = view.cursor();
+    const int line = view.fontMetrics().height();
+
+    // Hand tool: dragging up by 10 lines scrolls down by about 10 rows.
+    view.setInteraction(BitView::Interaction::Hand);
+    QWidget* vp = view.viewport();
+    QTest::mousePress(vp, Qt::LeftButton, {}, QPoint(300, 300));
+    for (int i = 1; i <= 10; ++i) {
+        QMouseEvent move(QEvent::MouseMove, QPointF(300, 300 - i * line), vp->mapToGlobal(QPointF(300, 300 - i * line)),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(vp, &move);
+    }
+    QTest::mouseRelease(vp, Qt::LeftButton, {}, QPoint(300, 300 - 10 * line), 500); // late release: no glide
+    CHECK(view.topRow() >= 9);
+    CHECK(view.topRow() <= 11);
+    CHECK(view.cursor() == cursor);
+
+    // Select tool again: a click moves the cursor.
+    view.setInteraction(BitView::Interaction::Select);
+    QTest::mouseClick(vp, Qt::LeftButton, {}, QPoint(300, 5));
+    CHECK(view.cursor() != cursor);
+
+    // Space held = temporary hand; dragging down scrolls back up.
+    const auto top = view.topRow();
+    const BitPos c2 = view.cursor();
+    QTest::keyPress(&view, Qt::Key_Space);
+    QTest::mousePress(vp, Qt::LeftButton, {}, QPoint(300, 100));
+    QMouseEvent move(QEvent::MouseMove, QPointF(300, 100 + 5 * line), vp->mapToGlobal(QPointF(300, 100 + 5 * line)),
+                     Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(vp, &move);
+    QTest::mouseRelease(vp, Qt::LeftButton, {}, QPoint(300, 100 + 5 * line), 500);
+    QTest::keyRelease(&view, Qt::Key_Space);
+    CHECK(view.topRow() + 5 == top);
+    CHECK(view.cursor() == c2);
+
+    // Middle button pans with the select tool too.
+    QTest::mousePress(vp, Qt::MiddleButton, {}, QPoint(300, 300));
+    QMouseEvent middle(QEvent::MouseMove, QPointF(300, 300 - 3 * line), vp->mapToGlobal(QPointF(300, 300 - 3 * line)),
+                       Qt::NoButton, Qt::MiddleButton, Qt::NoModifier);
+    QApplication::sendEvent(vp, &middle);
+    QTest::mouseRelease(vp, Qt::MiddleButton, {}, QPoint(300, 300 - 3 * line), 500);
+    CHECK(view.topRow() == top - 5 + 3);
 }
 
 int main(int argc, char* argv[]) {

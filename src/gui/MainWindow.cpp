@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/MainWindow.h"
 
+#include "core/Export.h"
 #include "core/FileSource.h"
 #include "gui/BitView.h"
 #include "gui/BookmarkPanel.h"
@@ -176,7 +177,24 @@ void MainWindow::createActions() {
 
     // Edit
     QMenu* edit = menuBar()->addMenu(tr("&Edit"));
-    edit->addAction(tr("&Copy"), QKeySequence::Copy, this, &MainWindow::copySelection);
+    m_act["copy"] = edit->addAction(tr("&Copy"), QKeySequence::Copy, this, &MainWindow::copySelection);
+    QMenu* copyAs = createCopyMenu(edit);
+    copyAs->setTitle(tr("Copy &As"));
+    edit->addMenu(copyAs);
+    edit->addSeparator();
+    auto* modes = new QActionGroup(this);
+    m_act["select"] = edit->addAction(tr("&Select Tool"), QKeySequence(tr("V")), this,
+                                      [this] { m_view->setInteraction(BitView::Interaction::Select); });
+    m_act["hand"] = edit->addAction(tr("&Hand Tool (drag to move)"), QKeySequence(tr("H")), this,
+                                    [this] { m_view->setInteraction(BitView::Interaction::Hand); });
+    for (const char* name : {"select", "hand"}) {
+        m_act[name]->setCheckable(true);
+        modes->addAction(m_act[name]);
+    }
+    m_act["select"]->setChecked(true);
+    m_act["select"]->setToolTip(tr("Select tool: drag to select bits  (V)"));
+    m_act["hand"]->setToolTip(tr("Hand tool: drag to move the view  (H)\nTip: hold Space or drag with the middle button "
+                                 "to move the view with any tool"));
     m_act["goto"] = edit->addAction(tr("&Go to Offset..."), QKeySequence(tr("Ctrl+G")), this, &MainWindow::goToDialog);
     edit->addSeparator();
     m_act["bookmark"] = edit->addAction(tr("Add &Bookmark"), QKeySequence(tr("Ctrl+B")), this, &MainWindow::addBookmark);
@@ -308,6 +326,18 @@ void MainWindow::createToolBar() {
     add("open");
     add("save");
     main->addSeparator();
+    main->addAction(m_act.at("select"));
+    main->addAction(m_act.at("hand"));
+    main->addSeparator();
+    // Copy with a dropdown of formats
+    auto* copyButton = new QToolButton(main);
+    copyButton->setDefaultAction(m_act.at("copy"));
+    copyButton->setMenu(createCopyMenu(copyButton));
+    copyButton->setPopupMode(QToolButton::MenuButtonPopup);
+    copyButton->setToolTip(tr("Copy the selection as shown  (%1)\nArrow: copy as binary, hex, C array, Base64, "
+                              "offset or image")
+                               .arg(QKeySequence(QKeySequence::Copy).toString(QKeySequence::NativeText)));
+    main->addWidget(copyButton);
     add("goto");
     add("search");
     add("strings");
@@ -950,6 +980,73 @@ void MainWindow::copySelection() {
         QApplication::clipboard()->setText(text);
         statusBar()->showMessage(tr("Copied %1 characters").arg(text.size()), 2000);
     }
+}
+
+QMenu* MainWindow::createCopyMenu(QWidget* parent) {
+    auto* menu = new QMenu(parent);
+    const std::pair<CopyFormat, QString> items[] = {
+        {CopyFormat::Displayed, tr("As Shown")},
+        {CopyFormat::Binary, tr("Binary (0101...)")},
+        {CopyFormat::Hex, tr("Hex Bytes")},
+        {CopyFormat::CArray, tr("C Array")},
+        {CopyFormat::Base64, tr("Base64")},
+        {CopyFormat::Offset, tr("Cursor Offset")},
+        {CopyFormat::ViewImage, tr("View as Image")},
+    };
+    for (const auto& [format, label] : items) {
+        if (format == CopyFormat::Offset) {
+            menu->addSeparator();
+        }
+        menu->addAction(label, this, [this, f = format] { copyAs(f); });
+    }
+    return menu;
+}
+
+void MainWindow::copyAs(CopyFormat format) {
+    if (!m_source || m_source->bitSize() == 0) {
+        return;
+    }
+    constexpr std::size_t kMaxChars = 64u << 20; // keep the clipboard reasonable
+    const BitPos s = m_view->selectionStart();
+    const std::uint64_t bits = m_view->selectionEnd() - s;
+    bool truncated = false;
+    std::string text;
+    switch (format) {
+    case CopyFormat::Displayed:
+        copySelection();
+        return;
+    case CopyFormat::Binary:
+        text = bitsAsBinary(*m_source, s, bits, kMaxChars, &truncated);
+        break;
+    case CopyFormat::Hex:
+        text = bitsAsHex(*m_source, s, bits, kMaxChars, &truncated);
+        break;
+    case CopyFormat::CArray:
+        text = bitsAsCArray(*m_source, s, bits, kMaxChars, &truncated);
+        break;
+    case CopyFormat::Base64:
+        text = bitsAsBase64(*m_source, s, bits, kMaxChars, &truncated);
+        break;
+    case CopyFormat::Offset: {
+        const BitPos c = m_view->cursor();
+        QApplication::clipboard()->setText(QStringLiteral("0x") + QString::fromStdString(formatByteBitHex(c)));
+        statusBar()->showMessage(tr("Copied offset 0x%1 (bit %2)").arg(QString::fromStdString(formatByteBitHex(c))).arg(c), 3000);
+        return;
+    }
+    case CopyFormat::ViewImage:
+        QApplication::clipboard()->setImage(m_view->grab().toImage());
+        statusBar()->showMessage(tr("Copied the view as an image"), 3000);
+        return;
+    }
+    QApplication::clipboard()->setText(QString::fromStdString(text));
+    QString message = tr("Copied %L1 bits (%L2 characters)").arg(bits).arg(text.size());
+    if (truncated) {
+        message += tr(" — cut at 64 MB");
+    }
+    if (bits % 8 && format != CopyFormat::Binary) {
+        message += tr("; the last byte is padded with zero bits");
+    }
+    statusBar()->showMessage(message, 5000);
 }
 
 void MainWindow::about() {
@@ -1847,7 +1944,11 @@ void MainWindow::showFileOrder() {
 void MainWindow::showContextMenu(const QPoint& globalPos) {
     QMenu menu(this);
     const bool data = m_source && m_source->bitSize() > 0;
-    menu.addAction(tr("Copy"), QKeySequence::Copy, this, &MainWindow::copySelection)->setEnabled(data);
+    menu.addAction(lineIcon("copy"), tr("Copy"), QKeySequence::Copy, this, &MainWindow::copySelection)->setEnabled(data);
+    QMenu* copyAs = createCopyMenu(&menu);
+    copyAs->setTitle(tr("Copy As"));
+    copyAs->setEnabled(data);
+    menu.addMenu(copyAs);
     menu.addSeparator();
     menu.addAction(tr("Add Bookmark"), QKeySequence(tr("Ctrl+B")), this, &MainWindow::addBookmark)->setEnabled(data);
     menu.addAction(tr("Add Field from Selection"), QKeySequence(tr("Ctrl+D")), this, &MainWindow::addFieldFromSelection)

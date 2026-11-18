@@ -73,7 +73,11 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - Column ruler, offset gutter as hex byte offset, decimal bit offset or row number.
 - Keyboard and mouse selection, click the gutter to select a row; selection length and value in the status bar.
 - Go to offset (`Ctrl+G`): decimal, hex (`0x400`, `400h`) and byte.bit (`0x400.3`).
-- Copy selection as displayed text (Image copies as 0/1), recent files, drag and drop, zoom (`Ctrl+=` / `Ctrl+-`, `Ctrl`+wheel).
+- **Copy** (`Ctrl+C`, toolbar button with a dropdown, right-click menu): as shown, binary, hex bytes, C array,
+  Base64, the cursor offset, or the view as an image.
+- **Hand tool** (`H`, toolbar): drag to move the view like a map, with a short glide on release. `V` returns to
+  the select tool; holding `Space` or dragging with the middle mouse button moves the view with any tool.
+- Recent files, drag and drop, zoom (`Ctrl+=` / `Ctrl+-`, `Ctrl`+wheel).
 
 ## Building
 

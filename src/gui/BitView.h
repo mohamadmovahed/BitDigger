@@ -102,6 +102,12 @@ public:
 
     void zoom(int steps);
 
+    /// What a left-button drag does: select bits, or move the view like grabbing a map (hand tool).
+    /// Holding Space or dragging with the middle button always moves the view.
+    enum class Interaction { Select, Hand };
+    void setInteraction(Interaction mode);
+    Interaction interaction() const { return m_interaction; }
+
     /// Moves the cursor to `pos` (snapped to its unit) and scrolls it into view.
     void goTo(BitPos pos, bool extendSelection = false);
 
@@ -131,6 +137,8 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void keyReleaseEvent(QKeyEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -182,6 +190,10 @@ private:
     void moveCursor(BitPos pos, bool extend);
     void onVerticalSlider(int value);
     void autoScroll();
+    bool handActive() const { return m_interaction == Interaction::Hand || m_spaceHand; }
+    void updateCursorShape();
+    void panBy(qreal dx, qreal dy);
+    void inertiaStep();
     void paintRuler(QPainter& painter, const QRect& rect);
     void paintFields(QPainter& p, bool overlay);
     int rulerHeight() const;
@@ -213,6 +225,15 @@ private:
     bool m_dragging = false;
     QPoint m_lastMousePos;
     QTimer m_autoScrollTimer;
+
+    Interaction m_interaction = Interaction::Select;
+    bool m_spaceHand = false;   ///< Space held: temporary hand
+    bool m_panning = false;
+    QPointF m_panLast;
+    qreal m_panRowRemainder = 0; ///< fraction of a row not scrolled yet
+    QPointF m_panVelocity;       ///< pixels per millisecond, for the glide after release
+    qint64 m_panLastTime = 0;
+    QTimer m_inertiaTimer;
 
     BcdOptions m_bcdOptions;
     BcdTable m_bcdTable = makeBcdTable(BcdOptions{});
