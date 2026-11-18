@@ -2,6 +2,7 @@
 // GUI smoke tests, run with QT_QPA_PLATFORM=offscreen.
 #include "gui/BitView.h"
 #include "gui/ProjectFile.h"
+#include "gui/ResultsPanel.h"
 
 #define CATCH_CONFIG_RUNNER
 #include <catch2/catch_session.hpp>
@@ -173,6 +174,47 @@ TEST_CASE("ProjectFile round-trips bookmarks and view state", "[gui][project]") 
     CHECK(loaded.bookmarks[0].length == 32);
     CHECK(loaded.bookmarks[0].color == QColor(Qt::red));
     CHECK(loaded.view.value("rowBits").toInt() == 296);
+}
+
+TEST_CASE("ResultsPanel shows, filters, sorts and navigates string hits", "[gui][results]") {
+    std::string text = "\x01" "alpha" "\x02" "beta" "\x03" "gamma" "\x04" "delta" "\x05";
+    auto src = std::make_shared<MemorySource>(std::vector<std::uint8_t>(text.begin(), text.end()));
+    auto set = std::make_shared<ResultSet>();
+    set->type = ResultSet::Type::Strings;
+    set->source = src;
+    set->title = "strings";
+    JobControl control;
+    findStrings(*src, set->strings, *set->store, control);
+    set->running = false;
+    REQUIRE(set->store->size() == 4);
+
+    ResultsPanel panel;
+    ResultsTab* tab = panel.addResultSet(set);
+    ResultsModel* model = tab->model();
+    CHECK(model->rowCount() == 4);
+    CHECK(model->data(model->index(0, ResultsModel::TextColumn), Qt::DisplayRole).toString() == "alpha");
+    CHECK(model->data(model->index(1, ResultsModel::OffsetColumn), Qt::DisplayRole).toString() == "0x7");
+
+    model->sort(ResultsModel::TextColumn, Qt::AscendingOrder);
+    CHECK(model->data(model->index(0, ResultsModel::TextColumn), Qt::DisplayRole).toString() == "alpha");
+    CHECK(model->data(model->index(1, ResultsModel::TextColumn), Qt::DisplayRole).toString() == "beta");
+    CHECK(model->data(model->index(2, ResultsModel::TextColumn), Qt::DisplayRole).toString() == "delta");
+
+    REQUIRE(model->setFilter("TA"));
+    CHECK(model->rowCount() == 2); // beta, delta
+    REQUIRE(model->setFilter(""));
+    CHECK(model->rowCount() == 4);
+
+    std::vector<BitView::Mark> marks;
+    panel.provideMarks(0, 8 * 12, marks);
+    CHECK(marks.size() == 2); // alpha (bits 8..48) and beta (56..88)
+
+    auto next = panel.neighbour(8, 1);
+    REQUIRE(next);
+    CHECK(next->pos == 7 * 8);
+    auto prev = panel.neighbour(8, -1);
+    REQUIRE(prev);
+    CHECK(prev->pos == set->store->at(3).pos); // wraps to the last hit
 }
 
 int main(int argc, char* argv[]) {

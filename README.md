@@ -7,7 +7,7 @@ BitDigger memory-maps files of any size (tested with 100 GB) and shows them as a
 of any number of bits — useful for finding frame structure in captured bit streams.
 Search, sort, BCD, descramblers, Viterbi decoding and a plugin system are planned; see [docs/PLAN.md](docs/PLAN.md).
 
-## Current features (milestones 0–2)
+## Current features (milestones 0–3)
 
 - Opens files of any size instantly (read-only memory mapping, 64-bit offsets throughout).
 - One display format at a time: **Image, Binary, Hex, Octal, ASCII, BCD** (`Ctrl+1` … `Ctrl+6`).
@@ -25,6 +25,13 @@ Search, sort, BCD, descramblers, Viterbi decoding and a plugin system are planne
 - **Bookmarks** (`Ctrl+B` adds the selection, `F2` / `Shift+F2` next/previous) with editable names and colors,
   marked in the view. Saved with the view settings to `<file>.bitdigger` next to the data file (or in the
   application data folder when that folder is read-only). Nothing is written until you add a bookmark.
+- **Find Strings** (`Ctrl+Shift+F`): lists every run of readable ASCII (8-bit or UTF-16 LE/BE, MSB or LSB
+  first) and/or valid BCD / TBCD digits, with a minimum length, starting at byte, nibble or any bit position.
+- **Find Pattern** (`Ctrl+F`): hex with `?` wildcards, binary with `x` don't-care bits, text (optionally
+  case-insensitive) or BCD digits; any bit alignment, allowed bit errors, inverted matches.
+- Searches run in the background on all cores with progress and cancel. Results appear in the **Results** panel
+  (`Ctrl+R`): one tab per search, millions of rows (kept on disk), filter by text, sort, export to CSV,
+  highlighted in the view; `F3` / `Shift+F3` jump to the next / previous result.
 - Grouping (space every N bits) and bit shift (start rows at any bit) for frame alignment.
 - Column ruler, offset gutter as hex byte offset, decimal bit offset or row number.
 - Keyboard and mouse selection, click the gutter to select a row; selection length and value in the status bar.

@@ -8,6 +8,12 @@ add_library(bitdigger_core STATIC
     Offsets.h Offsets.cpp
     Bcd.h Bcd.cpp
     Inspector.h Inspector.cpp
+    ResultStore.h ResultStore.cpp
+    Job.h Job.cpp
+    Search.h StringFinder.cpp PatternSearch.cpp
 )
 target_include_directories(bitdigger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(bitdigger_core PUBLIC cxx_std_20)
+
+find_package(Threads REQUIRED)
+target_link_libraries(bitdigger_core PUBLIC Threads::Threads)

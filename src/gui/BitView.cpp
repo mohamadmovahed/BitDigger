@@ -170,6 +170,11 @@ void BitView::setMarks(std::vector<Mark> marks) {
     viewport()->update();
 }
 
+void BitView::setMarkProvider(MarkProvider provider) {
+    m_markProvider = std::move(provider);
+    viewport()->update();
+}
+
 void BitView::selectRange(BitPos start, std::uint64_t length) {
     if (m_geometry.rowCount() == 0) {
         return;
@@ -803,19 +808,30 @@ void BitView::paintTextRows(QPainter& p, std::uint64_t firstCol, std::uint64_t l
 }
 
 void BitView::paintMarks(QPainter& p) {
-    if (m_marks.empty()) {
-        return;
-    }
     const std::uint64_t rows = m_geometry.rowCount();
     const std::uint64_t lines = std::min<std::uint64_t>(visibleRows() + 1, rows - m_topRow);
     const BitPos visStart = m_geometry.rowStart(m_topRow);
     const BitPos visEnd = m_geometry.rowStart(m_topRow + lines);
+    m_providedMarks.clear();
+    if (m_markProvider) {
+        m_markProvider(visStart, visEnd, m_providedMarks);
+    }
+    for (const std::vector<Mark>* list : {&m_providedMarks, &m_marks}) {
+        paintMarkList(p, *list, visStart, visEnd, lines);
+    }
+}
+
+void BitView::paintMarkList(QPainter& p, const std::vector<Mark>& marks, BitPos visStart, BitPos visEnd,
+                            std::uint64_t lines) {
+    if (marks.empty()) {
+        return;
+    }
     const RowLayout lay = layout();
     const unsigned ub = lay.unitBits;
     const qreal xData = gutterWidth() + kPad - horizontalScrollBar()->value();
     const bool image = m_format == DisplayFormat::Image;
 
-    for (const Mark& mark : m_marks) {
+    for (const Mark& mark : marks) {
         if (mark.start >= visEnd) {
             break; // sorted by start
         }
@@ -836,9 +852,9 @@ void BitView::paintMarks(QPainter& p) {
             const qreal x0 = xData + columnX(lay.columnOfUnit(s0));
             const qreal x1 = xData + columnX(lay.columnOfUnit(s1) + 1);
             const qreal y = static_cast<qreal>(row - m_topRow) * m_lineHeight;
-            if (image) {
+            if (image || mark.fill) {
                 QColor c = mark.color;
-                c.setAlpha(110);
+                c.setAlpha(image ? 110 : 80);
                 p.fillRect(QRectF(x0, y, x1 - x0, m_lineHeight), c);
             } else {
                 p.fillRect(QRectF(x0, y + m_lineHeight - 2, x1 - x0, 2), mark.color);
@@ -846,7 +862,7 @@ void BitView::paintMarks(QPainter& p) {
         }
         // Gutter marker on the row where the mark starts.
         const std::uint64_t startRow = m_geometry.rowOf(mark.start);
-        if (startRow >= m_topRow && startRow < m_topRow + lines) {
+        if (!mark.fill && startRow >= m_topRow && startRow < m_topRow + lines) {
             p.save();
             p.setClipping(false);
             const int y = static_cast<int>(startRow - m_topRow) * m_lineHeight;

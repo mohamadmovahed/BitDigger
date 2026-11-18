@@ -13,6 +13,7 @@
 
 class QPainter;
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -65,8 +66,14 @@ public:
         BitPos start = 0;
         std::uint64_t length = 0;
         QColor color;
+        bool fill = false; ///< translucent fill (search hits) instead of an underline (bookmarks)
     };
     void setMarks(std::vector<Mark> marks);
+
+    /// Supplies extra marks for the visible bit range [from, to), e.g. search hits from a large result set.
+    using MarkProvider = std::function<void(BitPos from, BitPos to, std::vector<Mark>& out)>;
+    void setMarkProvider(MarkProvider provider);
+    void refreshMarks() { viewport()->update(); }
 
     /// Selects [start, start + length) and scrolls it into view.
     void selectRange(BitPos start, std::uint64_t length);
@@ -127,6 +134,8 @@ private:
     void paintSelection(QPainter& p, bool translucent);
     void paintCursor(QPainter& p);
     void paintMarks(QPainter& p);
+    void paintMarkList(QPainter& p, const std::vector<Mark>& marks, BitPos visStart, BitPos visEnd,
+                       std::uint64_t lines);
 
     /// TBCD display: units are shown swapped in pairs within a row. Maps an actual unit index to its displayed
     /// index and back (the mapping is its own inverse).
@@ -168,6 +177,8 @@ private:
     BcdOptions m_bcdOptions;
     BcdTable m_bcdTable = makeBcdTable(BcdOptions{});
     std::vector<Mark> m_marks;
+    MarkProvider m_markProvider;
+    std::vector<Mark> m_providedMarks;
 
     unsigned m_pixelBits = 1;
     int m_pixelSize = 2;

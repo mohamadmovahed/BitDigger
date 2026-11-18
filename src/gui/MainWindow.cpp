@@ -7,6 +7,8 @@
 #include "gui/GotoDialog.h"
 #include "gui/InspectorPanel.h"
 #include "gui/ProjectFile.h"
+#include "gui/ResultsPanel.h"
+#include "gui/SearchDialogs.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -28,11 +30,15 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QProgressBar>
+#include <QTimer>
+#include <QToolButton>
 #include <QSettings>
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QToolBar>
 
+#include <chrono>
 #include <filesystem>
 
 namespace bd {
@@ -108,6 +114,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     updateStatus();
 }
 
+MainWindow::~MainWindow() {
+    if (m_job) {
+        m_job->control.cancel();
+    }
+    if (m_jobThread.joinable()) {
+        m_jobThread.join();
+    }
+}
+
 // ---- UI construction ----------------------------------------------------------------------------
 
 void MainWindow::createActions() {
@@ -128,6 +143,18 @@ void MainWindow::createActions() {
     edit->addAction(tr("&Next Bookmark"), QKeySequence(Qt::Key_F2), this, [this] { jumpToBookmark(1); });
     edit->addAction(tr("&Previous Bookmark"), QKeySequence(Qt::SHIFT | Qt::Key_F2), this,
                     [this] { jumpToBookmark(-1); });
+
+    // Search
+    QMenu* search = menuBar()->addMenu(tr("&Search"));
+    search->addAction(tr("Find &Pattern..."), QKeySequence::Find, this, &MainWindow::findPattern);
+    search->addAction(tr("Find &Strings (ASCII / BCD)..."), QKeySequence(tr("Ctrl+Shift+F")), this,
+                      &MainWindow::findStrings);
+    search->addSeparator();
+    search->addAction(tr("&Next Result"), QKeySequence(Qt::Key_F3), this, [this] { jumpToResult(1); });
+    search->addAction(tr("P&revious Result"), QKeySequence(Qt::SHIFT | Qt::Key_F3), this,
+                      [this] { jumpToResult(-1); });
+    search->addSeparator();
+    search->addAction(tr("&Cancel Search"), this, &MainWindow::cancelJob);
 
     // View
     QMenu* view = menuBar()->addMenu(tr("&View"));
@@ -314,6 +341,23 @@ void MainWindow::createDocks() {
     m_bookmarkDock->setWidget(m_bookmarkPanel);
     addDockWidget(Qt::RightDockWidgetArea, m_bookmarkDock);
 
+    m_results = new ResultsPanel(this);
+    m_resultsDock = new QDockWidget(tr("Results"), this);
+    m_resultsDock->setObjectName("resultsDock");
+    m_resultsDock->setWidget(m_results);
+    addDockWidget(Qt::BottomDockWidgetArea, m_resultsDock);
+    m_resultsDock->hide();
+    m_view->setMarkProvider([this](BitPos from, BitPos to, std::vector<BitView::Mark>& out) {
+        m_results->provideMarks(from, to, out);
+    });
+    connect(m_results, &ResultsPanel::marksChanged, m_view, &BitView::refreshMarks);
+    connect(m_results, &ResultsPanel::hitActivated, this, [this](BitPos pos, std::uint64_t bits) {
+        m_view->selectRange(pos, bits);
+    });
+    connect(m_results, &ResultsPanel::cancelRequested, this, [this](const std::shared_ptr<ResultSet>& set) {
+        set->control.cancel();
+    });
+
     connect(m_inspectorDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
         if (visible) {
             updateInspector();
@@ -336,6 +380,9 @@ void MainWindow::createDocks() {
             inspector->setShortcut(QKeySequence(tr("Ctrl+I")));
             menu->addAction(inspector);
             menu->addAction(m_bookmarkDock->toggleViewAction());
+            QAction* results = m_resultsDock->toggleViewAction();
+            results->setShortcut(QKeySequence(tr("Ctrl+R")));
+            menu->addAction(results);
         }
     }
 }
@@ -350,6 +397,21 @@ void MainWindow::createStatusBar() {
     statusBar()->addWidget(m_statusSelection);
     statusBar()->addWidget(m_statusValue, 1);
     statusBar()->addPermanentWidget(m_statusSize);
+    m_jobProgress = new QProgressBar(this);
+    m_jobProgress->setRange(0, 1000);
+    m_jobProgress->setMaximumWidth(180);
+    m_jobProgress->setFormat(tr("Searching %p%"));
+    m_jobCancel = new QToolButton(this);
+    m_jobCancel->setText(tr("Cancel"));
+    m_jobCancel->setAutoRaise(true);
+    statusBar()->addPermanentWidget(m_jobProgress);
+    statusBar()->addPermanentWidget(m_jobCancel);
+    m_jobProgress->hide();
+    m_jobCancel->hide();
+    connect(m_jobCancel, &QToolButton::clicked, this, &MainWindow::cancelJob);
+    m_jobTimer = new QTimer(this);
+    m_jobTimer->setInterval(200);
+    connect(m_jobTimer, &QTimer::timeout, this, &MainWindow::onJobTick);
 }
 
 // ---- settings -----------------------------------------------------------------------------------
@@ -867,6 +929,155 @@ void MainWindow::loadProject() {
     m_restoringProject = false;
     updateMarks();
     updateInspector();
+}
+
+// ---- searches -----------------------------------------------------------------------------------
+
+namespace {
+SearchScope scopeOf(const BitView* view) {
+    SearchScope scope;
+    const BitPos s = view->selectionStart();
+    const BitPos e = view->selectionEnd();
+    if (e - s > view->viewUnitBits()) { // more than the cursor unit selected
+        scope.selectionStart = s;
+        scope.selectionEnd = e;
+    }
+    return scope;
+}
+
+QColor hitColor(int index) {
+    static const QColor kColors[] = {QColor(255, 196, 0), QColor(0, 200, 255), QColor(255, 90, 200),
+                                     QColor(120, 220, 60)};
+    return kColors[index % 4];
+}
+
+QString shortTitle(const QString& s) {
+    return s.size() > 32 ? s.left(30) + QStringLiteral("…") : s;
+}
+} // namespace
+
+bool MainWindow::jobRunning() const {
+    return m_job != nullptr;
+}
+
+void MainWindow::findStrings() {
+    if (!m_source || m_source->bitSize() == 0) {
+        return;
+    }
+    if (jobRunning()) {
+        statusBar()->showMessage(tr("A search is already running"), 3000);
+        return;
+    }
+    StringFinderDialog dialog(scopeOf(m_view), m_view->bcdOptions(), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    auto set = std::make_shared<ResultSet>();
+    set->type = ResultSet::Type::Strings;
+    set->strings = dialog.options();
+    set->description = dialog.summary();
+    set->title = shortTitle(set->description);
+    const StringFinderOptions options = set->strings;
+    startJob(set, [set, options](JobControl& control) { return bd::findStrings(*set->source, options, *set->store, control); });
+}
+
+void MainWindow::findPattern() {
+    if (!m_source || m_source->bitSize() == 0) {
+        return;
+    }
+    if (jobRunning()) {
+        statusBar()->showMessage(tr("A search is already running"), 3000);
+        return;
+    }
+    PatternSearchDialog dialog(scopeOf(m_view), m_view->bcdOptions(), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    auto set = std::make_shared<ResultSet>();
+    set->type = ResultSet::Type::Pattern;
+    set->description = dialog.summary();
+    set->title = shortTitle(dialog.patternText());
+    const PatternSearchOptions options = dialog.options();
+    startJob(set, [set, options](JobControl& control) { return searchPattern(*set->source, options, *set->store, control); });
+}
+
+void MainWindow::startJob(std::shared_ptr<ResultSet> set, std::function<JobResult(JobControl&)> run) {
+    if (m_jobThread.joinable()) {
+        m_jobThread.join();
+    }
+    set->source = m_source; // searched as displayed (bit order / inversion applied)
+    set->color = hitColor(m_searchCount++);
+    set->running = true;
+    m_job = set;
+    m_results->addResultSet(set);
+    m_resultsDock->show();
+    m_resultsDock->raise();
+    m_jobProgress->setValue(0);
+    m_jobProgress->show();
+    m_jobCancel->show();
+    m_jobTimer->start();
+
+    m_jobThread = std::thread([this, set, run = std::move(run)] {
+        const auto t0 = std::chrono::steady_clock::now();
+        JobResult result;
+        try {
+            result = run(set->control);
+        } catch (const std::exception& e) {
+            result.error = e.what();
+        }
+        set->seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        set->result = result;
+        QMetaObject::invokeMethod(this, &MainWindow::onJobFinished, Qt::QueuedConnection);
+    });
+}
+
+void MainWindow::onJobTick() {
+    if (!m_job) {
+        return;
+    }
+    m_jobProgress->setValue(static_cast<int>(m_job->control.fraction() * 1000));
+    m_results->refreshRunning();
+    m_view->refreshMarks();
+}
+
+void MainWindow::onJobFinished() {
+    if (m_jobThread.joinable()) {
+        m_jobThread.join();
+    }
+    m_jobTimer->stop();
+    m_jobProgress->hide();
+    m_jobCancel->hide();
+    if (m_job) {
+        m_job->running = false;
+        const QLocale loc;
+        const QString count = loc.toString(static_cast<qulonglong>(m_job->store->size()));
+        if (!m_job->result.error.empty()) {
+            QMessageBox::warning(this, tr("Search"), QString::fromStdString(m_job->result.error));
+        }
+        statusBar()->showMessage(m_job->result.cancelled ? tr("Search cancelled, %1 results").arg(count)
+                                                         : tr("Search finished: %1 results in %2 s")
+                                                               .arg(count)
+                                                               .arg(m_job->seconds, 0, 'f', 1),
+                                 5000);
+        m_job.reset();
+    }
+    m_results->refreshRunning();
+    m_view->refreshMarks();
+}
+
+void MainWindow::cancelJob() {
+    if (m_job) {
+        m_job->control.cancel();
+    }
+}
+
+void MainWindow::jumpToResult(int direction) {
+    const auto hit = m_results->neighbour(m_view->selectionStart(), direction);
+    if (!hit) {
+        statusBar()->showMessage(tr("No search results"), 2000);
+        return;
+    }
+    m_view->selectRange(hit->pos, hit->bits);
 }
 
 } // namespace bd

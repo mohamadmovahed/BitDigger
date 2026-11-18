@@ -8,7 +8,9 @@
 #include <QJsonObject>
 #include <QMainWindow>
 
+#include <functional>
 #include <map>
+#include <thread>
 #include <memory>
 
 class QAction;
@@ -17,6 +19,9 @@ class QCheckBox;
 class QComboBox;
 class QDockWidget;
 class QLineEdit;
+class QProgressBar;
+class QTimer;
+class QToolButton;
 class QLabel;
 class QMenu;
 class QSpinBox;
@@ -27,12 +32,17 @@ class BitView;
 class BookmarkModel;
 class BookmarkPanel;
 class InspectorPanel;
+class ResultsPanel;
+struct ResultSet;
+struct JobResult;
+class JobControl;
 struct Bookmark;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(QWidget* parent = nullptr);
+    ~MainWindow() override;
 
     bool openFile(const QString& path);
     BitView* view() const { return m_view; }
@@ -81,6 +91,16 @@ private:
     void loadProject();
     QJsonObject viewState() const;
     void applyViewState(const QJsonObject& state);
+
+    // Searches (one background job at a time)
+    void findStrings();
+    void findPattern();
+    void startJob(std::shared_ptr<ResultSet> set, std::function<JobResult(JobControl&)> run);
+    void onJobTick();
+    void onJobFinished();
+    void cancelJob();
+    bool jobRunning() const;
+    void jumpToResult(int direction);
     void updateStatus();
     void addRecentFile(const QString& path);
     void updateRecentMenu();
@@ -120,6 +140,15 @@ private:
     BookmarkPanel* m_bookmarkPanel = nullptr;
     QDockWidget* m_bookmarkDock = nullptr;
     bool m_restoringProject = false;
+
+    ResultsPanel* m_results = nullptr;
+    QDockWidget* m_resultsDock = nullptr;
+    std::shared_ptr<ResultSet> m_job;
+    std::thread m_jobThread;
+    QTimer* m_jobTimer = nullptr;
+    QProgressBar* m_jobProgress = nullptr;
+    QToolButton* m_jobCancel = nullptr;
+    int m_searchCount = 0;
     QActionGroup* m_formatActions = nullptr;
     QActionGroup* m_offsetActions = nullptr;
     QMenu* m_recentMenu = nullptr;
