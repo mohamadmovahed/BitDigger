@@ -354,7 +354,7 @@ void MainWindow::createDocks() {
     connect(m_results, &ResultsPanel::hitActivated, this, [this](BitPos pos, std::uint64_t bits) {
         m_view->selectRange(pos, bits);
     });
-    connect(m_results, &ResultsPanel::cancelRequested, this, [this](const std::shared_ptr<ResultSet>& set) {
+    connect(m_results, &ResultsPanel::cancelRequested, this, [](const std::shared_ptr<ResultSet>& set) {
         set->control.cancel();
     });
 
