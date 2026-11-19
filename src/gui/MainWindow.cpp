@@ -12,6 +12,7 @@
 #include "gui/FieldPanel.h"
 #include "gui/GotoDialog.h"
 #include "gui/InspectorPanel.h"
+#include "gui/PacketPanel.h"
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
 #include "gui/SearchDialogs.h"
@@ -530,8 +531,24 @@ void MainWindow::createDocks() {
     m_fieldDock->setObjectName("fieldDock");
     m_fieldDock->setWidget(m_fieldPanel);
     addDockWidget(Qt::RightDockWidgetArea, m_fieldDock);
-    tabifyDockWidget(m_bookmarkDock, m_fieldDock); // Bookmarks and Fields share one area as tabs
+    m_packetPanel = new PacketPanel(this);
+    m_packetDock = new QDockWidget(tr("Packet"), this);
+    m_packetDock->setObjectName("packetDock");
+    m_packetDock->setWidget(m_packetPanel);
+    addDockWidget(Qt::RightDockWidgetArea, m_packetDock);
+    tabifyDockWidget(m_bookmarkDock, m_fieldDock); // Bookmarks, Fields and Packet share one area as tabs
+    tabifyDockWidget(m_fieldDock, m_packetDock);
     m_fieldDock->raise();
+    connect(m_packetPanel, &PacketPanel::selectBits, this, [this](BitPos start, std::uint64_t bits) {
+        m_view->setSelectionMode(SelectionMode::Linear);
+        m_view->selectRange(start, bits);
+    });
+    connect(m_packetPanel, &PacketPanel::settingsChanged, this, &MainWindow::updatePacketPanel);
+    connect(m_packetDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (visible) {
+            updatePacketPanel();
+        }
+    });
     connect(m_fieldPanel, &FieldPanel::fieldsChanged, this, [this] {
         updateFieldMarks();
         if (!m_restoringProject) {
@@ -551,6 +568,7 @@ void MainWindow::createDocks() {
     });
     connect(m_view, &BitView::contextMenuRequested, this, &MainWindow::showContextMenu);
     connect(m_view, &BitView::cursorChanged, this, &MainWindow::updateFieldValues);
+    connect(m_view, &BitView::cursorChanged, this, &MainWindow::updatePacketPanel);
     connect(m_view, &BitView::rowOrderChanged, this, [this] {
         const bool sorted = m_view->rowOrder() != nullptr;
         m_sortStatus->setVisible(sorted);
@@ -619,6 +637,7 @@ void MainWindow::createDocks() {
             menu->addAction(inspector);
             menu->addAction(m_bookmarkDock->toggleViewAction());
             menu->addAction(m_fieldDock->toggleViewAction());
+            menu->addAction(m_packetDock->toggleViewAction());
             m_inspectorDock->toggleViewAction()->setIcon(lineIcon("inspector"));
             m_bookmarkDock->toggleViewAction()->setIcon(lineIcon("bookmark"));
             m_fieldDock->toggleViewAction()->setIcon(lineIcon("field"));
@@ -1350,6 +1369,17 @@ void MainWindow::applyBcdFromWidgets() {
     m_view->setBcdOptions(o);
     m_bcdCustomTool->setVisible(m_view->format() == DisplayFormat::Bcd && o.code == BcdCode::Custom);
     updateInspector();
+}
+
+void MainWindow::updatePacketPanel() {
+    if (!m_packetPanel || !m_packetDock->isVisible() || !m_source) {
+        return;
+    }
+    const RowGeometry& g = m_view->geometry();
+    const BitPos cursor = m_view->cursor();
+    // The row containing the cursor, in file order (a sorted view shows rows in another order).
+    std::uint64_t row = g.rowOf(cursor);
+    m_packetPanel->decode(m_source.get(), g.rowStart(row), g.bitsInRow(row), cursor);
 }
 
 void MainWindow::updateInspector() {

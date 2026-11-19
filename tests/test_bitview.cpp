@@ -4,6 +4,7 @@
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
 #include "core/FrameSort.h"
+#include "core/PacketDecode.h"
 #include "gui/ToolDialog.h"
 #include "gui/ToolRegistry.h"
 
@@ -998,4 +999,306 @@ TEST_CASE("Error control tools: CRC check and finder, Reed-Solomon, Golay", "[gu
     INFO(breport);
     CHECK(breport.find("Corrected bits: 150") != std::string::npos);
     CHECK(bdec == msg);
+}
+
+namespace {
+void be16put(std::vector<std::uint8_t>& v, std::size_t at, unsigned x) {
+    v[at] = std::uint8_t(x >> 8);
+    v[at + 1] = std::uint8_t(x);
+}
+/// IPv6 + UDP with a correct checksum.
+std::vector<std::uint8_t> ipv6Udp(std::size_t payload, std::uint8_t seed) {
+    std::vector<std::uint8_t> p(40 + 8 + payload, 0);
+    p[0] = 0x60;
+    be16put(p, 4, unsigned(8 + payload));
+    p[6] = 17;
+    p[7] = 64;
+    p[8] = 0x20; p[9] = 0x01; p[23] = seed;
+    p[24] = 0xfe; p[25] = 0x80; p[39] = 1;
+    be16put(p, 40, 1000 + seed);
+    be16put(p, 42, 53);
+    be16put(p, 44, unsigned(8 + payload));
+    for (std::size_t i = 48; i < p.size(); ++i) p[i] = std::uint8_t(i * 3 + seed);
+    std::uint32_t s = onesComplementSum(p.data() + 8, 32) + unsigned(8 + payload) + 17;
+    unsigned c = ~onesComplementSum(p.data() + 40, 8 + payload, s) & 0xFFFF;
+    be16put(p, 46, c ? c : 0xFFFF);
+    return p;
+}
+std::vector<std::uint8_t> withFcs(std::vector<std::uint8_t> f) {
+    if (f.size() < 60) f.resize(60, 0);
+    std::uint32_t c = 0xFFFFFFFF;
+    for (auto b : f) {
+        c ^= b;
+        for (int k = 0; k < 8; ++k) c = (c & 1) ? (c >> 1) ^ 0xEDB88320u : c >> 1;
+    }
+    c = ~c;
+    for (int k = 0; k < 4; ++k) f.push_back(std::uint8_t(c >> (8 * k)));
+    return f;
+}
+} // namespace
+
+TEST_CASE("Network plugin: Ethernet and IPv6 search", "[gui][plugins][network]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* eth = registry.find("network.ethernet");
+    const ITool* v6 = registry.find("network.ipv6");
+    REQUIRE(eth);
+    REQUIRE(v6);
+    std::mt19937 rng(17);
+    auto noise = [&](std::size_t n) {
+        std::vector<std::uint8_t> v(n);
+        for (auto& b : v) b = std::uint8_t(rng());
+        return v;
+    };
+    const std::vector<std::uint8_t> macs = {2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2};
+    // 1: IPv4 frame (short: padded to 60), 2: VLAN + IPv6, 3: ARP, 4: IPv6 with a broken FCS.
+    std::vector<std::vector<std::uint8_t>> frames;
+    {
+        auto f = macs;
+        f.insert(f.end(), {0x08, 0x00});
+        auto ip = ipv4Packet(17, 8, 9);
+        f.insert(f.end(), ip.begin(), ip.end());
+        frames.push_back(f);
+    }
+    {
+        auto f = macs;
+        f.insert(f.end(), {0x81, 0x00, 0x00, 0x05, 0x86, 0xDD});
+        auto ip = ipv6Udp(30, 3);
+        f.insert(f.end(), ip.begin(), ip.end());
+        frames.push_back(f);
+    }
+    {
+        auto f = macs;
+        f.insert(f.end(), {0x08, 0x06, 0, 1, 8, 0, 6, 4, 0, 1});
+        for (int i = 0; i < 20; ++i) f.push_back(std::uint8_t(i));
+        frames.push_back(f);
+    }
+    std::vector<std::uint8_t> data;
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        const auto n = noise(50);
+        data.insert(data.end(), n.begin(), n.end());
+        const auto wire = withFcs(frames[i]);
+        data.insert(data.end(), wire.begin(), wire.end());
+    }
+    {
+        auto bad = withFcs(frames[1]);
+        bad[bad.size() - 1] ^= 0x40;
+        data.insert(data.end(), bad.begin(), bad.end());
+    }
+    const auto tail = noise(80);
+    data.insert(data.end(), tail.begin(), tail.end());
+
+    ParamValues e;
+    e.set("fcs", 1);
+    e.set("strip", 1);
+    e.set("max_len", 1522);
+    e.set("max", 1000);
+    const auto [rows, report] = runRegistryTool(*eth, *fromBits(bytesToBits(data)), e);
+    INFO(report);
+    CHECK(report.find("Found 3 Ethernet frames with a correct FCS") != std::string::npos);
+    std::size_t longest = 0;
+    for (auto& f : frames) longest = std::max(longest, std::max<std::size_t>(f.size(), 60));
+    std::string expected;
+    for (auto f : frames) {
+        f.resize(std::max<std::size_t>(f.size(), 60), 0); // padded on the wire
+        f.resize(longest, 0);
+        expected += bytesToBits(f);
+    }
+    CHECK(rows == expected);
+
+    // IPv6: two packets, 3 bits off byte alignment, plus one with a wrong UDP checksum.
+    auto good1 = ipv6Udp(20, 1), good2 = ipv6Udp(64, 2), bad = ipv6Udp(20, 5);
+    bad.back() ^= 1;
+    std::vector<std::uint8_t> v;
+    for (const std::vector<std::uint8_t>* p : std::initializer_list<const std::vector<std::uint8_t>*>{&good1, &bad, &good2}) {
+        const auto n = noise(33);
+        v.insert(v.end(), n.begin(), n.end());
+        v.insert(v.end(), p->begin(), p->end());
+    }
+    ParamValues p6;
+    p6.set("align", 1);
+    p6.set("checksum", 1);
+    p6.set("max", 100);
+    const auto [rows6, report6] = runRegistryTool(*v6, *fromBits("101" + bytesToBits(v)), p6);
+    INFO(report6);
+    CHECK(report6.find("Found 2 IPv6 packets") != std::string::npos);
+    CHECK(report6.find("2001::1 -> fe80::1") != std::string::npos);
+    good1.resize(good2.size(), 0);
+    CHECK(rows6 == bytesToBits(good1) + bytesToBits(good2));
+}
+
+TEST_CASE("Protocols plugin: MPEG-TS, CCSDS frames and packets, file carver", "[gui][plugins][protocols]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* ts = registry.find("protocols.mpegts");
+    const ITool* tm = registry.find("protocols.ccsds_tm");
+    const ITool* sp = registry.find("protocols.space_packets");
+    const ITool* carve = registry.find("protocols.carve");
+    REQUIRE(ts);
+    REQUIRE(tm);
+    REQUIRE(sp);
+    REQUIRE(carve);
+    std::mt19937 rng(23);
+    auto noise = [&](std::size_t n) {
+        std::vector<std::uint8_t> v(n);
+        for (auto& b : v) b = std::uint8_t(rng() & 0x3F); // never 0x47 or a signature start
+        return v;
+    };
+
+    SECTION("MPEG-TS, 5 bits off byte alignment, one continuity error") {
+        std::vector<std::uint8_t> data = noise(100), expected;
+        int cc[2] = {0, 0};
+        for (int i = 0; i < 30; ++i) {
+            std::vector<std::uint8_t> p(188, 0xFF);
+            const unsigned pid = i % 3 == 0 ? 0 : 0x100;
+            int& c = cc[pid ? 1 : 0];
+            if (i == 20) c = (c + 1) & 15; // skip one: continuity error
+            p[0] = 0x47;
+            p[1] = std::uint8_t(pid >> 8);
+            p[2] = std::uint8_t(pid);
+            p[3] = std::uint8_t(0x10 | c);
+            c = (c + 1) & 15;
+            data.insert(data.end(), p.begin(), p.end());
+            expected.insert(expected.end(), p.begin(), p.end());
+        }
+        const auto tail = noise(100);
+        data.insert(data.end(), tail.begin(), tail.end());
+        ParamValues p;
+        p.set("size", 0);
+        p.set("align", 1);
+        p.set("lock", 5);
+        p.set("max", 1000);
+        const auto [rows, report] = runRegistryTool(*ts, *fromBits("10110" + bytesToBits(data)), p);
+        INFO(report);
+        CHECK(report.find("Found 30 packets of 188 bytes in 1 run") != std::string::npos);
+        CHECK(report.find("Continuity counter errors: 1") != std::string::npos);
+        CHECK(report.find("0x0100: 20") != std::string::npos);
+        CHECK(rows == bytesToBits(expected));
+    }
+
+    SECTION("CCSDS TM frames: randomized, one inverted, ASM with a bit error") {
+        auto pn = [](std::size_t n) {
+            std::vector<std::uint8_t> out(n);
+            unsigned sr[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+            for (std::size_t i = 0; i < n * 8; ++i) {
+                const unsigned bit = sr[0], fb = sr[0] ^ sr[3] ^ sr[5] ^ sr[7];
+                for (int k = 0; k < 7; ++k) sr[k] = sr[k + 1];
+                sr[7] = fb;
+                out[i / 8] = std::uint8_t(out[i / 8] | (bit << (7 - i % 8)));
+            }
+            return out;
+        };
+        const auto seq = pn(64);
+        CHECK(seq[0] == 0xFF);
+        CHECK(seq[1] == 0x48);
+        CHECK(seq[2] == 0x0E);
+        CHECK(seq[3] == 0xC0);
+        std::string stream = "110", expected;
+        for (int f = 0; f < 10; ++f) {
+            std::vector<std::uint8_t> frame(64);
+            for (auto& b : frame) b = std::uint8_t(rng());
+            frame[0] = 0x02; // version 0, SCID 0x2A (42)
+            frame[1] = 0xA6; // SCID low bits 1010, VC 3, OCF 0
+            frame[2] = std::uint8_t(f == 6 ? f + 1 : f); // one gap (frames 6 -> 7 skipped number)
+            expected += bytesToBits(frame);
+            for (std::size_t i = 0; i < frame.size(); ++i) frame[i] ^= seq[i];
+            std::string bits = "00011010110011111111110000011101" + bytesToBits(frame);
+            if (f == 3) bits[5] = bits[5] == '1' ? '0' : '1';
+            if (f == 8) for (char& c : bits) c = c == '1' ? '0' : '1';
+            stream += bits;
+        }
+        ParamValues p;
+        p.setText("asm", "0x1ACFFC1D");
+        p.set("errors", 2);
+        p.set("length", 0);
+        p.set("derandomize", 1);
+        p.set("inverted", 1);
+        p.set("max", 1000);
+        stream += "00011010110011111111110000011101"; // a final marker so the spacing gives the length
+        const auto [rows, report] = runRegistryTool(*tm, *fromBits(stream), p);
+        INFO(report);
+        CHECK(report.find("Frames: 10 of 64 bytes, derandomized") != std::string::npos);
+        CHECK(report.find("SCID 42, VC 3: 10") != std::string::npos);
+        CHECK(report.find("count gaps: 2") != std::string::npos); // 5->7 and 7->7
+        CHECK(rows == expected);
+    }
+
+    SECTION("CCSDS space packets in a chain") {
+        std::vector<std::uint8_t> data = noise(37), expected;
+        std::vector<std::vector<std::uint8_t>> pks;
+        for (int i = 0; i < 8; ++i) {
+            const unsigned apid = i % 2 ? 100 : 2047, len = 10 + i * 3;
+            std::vector<std::uint8_t> p(6 + len);
+            p[0] = std::uint8_t(0x08 | (apid >> 8));
+            p[1] = std::uint8_t(apid);
+            p[2] = std::uint8_t(0xC0);
+            p[3] = std::uint8_t(i / 2);
+            p[4] = std::uint8_t((len - 1) >> 8);
+            p[5] = std::uint8_t(len - 1);
+            for (unsigned k = 6; k < p.size(); ++k) p[k] = std::uint8_t(rng());
+            data.insert(data.end(), p.begin(), p.end());
+            if (apid == 100) pks.push_back(p);
+        }
+        const auto tail = noise(40);
+        data.insert(data.end(), tail.begin(), tail.end());
+        ParamValues p;
+        p.set("align", 0);
+        p.set("chain", 3);
+        p.set("max_len", 8192);
+        p.set("apid", -1);
+        p.set("no_idle", 1);
+        p.set("max", 1000);
+        const auto [rows, report] = runRegistryTool(*sp, *fromBits(bytesToBits(data)), p);
+        INFO(report);
+        CHECK(report.find("Found 8 space packets") != std::string::npos);
+        CHECK(report.find("Output: 4 packets") != std::string::npos);
+        std::string exp;
+        for (auto pk : pks) {
+            pk.resize(pks.back().size(), 0);
+            exp += bytesToBits(pk);
+        }
+        CHECK(rows == exp);
+    }
+
+    SECTION("File carver: PNG, ZIP and BMP, saved to a folder") {
+        auto be32 = [](std::vector<std::uint8_t>& v, std::uint32_t x) {
+            for (int k = 3; k >= 0; --k) v.push_back(std::uint8_t(x >> (8 * k)));
+        };
+        std::vector<std::uint8_t> png = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+        be32(png, 13);
+        for (char c : std::string("IHDR")) png.push_back(std::uint8_t(c));
+        for (int i = 0; i < 13 + 4; ++i) png.push_back(std::uint8_t(i)); // data + CRC
+        be32(png, 0);
+        for (char c : std::string("IEND")) png.push_back(std::uint8_t(c));
+        for (int i = 0; i < 4; ++i) png.push_back(0xAE);
+        std::vector<std::uint8_t> zip = {'P', 'K', 3, 4};
+        for (int i = 0; i < 40; ++i) zip.push_back(std::uint8_t(i));
+        const std::uint8_t eocd[] = {'P', 'K', 5, 6, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 'a', 'b', 'c'};
+        zip.insert(zip.end(), std::begin(eocd), std::end(eocd));
+        std::vector<std::uint8_t> bmp = {'B', 'M', 70, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0};
+        bmp.resize(70, 0x11);
+        std::vector<std::uint8_t> data;
+        for (const auto* f : std::initializer_list<const std::vector<std::uint8_t>*>{&png, &zip, &bmp}) {
+            const auto n = noise(100);
+            data.insert(data.end(), n.begin(), n.end());
+            data.insert(data.end(), f->begin(), f->end());
+        }
+        QTemporaryDir dir;
+        ParamValues p;
+        p.set("align", 0);
+        p.set("max_mb", 64);
+        p.setText("folder", dir.filePath("carved").toStdString());
+        p.set("max", 100);
+        const auto report = runRegistryTool(*carve, *fromBits(bytesToBits(data)), p).second;
+        INFO(report);
+        CHECK(report.find("Found 3 files") != std::string::npos);
+        CHECK(report.find("PNG image  " + std::to_string(png.size()) + " bytes") != std::string::npos);
+        CHECK(report.find("ZIP archive  " + std::to_string(zip.size()) + " bytes") != std::string::npos);
+        CHECK(report.find("BMP image  70 bytes") != std::string::npos);
+        CHECK(report.find("Saved 3 files") != std::string::npos);
+        QFile saved(dir.filePath("carved/0x64.png")); // PNG at byte 100
+        REQUIRE(saved.open(QIODevice::ReadOnly));
+        const QByteArray b = saved.readAll();
+        CHECK(b == QByteArray(reinterpret_cast<const char*>(png.data()), qsizetype(png.size())));
+    }
 }

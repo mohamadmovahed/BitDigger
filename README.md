@@ -91,6 +91,25 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   for Wireshark or tcpdump.
 
   ![IPv4 packets found in a bit stream that is 3 bits off byte alignment](docs/images/ipv4_packets.png)
+- **Ethernet Frame Search** (Tools → Network): Ethernet frames found by their FCS (CRC-32), or without an FCS by
+  a valid IPv4 / IPv6 / ARP header; VLAN tags, padding; one frame per row, optionally also saved as PCAP.
+- **IPv6 Packet Search** (Tools → Network): IPv6 packets whose TCP / UDP / ICMPv6 checksum (with the IPv6
+  pseudo-header) is correct, at byte boundaries or any bit; optionally saved as PCAP.
+- **Packet panel** (View → Packet): decodes the packet at the start of the cursor's row (or at the cursor):
+  Ethernet, VLAN, ARP, IPv4, IPv6, TCP, UDP, ICMP and ICMPv6, with every checksum checked (wrong ones in red).
+  Click a field to select its bits.
+
+  ![The packet panel decoding a packet found by IPv4 Packet Search](docs/images/packet_panel.png)
+- **MPEG-TS Packet Search** (Tools → Protocols): 188, 192 (M2TS) and 204-byte transport stream packets, locked on
+  repeating 0x47 sync bytes at byte or bit positions; PID list, continuity counter and transport errors.
+- **CCSDS TM Transfer Frames** (Tools → Protocols): frames after the attached sync marker (with bit errors and
+  inverted markers), CCSDS derandomization, frame length from the marker spacing; decodes spacecraft / virtual
+  channel IDs and frame counter gaps.
+- **CCSDS Space Packet Search** (Tools → Protocols): chains of space packets, APID filter, idle packets left out,
+  sequence count gaps.
+- **File Carver** (Tools → Protocols): PNG, JPEG, GIF, BMP, ZIP, PDF, ELF, Windows EXE / DLL, RIFF (WAV, AVI,
+  WEBP), 7-Zip and SQLite files found by signature, with the size taken from each format's structure; can save
+  them into a folder. Works at byte or any bit position.
 - **Sync Word Search and Align** (Tools → Framing): finds a sync word (unique word) with optional bit errors and
   the inverted word (BPSK phase ambiguity: those frames are inverted back), then cuts the data into frames starting
   at each sync word, one per row. Select the sync word in the data before opening the tool and it becomes the

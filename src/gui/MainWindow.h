@@ -36,6 +36,7 @@ class BitView;
 class BookmarkModel;
 class BookmarkPanel;
 class InspectorPanel;
+class PacketPanel;
 class FieldPanel;
 class ToolRegistry;
 class ConsolePanel;
@@ -202,6 +203,9 @@ private:
 
     InspectorPanel* m_inspector = nullptr;
     QDockWidget* m_inspectorDock = nullptr;
+    PacketPanel* m_packetPanel = nullptr;
+    QDockWidget* m_packetDock = nullptr;
+    void updatePacketPanel();
     BookmarkModel* m_bookmarks = nullptr;
     BookmarkPanel* m_bookmarkPanel = nullptr;
     QDockWidget* m_bookmarkDock = nullptr;
