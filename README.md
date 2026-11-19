@@ -234,8 +234,11 @@ Build requirements: Python 3.8+ development files and pybind11 (`apt install pyt
 python3-numpy`, or `pip install pybind11 numpy` on Windows). Without them BitDigger builds without scripting
 (or pass `-DBITDIGGER_WITH_PYTHON=OFF`). The interpreter is in a separate module (`bitdigger_python.dll` /
 `.so` next to the executable) that is loaded at startup only if Python is installed, so BitDigger also runs on
-machines without Python; scripting then shows as not available. On Windows the matching Python version
-(the one BitDigger was built with, e.g. 3.12 64-bit) must be installed and on the `PATH`.
+machines without Python; scripting then shows as not available. The Windows installer and ZIP include their
+own private Python with NumPy (the official embeddable distribution, isolated from any other Python on the
+machine), so scripting works out of the box. A self-built Windows binary needs the matching Python (e.g. 3.12
+64-bit) on the `PATH`, or `-DBITDIGGER_BUNDLE_PYTHON_DIR=<embeddable Python folder>` when packaging.
+`BitDigger --python-self-test` checks that scripting and NumPy work.
 
 ## Writing a plugin
 

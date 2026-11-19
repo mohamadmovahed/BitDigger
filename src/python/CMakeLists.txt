@@ -16,6 +16,17 @@ if(BITDIGGER_WITH_PYTHON)
         LIBRARY_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/src/app"
         LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/src/app")
     install(TARGETS bitdigger_python_module LIBRARY DESTINATION bin)
+
+    # Windows packages: a private Python (the "embeddable" distribution plus NumPy, prepared by CI) is installed
+    # next to the executable, so scripting works without a Python installation.
+    set(BITDIGGER_BUNDLE_PYTHON_DIR "" CACHE PATH "Folder with an embeddable Python to ship next to the executable")
+    if(BITDIGGER_BUNDLE_PYTHON_DIR)
+        if(NOT EXISTS "${BITDIGGER_BUNDLE_PYTHON_DIR}")
+            message(FATAL_ERROR "BITDIGGER_BUNDLE_PYTHON_DIR does not exist: ${BITDIGGER_BUNDLE_PYTHON_DIR}")
+        endif()
+        message(STATUS "Bundling Python from ${BITDIGGER_BUNDLE_PYTHON_DIR}")
+        install(DIRECTORY "${BITDIGGER_BUNDLE_PYTHON_DIR}/" DESTINATION bin)
+    endif()
 endif()
 
 add_library(bitdigger_python STATIC PythonEngine.h PythonEngineLoader.cpp)
