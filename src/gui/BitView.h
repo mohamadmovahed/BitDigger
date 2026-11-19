@@ -151,6 +151,8 @@ signals:
     void fieldResized(int index, std::uint64_t offset, std::uint64_t length);
     void fieldClicked(int index);
     void contextMenuRequested(const QPoint& globalPos);
+    /// The first visible row changed (scrolling).
+    void topRowChanged();
 
 protected:
     void paintEvent(QPaintEvent* event) override;

@@ -1,5 +1,5 @@
 # Channel coding plugin: descrambler, polynomial finder, convolutional encoder, Viterbi decoder.
-add_library(bitdigger_coding_plugin MODULE CodingPlugin.cpp EccTools.cpp)
+add_library(bitdigger_coding_plugin MODULE CodingPlugin.cpp EccTools.cpp AnalysisTools.cpp)
 target_link_libraries(bitdigger_coding_plugin PRIVATE bitdigger_plugin_api bitdigger_coding)
 set_target_properties(bitdigger_coding_plugin PROPERTIES
     PREFIX ""

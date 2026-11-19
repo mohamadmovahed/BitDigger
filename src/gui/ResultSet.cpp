@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/ResultSet.h"
 
+#include "core/Analysis.h"
+
 #include <QObject>
 
 namespace bd {
@@ -12,11 +14,23 @@ QString ResultSet::text(const Hit& hit, std::size_t maxChars) const {
     if (type == Type::Strings) {
         return QString::fromStdString(stringHitText(*source, hit, strings, maxChars));
     }
+    if (type == Type::Diff) {
+        const std::size_t half = maxChars / 2;
+        const QString here = QString::fromStdString(bitsText(*source, hit.pos, hit.bits, half));
+        if ((hit.flags & HitOnlyHere) || !other) {
+            return here;
+        }
+        return here + QStringLiteral("  \u2260  ") +
+               QString::fromStdString(bitsText(*other, hit.pos + otherOffset, hit.bits, half));
+    }
     return QString::fromStdString(bitsText(*source, hit.pos, hit.bits, maxChars));
 }
 
 QString ResultSet::info(const Hit& hit) const {
     switch (hit.kind) {
+    case HitDiff:
+        return (hit.flags & HitOnlyHere) ? QObject::tr("only in this data")
+                                         : QObject::tr("%n bit(s) differ", nullptr, static_cast<int>(hit.bits));
     case HitAscii:
         return QObject::tr("ASCII");
     case HitBcd:

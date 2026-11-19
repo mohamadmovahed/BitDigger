@@ -13,7 +13,7 @@ namespace bd {
 /// The results of one search: what was searched, the hits, and the job's state.
 /// Shared between the running job (worker thread) and the UI.
 struct ResultSet {
-    enum class Type { Strings, Pattern };
+    enum class Type { Strings, Pattern, Diff };
 
     Type type = Type::Strings;
     QString title;       ///< short tab title
@@ -21,6 +21,8 @@ struct ResultSet {
     QColor color = QColor(255, 196, 0);
     std::shared_ptr<const BitSource> source; ///< the data as searched (with bit order / inversion)
     std::shared_ptr<const BitSource> base;   ///< the document's data, to match results with documents
+    std::shared_ptr<const BitSource> other;  ///< Diff: the data compared with
+    BitPos otherOffset = 0;                  ///< Diff: where `other` is read from
     std::shared_ptr<ResultStore> store = std::make_shared<ResultStore>();
     StringFinderOptions strings; ///< for decoding string hits
     bool extractRowsWhenDone = false; ///< open the rows that contain a result as a new document

@@ -110,6 +110,18 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - **File Carver** (Tools → Protocols): PNG, JPEG, GIF, BMP, ZIP, PDF, ELF, Windows EXE / DLL, RIFF (WAV, AVI,
   WEBP), 7-Zip and SQLite files found by signature, with the size taken from each format's structure; can save
   them into a folder. Works at byte or any bit position.
+- **Entropy graph** (View → Entropy Graph, Ctrl+Shift+E): byte entropy along the whole data — constant areas,
+  text, compressed / encrypted parts stand out; the visible part is marked and a click jumps there.
+
+  ![Entropy graph of a file with zeros, text, compressed data, a repeating pattern and random data](docs/images/entropy.png)
+- **Compare with Tab** (Search → Compare with Tab, Ctrl+Shift+D): finds every run of differing bits against
+  another open tab (optionally starting at a bit offset there); the differences are search results, so F3 /
+  Shift+F3 step through them and both values are listed.
+- **Bit-Pattern Histogram** (Tools → Analysis): counts every n-bit value (1–16 bits, non-overlapping or sliding,
+  optionally per row) and reports entropy, a chi-square test against uniform random data and a runs test.
+- **Recipes** (Tools → Recipes): every tab made by a tool remembers the chain of tools and settings that made it.
+  Save that chain as a named recipe and run it on other data in one step (e.g. descramble → sync align → RS
+  decode → CRC check). Recipes are JSON files in the recipes folder.
 - **Sync Word Search and Align** (Tools → Framing): finds a sync word (unique word) with optional bit errors and
   the inverted word (BPSK phase ambiguity: those frames are inverted back), then cuts the data into frames starting
   at each sync word, one per row. Select the sync word in the data before opening the tool and it becomes the

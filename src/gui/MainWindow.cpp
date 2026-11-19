@@ -13,6 +13,9 @@
 #include "gui/GotoDialog.h"
 #include "gui/InspectorPanel.h"
 #include "gui/PacketPanel.h"
+#include "gui/EntropyPanel.h"
+#include "gui/Recipe.h"
+#include "core/Analysis.h"
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
 #include "gui/SearchDialogs.h"
@@ -22,6 +25,11 @@
 #include "gui/ToolRegistry.h"
 
 #include <QAction>
+#include <climits>
+#include <QPushButton>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QThread>
 #include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
@@ -241,6 +249,9 @@ void MainWindow::createActions() {
     m_act["search"] = search->addAction(tr("Find &Pattern..."), QKeySequence::Find, this, &MainWindow::findPattern);
     m_act["strings"] = search->addAction(tr("Find &Strings (ASCII / BCD)..."), QKeySequence(tr("Ctrl+Shift+F")), this,
                       &MainWindow::findStrings);
+    m_act["diff"] = search->addAction(tr("&Compare with Tab..."), QKeySequence(tr("Ctrl+Shift+D")), this,
+                                      &MainWindow::compareWithTab);
+    m_act["diff"]->setToolTip(tr("Find the bits that differ from another open tab; F3 jumps to the next difference"));
     search->addSeparator();
     m_act["next"] = search->addAction(tr("&Next Result"), QKeySequence(Qt::Key_F3), this, [this] { jumpToResult(1); });
     m_act["previous"] = search->addAction(tr("P&revious Result"), QKeySequence(Qt::SHIFT | Qt::Key_F3), this,
@@ -589,6 +600,21 @@ void MainWindow::createDocks() {
     addDockWidget(Qt::BottomDockWidgetArea, m_consoleDock);
     tabifyDockWidget(m_resultsDock, m_consoleDock);
     m_consoleDock->hide();
+
+    m_entropyPanel = new EntropyPanel(this);
+    m_entropyDock = new QDockWidget(tr("Entropy"), this);
+    m_entropyDock->setObjectName("entropyDock");
+    m_entropyDock->setWidget(m_entropyPanel);
+    addDockWidget(Qt::BottomDockWidgetArea, m_entropyDock);
+    tabifyDockWidget(m_resultsDock, m_entropyDock);
+    m_entropyDock->hide();
+    connect(m_entropyDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (visible) {
+            updateEntropy();
+        }
+    });
+    connect(m_entropyPanel, &EntropyPanel::jumpTo, this, [this](BitPos pos) { m_view->goTo(pos); });
+    connect(m_view, &BitView::topRowChanged, this, &MainWindow::updateEntropyRange);
     m_view->setMarkProvider([this](BitPos from, BitPos to, std::vector<BitView::Mark>& out) {
         m_results->provideMarks(from, to, out, m_baseSource.get());
     });
@@ -638,6 +664,10 @@ void MainWindow::createDocks() {
             menu->addAction(m_bookmarkDock->toggleViewAction());
             menu->addAction(m_fieldDock->toggleViewAction());
             menu->addAction(m_packetDock->toggleViewAction());
+            QAction* entropy = m_entropyDock->toggleViewAction();
+            entropy->setText(tr("Entropy Graph"));
+            entropy->setShortcut(QKeySequence(tr("Ctrl+Shift+E")));
+            menu->addAction(entropy);
             m_inspectorDock->toggleViewAction()->setIcon(lineIcon("inspector"));
             m_bookmarkDock->toggleViewAction()->setIcon(lineIcon("bookmark"));
             m_fieldDock->toggleViewAction()->setIcon(lineIcon("field"));
@@ -938,6 +968,8 @@ void MainWindow::activateDocument(int index) {
     m_view->refreshMarks();
     setWindowTitle(tr("%1 — BitDigger").arg(d.title));
     updateStatus();
+    updateEntropy();
+    updatePacketPanel();
 }
 
 void MainWindow::closeDocument(int index) {
@@ -977,7 +1009,7 @@ void MainWindow::closeDocument(int index) {
 }
 
 void MainWindow::addDerivedDocument(std::shared_ptr<const BitSource> bits, const QString& title,
-                                    const QString& origin) {
+                                    const QString& origin, const QJsonArray& recipe) {
     // Start from the current view settings, but without bit order / inversion: the output is already as shown.
     QJsonObject view = viewState();
     view["lsbFirst"] = false;
@@ -989,6 +1021,7 @@ void MainWindow::addDerivedDocument(std::shared_ptr<const BitSource> bits, const
     doc->origin = origin;
     doc->base = std::move(bits);
     doc->view = view;
+    doc->recipe = recipe;
     addDocument(std::move(doc));
 }
 
@@ -1369,6 +1402,206 @@ void MainWindow::applyBcdFromWidgets() {
     m_view->setBcdOptions(o);
     m_bcdCustomTool->setVisible(m_view->format() == DisplayFormat::Bcd && o.code == BcdCode::Custom);
     updateInspector();
+}
+
+void MainWindow::fillRecipesMenu(QMenu* menu) {
+    menu->clear();
+    const QJsonArray steps = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->recipe : QJsonArray();
+    QAction* save = menu->addAction(tr("&Save Steps of This Tab as Recipe..."), this, &MainWindow::saveRecipeOfTab);
+    save->setEnabled(!steps.isEmpty());
+    save->setToolTip(steps.isEmpty() ? tr("This tab was not made by tools. Run tools on a file first; every tool output "
+                                          "remembers the steps that made it.")
+                                     : describeRecipe(steps).join(QLatin1Char('\n')));
+    menu->addSeparator();
+    const auto list = listRecipes(recipesFolder());
+    if (list.isEmpty()) {
+        menu->addAction(tr("(no saved recipes)"))->setEnabled(false);
+    }
+    for (const auto& [name, path] : list) {
+        QAction* a = menu->addAction(tr("Run \"%1\"").arg(name), this, [this, path] { runSavedRecipe(path); });
+        a->setToolTip(describeRecipe(loadRecipe(path)).join(QLatin1Char('\n')));
+    }
+    menu->addSeparator();
+    menu->addAction(tr("Open Recipes &Folder"), this, [] {
+        QDir().mkpath(recipesFolder());
+        QDesktopServices::openUrl(QUrl::fromLocalFile(recipesFolder()));
+    });
+}
+
+void MainWindow::saveRecipeOfTab() {
+    if (m_current < 0) {
+        return;
+    }
+    const QJsonArray steps = m_docs[static_cast<std::size_t>(m_current)]->recipe;
+    if (steps.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, tr("Save Recipe"),
+                                               tr("Steps:\n%1\n\nRecipe name:").arg(describeRecipe(steps).join(QLatin1Char('\n'))),
+                                               QLineEdit::Normal, QString(), &ok)
+                             .trimmed();
+    if (!ok || name.isEmpty()) {
+        return;
+    }
+    QString error;
+    if (!saveRecipe(recipesFolder(), name, steps, &error)) {
+        QMessageBox::warning(this, tr("Save Recipe"), tr("Cannot save the recipe: %1").arg(error));
+        return;
+    }
+    statusBar()->showMessage(tr("Saved recipe \"%1\" (%n step(s))", nullptr, static_cast<int>(steps.size())).arg(name), 4000);
+}
+
+void MainWindow::runSavedRecipe(const QString& path) {
+    if (!m_source || m_source->bitSize() == 0) {
+        statusBar()->showMessage(tr("Open a file first"), 3000);
+        return;
+    }
+    if (jobRunning()) {
+        statusBar()->showMessage(tr("Another task is running; cancel it first"), 3000);
+        return;
+    }
+    QString error;
+    const QJsonArray steps = loadRecipe(path, &error);
+    if (error.isEmpty()) {
+        error = checkRecipe(*m_tools, steps);
+    }
+    if (!error.isEmpty()) {
+        QMessageBox::warning(this, tr("Run Recipe"), error);
+        return;
+    }
+    QString name = QFileInfo(path).completeBaseName();
+    for (const auto& [n, p] : listRecipes(QFileInfo(path).absolutePath())) {
+        if (p == QFileInfo(path).absoluteFilePath()) name = n;
+    }
+    const QString docTitle = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
+    QJsonArray recipe = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->recipe : QJsonArray();
+    for (const auto& s : steps) recipe.append(s);
+    auto control = std::make_shared<JobControl>();
+    auto result = std::make_shared<RecipeResult>();
+    auto task = std::make_shared<Task>();
+    task->label = tr("Recipe %1").arg(name);
+    task->control = control.get();
+    task->owner = control;
+    task->work = [tools = m_tools.get(), steps, source = m_source, control, result] {
+        *result = runRecipe(*tools, steps, source, *control);
+        JobResult r;
+        r.cancelled = control->cancelled();
+        r.error = result->error;
+        return r;
+    };
+    task->done = [this, result, name, docTitle, recipe](const JobResult& r, double seconds) {
+        if (!r.error.empty()) {
+            QMessageBox::warning(this, tr("Recipe %1").arg(name), QString::fromStdString(r.error));
+            return;
+        }
+        if (r.cancelled) {
+            statusBar()->showMessage(tr("Recipe cancelled"), 3000);
+            return;
+        }
+        if (result->bits) {
+            addDerivedDocument(result->bits, tr("%1 of %2").arg(name, docTitle), tr("Recipe %1 applied to %2").arg(name, docTitle),
+                               recipe);
+            statusBar()->showMessage(tr("Recipe %1: %2 s").arg(name).arg(seconds, 0, 'f', 1), 5000);
+        }
+        if (result->rowBits > 0) {
+            m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(result->rowBits, kMaxRowBits)));
+        }
+        if (!result->report.empty()) {
+            QMessageBox::information(this, tr("Recipe %1").arg(name), QString::fromStdString(result->report));
+        } else if (!result->bits) {
+            QMessageBox::information(this, tr("Recipe %1").arg(name), tr("The recipe produced no output."));
+        }
+    };
+    runTask(task);
+}
+
+void MainWindow::updateEntropy() {
+    if (!m_entropyPanel || !m_entropyDock->isVisible()) {
+        return;
+    }
+    const int generation = ++m_entropyGeneration;
+    if (!m_source || m_source->bitSize() < 8) {
+        m_entropyPanel->clear();
+        return;
+    }
+    m_entropyPanel->setComputing(true);
+    auto result = std::make_shared<std::vector<float>>();
+    auto source = m_source;
+    QThread* thread = QThread::create([source, result] {
+        JobControl control;
+        *result = blockEntropy(*source, 0, source->bitSize(), 1024, 64 * 1024, control);
+    });
+    connect(thread, &QThread::finished, this, [this, thread, result, source, generation] {
+        thread->deleteLater();
+        if (generation == m_entropyGeneration && source == m_source) {
+            m_entropyPanel->setEntropy(std::move(*result), source->bitSize());
+            updateEntropyRange();
+        }
+    });
+    thread->start();
+}
+
+void MainWindow::updateEntropyRange() {
+    if (!m_entropyPanel || !m_entropyDock->isVisible() || !m_source) {
+        return;
+    }
+    const RowGeometry& g = m_view->geometry();
+    const BitPos start = g.rowStart(m_view->topRow());
+    const BitPos end = std::min(m_source->bitSize(), g.rowStart(m_view->topRow() + m_view->visibleRows()));
+    m_entropyPanel->setVisibleRange(std::min(start, m_source->bitSize()), end);
+}
+
+void MainWindow::compareWithTab() {
+    if (!m_source || m_source->bitSize() == 0 || m_docs.size() < 2) {
+        statusBar()->showMessage(tr("Open a second tab to compare with"), 3000);
+        return;
+    }
+    if (jobRunning()) {
+        statusBar()->showMessage(tr("Another task is running; cancel it first"), 3000);
+        return;
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Compare with Tab"));
+    auto* combo = new QComboBox(&dialog);
+    std::vector<int> indexes;
+    for (int i = 0; i < static_cast<int>(m_docs.size()); ++i) {
+        if (i != m_current) {
+            combo->addItem(m_docs[static_cast<std::size_t>(i)]->title);
+            indexes.push_back(i);
+        }
+    }
+    auto* offset = new QSpinBox(&dialog);
+    offset->setRange(0, INT_MAX);
+    offset->setToolTip(tr("Compare bit 0 of this tab with this bit of the other tab"));
+    auto* form = new QFormLayout;
+    form->addRow(tr("Compare with:"), combo);
+    form->addRow(tr("Start in the other tab at bit:"), offset);
+    auto* note = new QLabel(tr("This tab is compared as displayed (bit order / inversion applied); the other tab as stored."), &dialog);
+    note->setWordWrap(true);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("Compare"));
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->addLayout(form);
+    layout->addWidget(note);
+    layout->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted || combo->currentIndex() < 0) {
+        return;
+    }
+    const Document& other = *m_docs[static_cast<std::size_t>(indexes[static_cast<std::size_t>(combo->currentIndex())])];
+    auto set = std::make_shared<ResultSet>();
+    set->type = ResultSet::Type::Diff;
+    set->other = other.base;
+    set->otherOffset = static_cast<BitPos>(offset->value());
+    set->title = tr("Diff: %1").arg(other.title);
+    set->description = tr("Bits that differ from %1").arg(other.title);
+    const auto otherSource = other.base;
+    const BitPos off = set->otherOffset;
+    startJob(set, [set, otherSource, off](JobControl& control) {
+        return diffSources(*set->source, *otherSource, off, *set->store, 10'000'000, control);
+    });
 }
 
 void MainWindow::updatePacketPanel() {
@@ -2011,6 +2244,10 @@ void MainWindow::buildToolsMenu() {
         sub->setToolTipsVisible(true);
     }
     m_toolsMenu->addSeparator();
+    QMenu* recipes = m_toolsMenu->addMenu(tr("R&ecipes"));
+    recipes->setToolTipsVisible(true);
+    connect(recipes, &QMenu::aboutToShow, this, [this, recipes] { fillRecipesMenu(recipes); });
+    fillRecipesMenu(recipes);
     QMenu* python = m_toolsMenu->addMenu(tr("P&ython"));
     QAction* consoleAction = python->addAction(tr("Python &Console"), QKeySequence(tr("Ctrl+Shift+P")), this, [this] {
         m_consoleDock->show();
@@ -2108,6 +2345,14 @@ void MainWindow::runTool(const ITool* tool) {
     }
     const QString toolName = QString::fromStdString(tool->info().name);
     const QString docTitle = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
+    // The output remembers how it was made: the parent's steps plus this one (Tools > Recipes).
+    QJsonArray recipe = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->recipe : QJsonArray();
+    {
+        ToolInput stepInput{*m_source, begin, end, frames, fields};
+        stepInput.columnFirst = columnFirst;
+        stepInput.columnBits = columnBits;
+        recipe.append(recipeStep(*tool, params, stepInput, selectionOnly));
+    }
 
     struct Output {
         std::shared_ptr<const BitSource> bits;
@@ -2140,7 +2385,7 @@ void MainWindow::runTool(const ITool* tool) {
         output->rowBits = out.rowBits;
         return r;
     };
-    task->done = [this, output, toolName, docTitle](const JobResult& r, double seconds) {
+    task->done = [this, output, toolName, docTitle, recipe](const JobResult& r, double seconds) {
         if (!r.error.empty()) {
             QMessageBox::warning(this, toolName, QString::fromStdString(r.error));
             return;
@@ -2152,7 +2397,7 @@ void MainWindow::runTool(const ITool* tool) {
         if (output->bits) {
             const QString what = output->name.empty() ? toolName : QString::fromStdString(output->name);
             addDerivedDocument(output->bits, tr("%1 of %2").arg(what, docTitle),
-                               tr("%1 applied to %2").arg(toolName, docTitle));
+                               tr("%1 applied to %2").arg(toolName, docTitle), recipe);
             if (output->rowBits > 0) {
                 m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(output->rowBits, kMaxRowBits)));
             }

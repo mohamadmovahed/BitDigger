@@ -20,6 +20,7 @@ add_library(bitdigger_core STATIC
     Selection.h Selection.cpp
     ColumnStats.h ColumnStats.cpp
     PacketDecode.h PacketDecode.cpp
+    Analysis.h Analysis.cpp
 )
 target_include_directories(bitdigger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(bitdigger_core PUBLIC cxx_std_20)

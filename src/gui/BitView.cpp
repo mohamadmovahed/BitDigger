@@ -827,6 +827,7 @@ void BitView::setTopRow(std::uint64_t row) {
     verticalScrollBar()->setValue(m_mapper.sliderForTopRow(m_topRow));
     m_syncingSlider = false;
     viewport()->update();
+    emit topRowChanged();
 }
 
 void BitView::onVerticalSlider(int value) {
@@ -835,6 +836,7 @@ void BitView::onVerticalSlider(int value) {
     }
     m_topRow = m_mapper.topRowForSlider(value);
     viewport()->update();
+    emit topRowChanged();
 }
 
 void BitView::scrollRows(long long delta) {

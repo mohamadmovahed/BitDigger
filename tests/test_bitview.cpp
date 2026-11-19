@@ -7,6 +7,7 @@
 #include "core/PacketDecode.h"
 #include "gui/ToolDialog.h"
 #include "gui/ToolRegistry.h"
+#include "gui/Recipe.h"
 
 #define CATCH_CONFIG_RUNNER
 #include <catch2/catch_session.hpp>
@@ -1301,4 +1302,95 @@ TEST_CASE("Protocols plugin: MPEG-TS, CCSDS frames and packets, file carver", "[
         const QByteArray b = saved.readAll();
         CHECK(b == QByteArray(reinterpret_cast<const char*>(png.data()), qsizetype(png.size())));
     }
+}
+
+TEST_CASE("Bit-pattern histogram and tool recipes", "[gui][plugins][recipes]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* hist = registry.find("analysis.histogram");
+    const ITool* scrambler = registry.find("coding.scrambler");
+    const ITool* sync = registry.find("framing.sync");
+    REQUIRE(hist);
+    REQUIRE(scrambler);
+    REQUIRE(sync);
+    std::mt19937 rng(31);
+
+    // Histogram: random bits look random, a repeated byte does not.
+    std::string random;
+    for (int i = 0; i < 80000; ++i) random += (rng() & 1) ? '1' : '0';
+    ParamValues h;
+    h.set("n", 4);
+    h.set("step", 0);
+    h.set("rows", 0);
+    h.set("show", 4);
+    const auto rr = runRegistryTool(*hist, *fromBits(random), h).second;
+    INFO(rr);
+    CHECK(rr.find("20000 values of 4 bits") != std::string::npos);
+    CHECK(rr.find("consistent with random") != std::string::npos);
+    std::string pattern;
+    for (int i = 0; i < 1000; ++i) pattern += "01000001";
+    const auto pr = runRegistryTool(*hist, *fromBits(pattern), h).second;
+    INFO(pr);
+    CHECK(pr.find("2 of 16 possible values occur") != std::string::npos);
+    CHECK(pr.find("not random") != std::string::npos);
+
+    // Recipe: descramble, then align on a sync word. Build the steps as the app records them.
+    const std::string uw = "11111110000000011111111000000001";
+    std::string frames = "101";
+    for (int f = 0; f < 40; ++f) {
+        frames += uw;
+        for (int i = 0; i < 96; ++i) frames += (rng() & 1) ? '1' : '0';
+    }
+    ParamValues s;
+    s.set("preset", 1);
+    s.set("mode", 1); // scramble
+    const std::string scrambled = runRegistryTool(*scrambler, *fromBits(frames), s).first;
+    const auto input = fromBits(scrambled);
+
+    ParamValues d = s;
+    d.set("mode", 0);
+    ParamValues a;
+    a.setText("pattern", uw);
+    a.set("errors", 0);
+    a.set("inverted", 0);
+    a.set("length_mode", 0);
+    a.set("length", 8192);
+    a.set("keep_sync", 1);
+    a.set("max", 1000);
+    QJsonArray steps;
+    const ToolInput in1{*input, 0, input->bitSize(), RowGeometry{input->bitSize(), 64, 0}, {}};
+    steps.append(recipeStep(*scrambler, d, in1, false));
+    steps.append(recipeStep(*sync, a, in1, false));
+    CHECK(checkRecipe(registry, steps).isEmpty());
+    CHECK(describeRecipe(steps).size() == 2);
+
+    QTemporaryDir dir;
+    REQUIRE(saveRecipe(dir.path(), QStringLiteral("descramble + align"), steps));
+    const auto list = listRecipes(dir.path());
+    REQUIRE(list.size() == 1);
+    CHECK(list.front().first == QStringLiteral("descramble + align"));
+    const QJsonArray loaded = loadRecipe(list.front().second);
+    REQUIRE(loaded.size() == 2);
+
+    JobControl control;
+    const RecipeResult result = runRecipe(registry, loaded, input, control);
+    INFO(result.error);
+    REQUIRE(result.error.empty());
+    REQUIRE(result.bits);
+    CHECK(result.rowBits == 128);
+    CHECK(result.report.find("Found 40 sync words") != std::string::npos);
+    // Same as running the two tools by hand.
+    const std::string step1 = runRegistryTool(*scrambler, *input, d).first;
+    const std::string step2 = runRegistryTool(*sync, *fromBits(step1), a).first;
+    std::string got;
+    for (BitPos i = 0; i < result.bits->bitSize(); ++i) got += readBit(*result.bits, i) ? '1' : '0';
+    CHECK(got == step2);
+    CHECK(got.substr(0, 32) == uw);
+
+    // A missing tool is reported.
+    QJsonArray broken = steps;
+    QJsonObject bad = broken[0].toObject();
+    bad["tool"] = QStringLiteral("no.such.tool");
+    broken[0] = bad;
+    CHECK_FALSE(checkRecipe(registry, broken).isEmpty());
 }

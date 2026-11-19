@@ -7,6 +7,7 @@
 #include "gui/FieldPanel.h"
 #include "core/Offsets.h"
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QMainWindow>
 
@@ -128,6 +129,9 @@ private:
     void addFieldFromSelection();
     void addField(std::uint64_t offset, std::uint64_t length, const QString& name = {});
     void columnStatistics();
+    void compareWithTab();
+    void updateEntropy();
+    void updateEntropyRange();
     void updateFieldMarks();
     void updateFieldValues();
     void sortFrames();
@@ -144,12 +148,17 @@ private:
         std::vector<Bookmark> bookmarks;
         std::vector<Field> fields;
         QJsonObject view;
+        QJsonArray recipe; ///< tool steps that made this document from an opened file (see Recipe.h)
     };
     void storeCurrentDocument();
     void activateDocument(int index);
     int addDocument(std::unique_ptr<Document> doc);
     void closeDocument(int index);
-    void addDerivedDocument(std::shared_ptr<const BitSource> bits, const QString& title, const QString& origin);
+    void addDerivedDocument(std::shared_ptr<const BitSource> bits, const QString& title, const QString& origin,
+                            const QJsonArray& recipe = {});
+    void saveRecipeOfTab();
+    void runSavedRecipe(const QString& path);
+    void fillRecipesMenu(QMenu* menu);
 
     // Tools
     void buildToolsMenu();
@@ -204,6 +213,9 @@ private:
     InspectorPanel* m_inspector = nullptr;
     QDockWidget* m_inspectorDock = nullptr;
     PacketPanel* m_packetPanel = nullptr;
+    class EntropyPanel* m_entropyPanel = nullptr;
+    QDockWidget* m_entropyDock = nullptr;
+    int m_entropyGeneration = 0;
     QDockWidget* m_packetDock = nullptr;
     void updatePacketPanel();
     BookmarkModel* m_bookmarks = nullptr;
