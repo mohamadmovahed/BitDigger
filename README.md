@@ -106,6 +106,20 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   (e.g. "Constant 0x1ACFFC1D", "Counter", "Random") and adds them as fields with one click.
 
   ![Frames aligned on the sync word, with column statistics and the detected fields](docs/images/column_stats.png)
+- **CRC Check** (Tools → Error Control): checks the CRC of every row (data field and CRC field defined on the
+  ruler) with 24 standard CRCs (CRC-8 … CRC-64, with their check values tested) or custom parameters, and how the
+  CRC is stored (as is, little endian, bit reversed). Can output the rows with a correct or a wrong CRC.
+- **CRC Finder** (Tools → Error Control): recovers an unknown CRC from rows: polynomial, reflection, initial
+  value, final XOR and storage order. All polynomials are tried up to 16 bits; wider CRCs are tried with the
+  polynomials of known standards.
+- **Reed-Solomon Decode / Encode** (Tools → Error Control): GF(2^3) … GF(2^12), presets for CCSDS (255,223) and
+  (255,239) in the dual basis, DVB/ATSC (204,188), (207,187) and more, or custom field polynomial, first root,
+  root step, parity and shortened length; interleaving depth; codeblocks continuous or one per row. The report
+  counts corrected symbols and uncorrectable codewords.
+- **BCH / Hamming / Golay Decode / Encode** (Tools → Error Control): binary cyclic codes in systematic form —
+  Hamming (7,4) … (63,57), BCH (15,7), (15,5), (31,21) (POCSAG), (31,16), (63,51), (63,45), (127,113),
+  (255,239), Golay (23,12) and the extended (SECDED) versions, or any generator polynomial, length (shortened)
+  and t.
 - **Plugins**: more tools can be added as shared libraries in a `plugins` folder next to the executable (or in
   `BITDIGGER_PLUGIN_PATH`). Each tool declares its settings and BitDigger builds the dialog. See
   [Writing a plugin](#writing-a-plugin); `plugins/example` adds a Bit Statistics tool.

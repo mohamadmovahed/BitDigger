@@ -881,3 +881,121 @@ TEST_CASE("Framing plugin: sync word align, frame period, HDLC", "[gui][plugins]
     }
     CHECK(hframes == hexpected);
 }
+
+namespace {
+std::pair<std::string, std::string> runWithRows(const ITool& tool, const BitSource& src, const ParamValues& p,
+                                                std::uint64_t rowBits, std::vector<FieldRef> fields) {
+    ToolInput in{src, 0, src.bitSize(), RowGeometry{src.bitSize(), rowBits, 0}, std::move(fields)};
+    INFO(tool.validate(p, in));
+    REQUIRE(tool.validate(p, in).empty());
+    BitWriter w;
+    ToolOutput out{w, {}, {}};
+    JobControl control;
+    tool.run(in, p, out, control);
+    auto data = w.finish("out");
+    std::string bits;
+    for (BitPos i = 0; i < data->bitSize(); ++i) bits += readBit(*data, i) ? '1' : '0';
+    return {bits, out.report};
+}
+} // namespace
+
+TEST_CASE("Error control tools: CRC check and finder, Reed-Solomon, Golay", "[gui][plugins][ecc]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* check = registry.find("ecc.crc_check");
+    const ITool* finder = registry.find("ecc.crc_find");
+    const ITool* rs = registry.find("ecc.rs");
+    const ITool* block = registry.find("ecc.block");
+    REQUIRE(check);
+    REQUIRE(finder);
+    REQUIRE(rs);
+    REQUIRE(block);
+    std::mt19937 rng(21);
+
+    // 40 rows: 8-bit header (not covered), 48 data bits, CRC-16/X-25 stored little endian.
+    std::uint16_t x25 = 0;
+    std::string rows;
+    for (int r = 0; r < 40; ++r) {
+        std::vector<std::uint8_t> data(6);
+        for (auto& b : data) b = std::uint8_t(rng());
+        std::uint16_t c = 0xFFFF;
+        for (auto b : data) {
+            c ^= b;
+            for (int k = 0; k < 8; ++k) c = (c & 1) ? std::uint16_t((c >> 1) ^ 0x8408) : std::uint16_t(c >> 1);
+        }
+        x25 = std::uint16_t(~c);
+        data.push_back(std::uint8_t(x25)); // little endian
+        data.push_back(std::uint8_t(x25 >> 8));
+        if (r == 7) data[2] ^= 4; // one damaged row
+        rows += "10100101" + bytesToBits(data);
+    }
+    const auto src = fromBits(rows);
+    const std::vector<FieldRef> fields{{"data", 8, 48}, {"crc", 56, 16}};
+    ParamValues f;
+    f.set("data", 0);
+    f.set("crc", 1);
+    f.set("rows", 64);
+    const auto freport = runWithRows(*finder, *src, f, 72, fields).second;
+    INFO(freport);
+    CHECK(freport.find("No CRC matches every row") != std::string::npos); // row 7 is damaged
+    // Rows 8.. are all good.
+    const auto good = fromBits(rows.substr(8 * 72));
+    const auto freport2 = runWithRows(*finder, *good, f, 72, fields).second;
+    INFO(freport2);
+    CHECK(freport2.find("CRC-16/X-25") != std::string::npos);
+    CHECK(freport2.find("bytes swapped") != std::string::npos);
+
+    ParamValues c;
+    c.set("data", 0);
+    c.set("crc", 1);
+    c.set("preset", 5); // CRC-16/X-25
+    c.set("order", 1);
+    c.set("output", 2);
+    const auto [badRows, creport] = runWithRows(*check, *src, c, 72, fields);
+    INFO(creport);
+    CHECK(creport.find("Correct CRC: 39") != std::string::npos);
+    CHECK(badRows == rows.substr(7 * 72, 72));
+
+    // Reed-Solomon CCSDS (255,223) dual basis, interleaving depth 2: encode, damage, decode.
+    std::string data;
+    for (int i = 0; i < 3 * 2 * 223 * 8; ++i) data += (rng() & 1) ? '1' : '0';
+    ParamValues r;
+    r.set("preset", 0);
+    r.set("mode", 1);
+    r.set("depth", 2);
+    r.set("layout", 0);
+    r.set("output", 1);
+    std::string coded = runRegistryTool(*rs, *fromBits(data), r).first;
+    REQUIRE(coded.size() == 3 * 2 * 255 * 8);
+    for (int e = 0; e < 40; ++e) { // 40 damaged symbols spread over 6 codewords (<= 16 each)
+        const std::size_t sym = (std::size_t(e) * 37) % (3 * 2 * 255);
+        coded[sym * 8 + 3] = coded[sym * 8 + 3] == '1' ? '0' : '1';
+    }
+    r.set("mode", 0);
+    r.set("output", 0);
+    const auto [decoded, rreport] = runRegistryTool(*rs, *fromBits(coded), r);
+    INFO(rreport);
+    CHECK(rreport.find("Uncorrectable: 0") != std::string::npos);
+    CHECK(rreport.find("(40 symbols)") != std::string::npos);
+    CHECK(decoded == data);
+
+    // Golay (23,12): encode, 3 errors per codeword, decode.
+    std::string msg;
+    for (int i = 0; i < 12 * 50; ++i) msg += (rng() & 1) ? '1' : '0';
+    ParamValues b;
+    b.set("preset", 14); // Golay (23,12)
+    b.set("mode", 1);
+    b.set("layout", 0);
+    b.set("output", 1);
+    std::string cw = runRegistryTool(*block, *fromBits(msg), b).first;
+    REQUIRE(cw.size() == 23 * 50);
+    for (int w = 0; w < 50; ++w) {
+        for (int e : {1, 9, 20}) cw[std::size_t(w * 23 + (e + w) % 23)] ^= 1;
+    }
+    b.set("mode", 0);
+    b.set("output", 0);
+    const auto [bdec, breport] = runRegistryTool(*block, *fromBits(cw), b);
+    INFO(breport);
+    CHECK(breport.find("Corrected bits: 150") != std::string::npos);
+    CHECK(bdec == msg);
+}

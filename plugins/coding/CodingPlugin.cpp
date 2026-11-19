@@ -708,6 +708,8 @@ public:
 
 } // namespace
 
+void registerEccTools(ToolSink& sink); // EccTools.cpp
+
 BD_PLUGIN_EXPORT int bitdigger_plugin_api_version() {
     return kPluginApiVersion;
 }
@@ -718,4 +720,5 @@ BD_PLUGIN_EXPORT void bitdigger_register_tools(ToolSink& sink) {
     sink.add(std::make_unique<ConvEncodeTool>());
     sink.add(std::make_unique<ViterbiTool>());
     sink.add(std::make_unique<RankTool>());
+    registerEccTools(sink);
 }
