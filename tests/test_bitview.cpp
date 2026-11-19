@@ -1394,3 +1394,177 @@ TEST_CASE("Bit-pattern histogram and tool recipes", "[gui][plugins][recipes]") {
     broken[0] = bad;
     CHECK_FALSE(checkRecipe(registry, broken).isEmpty());
 }
+
+TEST_CASE("Signal tools: descrambler and interleaver search, clock recovery, phase ambiguity", "[gui][plugins][signal]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* scrambler = registry.find("coding.scrambler");
+    const ITool* dsearch = registry.find("coding.descrambler_search");
+    const ITool* isearch = registry.find("coding.interleaver_search");
+    const ITool* clock = registry.find("line.clock_recovery");
+    const ITool* phase = registry.find("line.phase_resolve");
+    REQUIRE(scrambler);
+    REQUIRE(dsearch);
+    REQUIRE(isearch);
+    REQUIRE(clock);
+    REQUIRE(phase);
+    std::mt19937 rng(41);
+    const std::string uw = "00011010110011111111110000011101";
+    auto textBits = [&](std::size_t bytes) {
+        std::string s;
+        const std::string words = "telemetry frame counter status ";
+        for (std::size_t i = 0; i < bytes; ++i) {
+            const unsigned char c = static_cast<unsigned char>(words[(i + rng() % 3) % words.size()]);
+            for (int k = 7; k >= 0; --k) s += ((c >> k) & 1) ? '1' : '0';
+        }
+        return s;
+    };
+
+    SECTION("Descrambler search finds a self-synchronizing scrambler") {
+        std::string plain;
+        for (int f = 0; f < 200; ++f) plain += uw + textBits(30);
+        ParamValues s;
+        s.set("preset", 11); // V.34 answering, x^23 + x^5 + 1, self-synchronizing
+        s.set("mode", 1);
+        const std::string scrambled = runRegistryTool(*scrambler, *fromBits(plain), s).first;
+        ParamValues d;
+        d.setText("sync", "0x1ACFFC1D");
+        d.setText("extra", "");
+        d.set("sample", 64);
+        d.set("rows", 0);
+        const auto [out, report] = runRegistryTool(*dsearch, *fromBits(scrambled), d);
+        INFO(report);
+        CHECK(report.find(" 1. ITU-T V.34 / V.32 (answering)") != std::string::npos);
+        REQUIRE(out.size() == plain.size());
+        CHECK(out.substr(100) == plain.substr(100)); // synchronized after 23 bits
+    }
+
+    SECTION("Descrambler search by structure: CCSDS restarted every row") {
+        // Rows of 32 + 320 bits; the scrambler restarts at each row start (after the sync word in real CCSDS
+        // the ASM is not scrambled; here the whole row is, for simplicity).
+        std::string plain, scrambled;
+        ParamValues s;
+        s.set("preset", 3); // CCSDS
+        s.set("mode", 1);
+        for (int f = 0; f < 120; ++f) {
+            const std::string row = uw + textBits(40);
+            plain += row;
+            scrambled += runRegistryTool(*scrambler, *fromBits(row), s).first;
+        }
+        ParamValues d;
+        d.setText("sync", "");
+        d.setText("extra", "");
+        d.set("sample", 64);
+        d.set("rows", 1);
+        const auto src = fromBits(scrambled);
+        ToolInput in{*src, 0, src->bitSize(), RowGeometry{src->bitSize(), 352, 0}, {}};
+        BitWriter w;
+        ToolOutput o{w, {}, {}};
+        JobControl control;
+        dsearch->run(in, d, o, control);
+        INFO(o.report);
+        CHECK(o.report.find(" 1. CCSDS") != std::string::npos);
+        CHECK(o.report.find("restarted every row") != std::string::npos);
+        const auto res = w.finish("x");
+        std::string got;
+        for (BitPos i = 0; i < res->bitSize(); ++i) got += readBit(*res, i) ? '1' : '0';
+        CHECK(got == plain);
+    }
+
+    SECTION("Interleaver finder: block 8 x 16 bits and convolutional 4 x 3 bytes") {
+        std::string plain;
+        for (int f = 0; f < 64; ++f) plain += "01000111" + textBits(15); // 128 bits per frame, 0x47 first
+        const unsigned R = 8, C = 16;
+        std::string inter(plain.size(), '0');
+        for (std::size_t base = 0; base + R * C <= plain.size(); base += R * C)
+            for (unsigned r = 0; r < R; ++r)
+                for (unsigned c = 0; c < C; ++c) inter[base + c * R + r] = plain[base + r * C + c];
+        ParamValues p;
+        p.setText("sync", "0x47");
+        p.set("kind", 0);
+        p.set("unit", 1);
+        p.set("min", 2);
+        p.set("max", 20);
+        p.set("min2", 2);
+        p.set("max2", 20);
+        p.set("sample", 8);
+        const auto [out, report] = runRegistryTool(*isearch, *fromBits(inter), p);
+        INFO(report);
+        CHECK(report.find(" 1. block 8 rows x 16 columns") != std::string::npos);
+        CHECK(out == plain);
+
+        // Convolutional (Forney), bytes: branch j delays by j * M * B symbols.
+        const unsigned B = 4, M = 3;
+        std::vector<std::string> sym;
+        for (std::size_t i = 0; i + 8 <= plain.size(); i += 8) sym.push_back(plain.substr(i, 8));
+        std::string conv;
+        for (std::size_t n = 0; n < sym.size(); ++n) {
+            const std::size_t d = (n % B) * M * B;
+            conv += n >= d ? sym[n - d] : std::string(8, '0');
+        }
+        p.set("kind", 1);
+        p.set("unit", 8);
+        p.set("min", 2);
+        p.set("max", 8);
+        p.set("min2", 1);
+        p.set("max2", 8);
+        const auto [cout_, creport] = runRegistryTool(*isearch, *fromBits(conv), p);
+        INFO(creport);
+        CHECK(creport.find(" 1. convolutional 4 branches x delay 3") != std::string::npos);
+        const std::size_t delay = (B - 1) * M * B * 8;
+        REQUIRE(cout_.size() == conv.size());
+        CHECK(cout_.substr(delay) == plain.substr(0, conv.size() - delay));
+    }
+
+    SECTION("Clock recovery with jitter and drift") {
+        std::string symbols, samples;
+        double t = 0, period = 7.3;
+        for (int i = 0; i < 3000; ++i) symbols += (rng() & 1) ? '1' : '0';
+        for (char s : symbols) {
+            const double jitter = (double(rng() % 100) / 100.0 - 0.5) * 0.8;
+            const double end = t + period + jitter;
+            while (double(samples.size()) < end) samples += s;
+            t += period;
+            period += 0.0001; // slow drift: 4 % over the stream
+        }
+        ParamValues c;
+        c.setText("sps", "");
+        c.set("gain", 10);
+        c.set("track", 1);
+        const auto [out, report] = runRegistryTool(*clock, *fromBits(samples), c);
+        INFO(report);
+        CHECK(report.find("Estimated 7.") != std::string::npos);
+        // The recovered symbols contain the middle of the original sequence.
+        CHECK(out.find(symbols.substr(1000, 1000)) != std::string::npos);
+        CHECK(std::abs(static_cast<long>(out.size()) - 3000) < 5);
+    }
+
+    SECTION("QPSK phase ambiguity: rotated and I/Q swapped") {
+        std::string data;
+        for (int f = 0; f < 40; ++f) {
+            data += uw;
+            for (int i = 0; i < 200; ++i) data += (rng() & 1) ? '1' : '0';
+        }
+        // Received: rotated 180 degrees with I and Q swapped (Gray positions 00, 01, 11, 10).
+        static const unsigned toPos[4] = {0, 1, 3, 2}, fromPos[4] = {0, 1, 3, 2};
+        std::string rx = data;
+        for (std::size_t i = 0; i + 1 < rx.size(); i += 2) {
+            const unsigned s = (unsigned(rx[i] - '0') << 1) | unsigned(rx[i + 1] - '0');
+            unsigned r = fromPos[(toPos[s] + 2) % 4];
+            r = ((r & 1) << 1) | (r >> 1);
+            rx[i] = char('0' + (r >> 1));
+            rx[i + 1] = char('0' + (r & 1));
+        }
+        ParamValues p;
+        p.setText("sync", "0x1ACFFC1D");
+        p.set("mod", 1);
+        p.set("sample", 64);
+        const auto [out, report] = runRegistryTool(*phase, *fromBits(rx), p);
+        INFO(report);
+        CHECK(out == data);
+        p.set("mod", 0);
+        std::string inv = data;
+        for (char& ch : inv) ch = ch == '1' ? '0' : '1';
+        CHECK(runRegistryTool(*phase, *fromBits(inv), p).first == data);
+    }
+}

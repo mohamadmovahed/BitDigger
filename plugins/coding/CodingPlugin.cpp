@@ -10,6 +10,8 @@
 #include <cmath>
 #include <iomanip>
 #include <sstream>
+#include <functional>
+#include <set>
 
 using namespace bd;
 using namespace bd::coding;
@@ -190,6 +192,339 @@ public:
 };
 
 // ---- polynomial finder ------------------------------------------------------------------------------
+
+// ---- descrambler search ------------------------------------------------------------------------------
+
+/// Structure score helpers shared by the search tools: lower entropy = more structure.
+double minByteEntropy(const std::vector<std::uint8_t>& bits) {
+    double best = 8.0;
+    for (unsigned off = 0; off < 8; ++off) {
+        std::uint32_t hist[256] = {};
+        std::uint64_t n = 0;
+        for (std::size_t i = off; i + 8 <= bits.size(); i += 8) {
+            unsigned v = 0;
+            for (unsigned k = 0; k < 8; ++k) v = (v << 1) | bits[i + k];
+            ++hist[v];
+            ++n;
+        }
+        if (n == 0) continue;
+        double h = 0;
+        for (auto c : hist) {
+            if (c) {
+                const double p = double(c) / double(n);
+                h -= p * std::log2(p);
+            }
+        }
+        best = std::min(best, h);
+    }
+    return best;
+}
+
+/// Occurrences of `value`/`care` (at most 64 bits) at every bit position.
+std::uint64_t countPattern(const std::vector<std::uint8_t>& bits, const std::vector<std::uint8_t>& value,
+                           const std::vector<std::uint8_t>& care) {
+    const std::size_t n = value.size();
+    if (n == 0 || n > 64 || bits.size() < n) return 0;
+    std::uint64_t want = 0, mask = 0, window = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        want = (want << 1) | (value[i] & care[i]);
+        mask = (mask << 1) | care[i];
+    }
+    const std::uint64_t full = n == 64 ? ~0ull : (1ull << n) - 1;
+    std::uint64_t count = 0;
+    for (std::size_t i = 0; i < bits.size(); ++i) {
+        window = ((window << 1) | bits[i]) & full;
+        if (i + 1 >= n && (window & mask) == want) ++count;
+    }
+    return count;
+}
+
+std::vector<std::uint8_t> readBitsVec(const ToolInput& in, BitPos from, std::uint64_t count) {
+    std::vector<std::uint8_t> v(static_cast<std::size_t>(count));
+    BitReader r(in.source, from, from + count);
+    for (auto& b : v) b = r.readBit();
+    return v;
+}
+
+class DescramblerSearchTool final : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"coding.descrambler_search", "Descrambler Search", "Channel Coding",
+                "Tries every known scrambler (self-synchronizing; additive from the start of the data; additive restarted "
+                "at every row) and ranks them: by how often the sync word appears in the output, or else by how much "
+                "structure the output has (lowest 8-bit entropy). Opens the best result."};
+    }
+    std::vector<ParamDef> params() const override {
+        ParamDef pattern;
+        pattern.id = "sync";
+        pattern.label = "Sync word to look for (optional)";
+        pattern.type = ParamDef::Type::Pattern;
+        pattern.tooltip = "Up to 64 bits. Empty: rank by structure (entropy).";
+        return {pattern,
+                text("extra", "More polynomials to try (optional)", "",
+                     "Comma separated, e.g. x^17 + x^14 + 1, x^20 + x^3 + 1. Tried in all modes with an all-ones seed."),
+                integer("sample", "Bits to test per candidate (kbit)", 512, 16, 100000),
+                boolean("rows", "Also try additive scramblers restarted at every row", true)};
+    }
+    std::string validate(const ParamValues& v, const ToolInput&) const override {
+        std::vector<std::uint8_t> a, c;
+        if (!v.text("sync").empty() && (!parseToolPattern(v.text("sync"), a, c) || a.size() > 64)) {
+            return "The sync word must be up to 64 bits in binary or hex.";
+        }
+        return {};
+    }
+
+    struct Candidate {
+        std::string name;
+        Polynomial poly;
+        Scrambler::Type type;
+        std::vector<std::uint8_t> seed;
+        int mode; ///< 0 = self-synchronizing, 1 = additive from the start, 2 = additive per row
+        double score = 0;
+        std::uint64_t syncs = 0;
+        double entropy = 8;
+    };
+
+    static void apply(const Candidate& c, const ToolInput& in, BitPos from, std::uint64_t count, std::uint64_t rowBits,
+                      const std::function<void(bool)>& sink) {
+        Scrambler s(c.poly, c.type, true, c.seed);
+        BitReader r(in.source, from, from + count);
+        const RowGeometry& g = in.frames;
+        while (!r.atEnd()) {
+            const BitPos pos = r.position();
+            if (c.mode == 2 && rowBits && pos >= g.shift && (pos - g.shift) % rowBits == 0) s.reset();
+            sink(s.process(r.readBit()));
+        }
+    }
+
+    void run(const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) const override {
+        std::vector<std::uint8_t> syncValue, syncCare;
+        const bool haveSync = !v.text("sync").empty() && parseToolPattern(v.text("sync"), syncValue, syncCare);
+        std::vector<Candidate> cands;
+        std::set<std::string> seen;
+        auto add = [&](const std::string& name, const Polynomial& p, Scrambler::Type type, std::vector<std::uint8_t> seed) {
+            if (type == Scrambler::Type::Multiplicative) {
+                const std::string key = "m" + formatPolynomial(p);
+                if (seen.insert(key).second) cands.push_back({name, p, type, std::vector<std::uint8_t>(p.degree(), 0), 0});
+                return;
+            }
+            if (seed.size() != p.degree()) seed.assign(p.degree(), 1);
+            const std::string key = "a" + formatPolynomial(p) + std::string(seed.begin(), seed.end());
+            if (!seen.insert(key).second) return;
+            cands.push_back({name, p, type, seed, 1});
+            if (v.flag("rows")) cands.push_back({name, p, type, seed, 2});
+        };
+        for (std::size_t i = 1; i < scramblerPresets().size(); ++i) {
+            const auto& pr = scramblerPresets()[i];
+            const auto poly = parsePolynomial(pr.polynomial);
+            if (!poly) continue;
+            std::vector<std::uint8_t> seed;
+            if (pr.type == Scrambler::Type::Additive) seed = *parseSeed(pr.seed, poly->degree());
+            add(pr.name, *poly, pr.type, seed);
+            // Any polynomial can be either kind: also try the other one.
+            if (pr.type == Scrambler::Type::Additive) {
+                add(formatPolynomial(*poly) + ", self-synchronizing", *poly, Scrambler::Type::Multiplicative, {});
+            } else {
+                add(formatPolynomial(*poly) + ", additive", *poly, Scrambler::Type::Additive, {});
+            }
+        }
+        std::stringstream extra(v.text("extra"));
+        for (std::string item; std::getline(extra, item, ',');) {
+            if (const auto poly = parsePolynomial(item)) {
+                add(formatPolynomial(*poly) + ", additive", *poly, Scrambler::Type::Additive, {});
+                add(formatPolynomial(*poly) + ", self-synchronizing", *poly, Scrambler::Type::Multiplicative, {});
+            }
+        }
+        const std::uint64_t sample = std::min<std::uint64_t>(in.end - in.begin, static_cast<std::uint64_t>(v.integer("sample", 512)) * 1024);
+        const std::uint64_t rowBits = in.frames.rowBits;
+        control.setTotal(cands.size() + 1);
+        // The undescrambled input as a baseline.
+        const auto raw = readBitsVec(in, in.begin, sample);
+        const double rawEntropy = minByteEntropy(raw);
+        const std::uint64_t rawSyncs = haveSync ? countPattern(raw, syncValue, syncCare) : 0;
+        std::vector<std::uint8_t> buf;
+        buf.reserve(sample);
+        for (Candidate& c : cands) {
+            if (control.cancelled()) return;
+            buf.clear();
+            apply(c, in, in.begin, sample, rowBits, [&](bool b) { buf.push_back(b); });
+            c.entropy = minByteEntropy(buf);
+            c.syncs = haveSync ? countPattern(buf, syncValue, syncCare) : 0;
+            c.score = haveSync ? double(c.syncs) - c.entropy * 1e-3 : 8.0 - c.entropy;
+            control.advance(1);
+        }
+        std::stable_sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) { return a.score > b.score; });
+        static const char* modes[] = {"self-synchronizing", "additive, from the start", "additive, restarted every row"};
+        std::ostringstream r;
+        r << std::fixed << "Tested " << cands.size() << " candidates on " << sample << " bits. Without descrambling: entropy "
+          << std::setprecision(3) << rawEntropy << " bits/byte";
+        if (haveSync) r << ", sync word " << rawSyncs << "x";
+        r << ".\n\n";
+        for (std::size_t i = 0; i < cands.size() && i < 12; ++i) {
+            const Candidate& c = cands[i];
+            r << std::setw(2) << i + 1 << ". " << c.name << "\n     " << modes[c.mode] << ": entropy " << std::setprecision(3)
+              << c.entropy;
+            if (haveSync) r << ", sync word " << c.syncs << "x";
+            r << '\n';
+        }
+        const Candidate& best = cands.front();
+        const bool better = haveSync ? best.syncs > rawSyncs : best.entropy < rawEntropy - 0.05;
+        if (!better) {
+            r << "\nNo candidate is clearly better than the data as it is: the scrambler may be unknown (try Find Scrambler "
+                 "Polynomial on a stretch of idle data), additive with an unknown phase, or the data is not scrambled.";
+            out.report = r.str();
+            return;
+        }
+        r << "\nOutput: the whole input descrambled with #1.";
+        apply(best, in, in.begin, in.end - in.begin, rowBits, [&](bool b) { out.bits.writeBit(b); });
+        out.outputName = "Descrambled";
+        out.report = r.str();
+    }
+};
+
+// ---- interleaver finder --------------------------------------------------------------------------------
+
+class InterleaverSearchTool final : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"coding.interleaver_search", "Interleaver Finder", "Channel Coding",
+                "Tries block interleavers (rows x columns, written by rows and read by columns) and convolutional "
+                "(Forney) interleavers (branches x delay, as in DVB) and ranks the deinterleaved results by how often "
+                "the sync word appears, or else by structure (lowest entropy). Opens the best one."};
+    }
+    std::vector<ParamDef> params() const override {
+        ParamDef pattern;
+        pattern.id = "sync";
+        pattern.label = "Sync word to look for (optional)";
+        pattern.type = ParamDef::Type::Pattern;
+        pattern.tooltip = "Up to 64 bits, e.g. 0x47 for MPEG-TS. Empty: rank by structure (entropy).";
+        return {
+            pattern,
+            choice("kind", "Interleaver", {"Block", "Convolutional (Forney)", "Both"}, 2),
+            integer("unit", "Symbol size (bits)", 1, 1, 64, "1 for bit interleavers, 8 for byte interleavers (DVB)."),
+            integer("min", "Smallest rows / branches", 2, 2, 4096),
+            integer("max", "Largest rows / branches", 64, 2, 4096),
+            integer("min2", "Smallest columns / delay", 1, 1, 4096),
+            integer("max2", "Largest columns / delay", 64, 1, 4096),
+            integer("sample", "Bits to test per candidate (kbit)", 256, 8, 100000),
+        };
+    }
+    std::string validate(const ParamValues& v, const ToolInput&) const override {
+        std::vector<std::uint8_t> a, c;
+        if (!v.text("sync").empty() && (!parseToolPattern(v.text("sync"), a, c) || a.size() > 64)) {
+            return "The sync word must be up to 64 bits in binary or hex.";
+        }
+        if (v.integer("min") > v.integer("max") || v.integer("min2") > v.integer("max2")) return "Check the ranges.";
+        const double combos = double(v.integer("max") - v.integer("min") + 1) * double(v.integer("max2") - v.integer("min2") + 1);
+        if (combos > 200000) return "Too many combinations: narrow the ranges.";
+        return {};
+    }
+
+    /// Deinterleaves `in` (symbols of `unit` bits). Block: rows x cols per block (whole blocks only).
+    /// Convolutional: branch j delayed by (B - 1 - j) * M symbols-per-branch.
+    static void deinterleave(const std::vector<std::uint8_t>& in, unsigned unit, bool block, std::uint64_t a,
+                             std::uint64_t b, std::vector<std::uint8_t>& out) {
+        const std::uint64_t symbols = in.size() / unit;
+        out.clear();
+        if (block) {
+            const std::uint64_t size = a * b, blocks = symbols / size;
+            out.resize(blocks * size * unit);
+            for (std::uint64_t k = 0; k < blocks; ++k) {
+                const std::uint64_t base = k * size;
+                for (std::uint64_t r = 0; r < a; ++r) {
+                    for (std::uint64_t c = 0; c < b; ++c) {
+                        const std::uint64_t src = (base + c * a + r) * unit, dst = (base + r * b + c) * unit;
+                        for (unsigned u = 0; u < unit; ++u) out[dst + u] = in[src + u];
+                    }
+                }
+            }
+        } else {
+            out.assign(symbols * unit, 0);
+            for (std::uint64_t n = 0; n < symbols; ++n) {
+                const std::uint64_t j = n % a;
+                const std::uint64_t delay = (a - 1 - j) * b * a;
+                if (n < delay) continue;
+                for (unsigned u = 0; u < unit; ++u) out[n * unit + u] = in[(n - delay) * unit + u];
+            }
+        }
+    }
+
+    void run(const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) const override {
+        std::vector<std::uint8_t> sv, sc;
+        const bool haveSync = !v.text("sync").empty() && parseToolPattern(v.text("sync"), sv, sc);
+        const auto unit = static_cast<unsigned>(v.integer("unit", 1));
+        const auto kind = v.integer("kind", 2);
+        const auto a0 = static_cast<std::uint64_t>(v.integer("min", 2)), a1 = static_cast<std::uint64_t>(v.integer("max", 64));
+        const auto b0 = static_cast<std::uint64_t>(v.integer("min2", 1)), b1 = static_cast<std::uint64_t>(v.integer("max2", 64));
+        const std::uint64_t sample = std::min<std::uint64_t>(in.end - in.begin, static_cast<std::uint64_t>(v.integer("sample", 256)) * 1024);
+        const auto data = readBitsVec(in, in.begin, sample);
+        struct Result {
+            bool block;
+            std::uint64_t a, b;
+            double entropy;
+            std::uint64_t syncs;
+            double score;
+        };
+        std::vector<Result> results;
+        const double rawEntropy = minByteEntropy(data);
+        const std::uint64_t rawSyncs = haveSync ? countPattern(data, sv, sc) : 0;
+        std::vector<std::uint8_t> buf;
+        control.setTotal((a1 - a0 + 1) * (b1 - b0 + 1) * (kind == 2 ? 2 : 1));
+        for (int k = 0; k < 2; ++k) {
+            const bool block = k == 0;
+            if ((block && kind == 1) || (!block && kind == 0)) continue;
+            for (std::uint64_t a = a0; a <= a1; ++a) {
+                for (std::uint64_t b = b0; b <= b1; ++b) {
+                    control.advance(1);
+                    if (control.cancelled()) return;
+                    if (block && a * b * unit * 2 > sample) continue; // need at least two blocks
+                    if (!block && (a - 1) * b * a * unit * 2 > sample) continue;
+                    deinterleave(data, unit, block, a, b, buf);
+                    if (!block) buf.erase(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>((a - 1) * b * a * unit));
+                    Result r{block, a, b, minByteEntropy(buf), haveSync ? countPattern(buf, sv, sc) : 0, 0};
+                    // Sync counts are compared per bit tested (candidates keep different amounts of data).
+                    r.score = haveSync ? double(r.syncs) / std::max<double>(1, double(buf.size())) * 1e6 - r.entropy * 1e-3
+                                       : 8.0 - r.entropy;
+                    results.push_back(r);
+                }
+            }
+        }
+        if (results.empty()) {
+            out.report = "Not enough data for these sizes: select more data or lower the ranges.";
+            return;
+        }
+        std::stable_sort(results.begin(), results.end(), [](const Result& x, const Result& y) { return x.score > y.score; });
+        std::ostringstream r;
+        r << std::fixed << "Tested " << results.size() << " interleavers on " << sample << " bits (" << unit
+          << "-bit symbols). Without deinterleaving: entropy " << std::setprecision(3) << rawEntropy;
+        if (haveSync) r << ", sync word " << rawSyncs << "x";
+        r << ".\n\n";
+        for (std::size_t i = 0; i < results.size() && i < 12; ++i) {
+            const Result& x = results[i];
+            r << std::setw(2) << i + 1 << ". " << (x.block ? "block " : "convolutional ") << x.a
+              << (x.block ? " rows x " : " branches x delay ") << x.b << (x.block ? " columns" : "") << ": entropy "
+              << std::setprecision(3) << x.entropy;
+            if (haveSync) r << ", sync word " << x.syncs << "x";
+            r << '\n';
+        }
+        const Result& best = results.front();
+        const bool better = haveSync ? best.syncs > rawSyncs : best.entropy < rawEntropy - 0.05;
+        if (!better) {
+            r << "\nNo interleaver is clearly better than the data as it is.";
+            out.report = r.str();
+            return;
+        }
+        // Output: the whole input deinterleaved with the best candidate.
+        const auto all = readBitsVec(in, in.begin, in.end - in.begin);
+        deinterleave(all, unit, best.block, best.a, best.b, buf);
+        for (auto bit : buf) out.bits.writeBit(bit != 0);
+        if (best.block) out.rowBits = best.a * best.b * unit;
+        out.outputName = "Deinterleaved";
+        r << "\nOutput: the whole input deinterleaved with #1"
+          << (best.block ? "." : " (the first symbols are zeros until the delay lines fill).");
+        out.report = r.str();
+    }
+};
 
 class FindPolynomialTool : public ITool {
 public:
@@ -717,6 +1052,8 @@ BD_PLUGIN_EXPORT int bitdigger_plugin_api_version() {
 
 BD_PLUGIN_EXPORT void bitdigger_register_tools(ToolSink& sink) {
     sink.add(std::make_unique<ScramblerTool>());
+    sink.add(std::make_unique<DescramblerSearchTool>());
+    sink.add(std::make_unique<InterleaverSearchTool>());
     sink.add(std::make_unique<FindPolynomialTool>());
     sink.add(std::make_unique<ConvEncodeTool>());
     sink.add(std::make_unique<ViterbiTool>());

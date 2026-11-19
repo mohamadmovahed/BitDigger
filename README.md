@@ -122,6 +122,15 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - **Recipes** (Tools → Recipes): every tab made by a tool remembers the chain of tools and settings that made it.
   Save that chain as a named recipe and run it on other data in one step (e.g. descramble → sync align → RS
   decode → CRC check). Recipes are JSON files in the recipes folder.
+- **Clock Recovery** (Tools → Line Codes): oversampled data (several samples per symbol) to symbols: estimates the
+  samples per symbol, follows clock drift with a digital PLL locked to the edges, majority decision per symbol.
+- **Resolve BPSK / QPSK Phase Ambiguity** (Tools → Line Codes): tries inversion (BPSK) or the 4 rotations × I/Q
+  swap and both bit-pair alignments (QPSK) and keeps the variant where the sync word appears most.
+- **Descrambler Search** (Tools → Channel Coding): tries every known scrambler self-synchronizing, additive from
+  the start and additive restarted at every row (plus your own polynomials) and ranks them by sync word count
+  or by structure (lowest entropy); opens the best result.
+- **Interleaver Finder** (Tools → Channel Coding): tries block (rows × columns) and convolutional (Forney,
+  branches × delay) interleavers on bits or bytes and ranks the deinterleaved data the same way.
 - **Sync Word Search and Align** (Tools → Framing): finds a sync word (unique word) with optional bit errors and
   the inverted word (BPSK phase ambiguity: those frames are inverted back), then cuts the data into frames starting
   at each sync word, one per row. Select the sync word in the data before opening the tool and it becomes the

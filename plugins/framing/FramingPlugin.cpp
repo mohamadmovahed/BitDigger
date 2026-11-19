@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdlib>
 #include <iomanip>
 #include <map>
 #include <sstream>
@@ -526,6 +527,260 @@ public:
     }
 };
 
+// ---- clock recovery ------------------------------------------------------------------------------------
+
+class ClockRecoveryTool final : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"line.clock_recovery", "Clock Recovery (Oversampled Bits)", "Line Codes",
+                "Turns oversampled data (several samples per symbol, e.g. from a logic analyzer or a demodulator) "
+                "into symbols: estimates the samples per symbol from the run lengths, then follows the clock with a "
+                "digital PLL locked to the edges and takes the majority of the samples around each symbol centre."};
+    }
+    std::vector<ParamDef> params() const override {
+        ParamDef rate;
+        rate.id = "sps";
+        rate.label = "Samples per symbol (empty = estimate)";
+        rate.type = ParamDef::Type::Text;
+        rate.tooltip = "e.g. 8 or 7.95; empty estimates it from the data.";
+        return {rate, integer("gain", "Loop gain (%)", 10, 0, 100, "How strongly each edge corrects the timing; 0 = free running."),
+                boolean("track", "Track the clock rate (frequency drift)", true)};
+    }
+    std::string validate(const ParamValues& v, const ToolInput&) const override {
+        const std::string t = v.text("sps");
+        if (t.empty()) return {};
+        char* end = nullptr;
+        const double d = std::strtod(t.c_str(), &end);
+        return (end && *end == 0 && d >= 1.5 && d <= 100000) ? std::string() : "Samples per symbol: a number from 1.5 up.";
+    }
+
+    /// Estimates samples per symbol from run lengths: the most common run (single symbols are the most frequent
+    /// runs in random data), refined over all runs.
+    static double estimate(const ToolInput& in, std::uint64_t sample) {
+        BitReader r(in.source, in.begin, in.begin + sample);
+        std::vector<std::uint64_t> runs;
+        if (r.atEnd()) return 0;
+        bool prev = r.readBit();
+        std::uint64_t len = 1;
+        bool first = true;
+        while (!r.atEnd()) {
+            const bool b = r.readBit();
+            if (b == prev) {
+                ++len;
+                continue;
+            }
+            if (!first) runs.push_back(len); // the first run may be cut
+            first = false;
+            prev = b;
+            len = 1;
+        }
+        if (runs.size() < 8) return 0;
+        std::map<std::uint64_t, std::uint64_t> hist;
+        for (auto l : runs) ++hist[l];
+        // Smooth over +-1 sample and take the peak.
+        std::uint64_t best = 0;
+        double bestCount = -1;
+        for (const auto& [l, c] : hist) {
+            const double s = double(c) + 0.5 * double(hist.count(l - 1) ? hist.at(l - 1) : 0) + 0.5 * double(hist.count(l + 1) ? hist.at(l + 1) : 0);
+            if (s > bestCount) { bestCount = s; best = l; }
+        }
+        double t = double(best);
+        for (int iter = 0; iter < 3; ++iter) {
+            double total = 0, symbols = 0;
+            for (auto l : runs) {
+                const double k = std::round(double(l) / t);
+                if (k >= 1 && k <= 16) { total += double(l); symbols += k; }
+            }
+            if (symbols > 0) t = total / symbols;
+        }
+        return t;
+    }
+
+    void run(const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) const override {
+        double period = v.text("sps").empty() ? 0.0 : std::strtod(v.text("sps").c_str(), nullptr);
+        const bool estimated = period == 0;
+        if (estimated) {
+            period = estimate(in, std::min<std::uint64_t>(in.end - in.begin, 1u << 22));
+            if (period < 1.5) {
+                out.report = "Could not estimate the samples per symbol (too few edges). Enter it.";
+                return;
+            }
+        }
+        const double alpha = double(v.integer("gain", 10)) / 100.0;
+        const double beta = v.flag("track") ? alpha * alpha / 4 : 0.0;
+        const double nominal = period;
+        BitReader r(in.source, in.begin, in.end);
+        // Keep a window of recent samples for the majority decision.
+        const auto half = static_cast<std::uint64_t>(std::max(0.0, std::floor(period / 4)));
+        std::vector<std::uint8_t> ring(1u << 16);
+        const std::uint64_t mask = ring.size() - 1;
+        double next = period / 2; // first symbol centre (sample index relative to begin)
+        std::uint64_t i = 0, edges = 0, symbols = 0;
+        double errSum = 0;
+        int prev = -1;
+        std::uint64_t pending = 0;
+        while (!r.atEnd()) {
+            const bool b = r.readBit();
+            ring[i & mask] = b;
+            if (prev >= 0 && static_cast<int>(b) != prev) {
+                // Edge between samples i-1 and i: symbol boundaries should be half a period from the centres.
+                const double edge = double(i) - 0.5;
+                double err = edge - (next - period / 2);
+                err -= period * std::round(err / period);
+                next += alpha * err;
+                period = std::clamp(period + beta * err, nominal * 0.8, nominal * 1.2);
+                ++edges;
+                errSum += std::abs(err) / period;
+            }
+            prev = b;
+            // Decide a symbol once the samples up to centre + half are in.
+            while (double(i) >= next + double(half)) {
+                const auto c = static_cast<std::int64_t>(std::llround(next));
+                int ones = 0, n = 0;
+                for (std::int64_t k = c - static_cast<std::int64_t>(half); k <= c + static_cast<std::int64_t>(half); ++k) {
+                    if (k < 0 || static_cast<std::uint64_t>(k) > i || i - static_cast<std::uint64_t>(k) > mask) continue;
+                    ones += ring[static_cast<std::uint64_t>(k) & mask];
+                    ++n;
+                }
+                out.bits.writeBit(n > 0 && 2 * ones > n);
+                ++symbols;
+                next += period;
+            }
+            if (++pending == (1u << 20)) {
+                control.advance(pending);
+                pending = 0;
+                if (control.cancelled()) return;
+            }
+            ++i;
+        }
+        control.advance(pending);
+        std::ostringstream rep;
+        rep << std::fixed << std::setprecision(3) << (estimated ? "Estimated " : "Given ") << nominal
+            << " samples per symbol; at the end " << period << ".\nSymbols: " << symbols << ", edges: " << edges;
+        if (edges) rep << ", mean timing error " << std::setprecision(1) << 100.0 * errSum / double(edges) << " % of a symbol";
+        rep << ".\n";
+        out.outputName = "Recovered symbols";
+        out.report = rep.str();
+    }
+};
+
+// ---- phase ambiguity -------------------------------------------------------------------------------------
+
+class PhaseResolveTool final : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"line.phase_resolve", "Resolve BPSK / QPSK Phase Ambiguity", "Line Codes",
+                "A demodulator can lock in any of the constellation's symmetric positions: BPSK data may be inverted, "
+                "QPSK data rotated by 90 / 180 / 270 degrees and I / Q swapped. Tries every variant (and, for QPSK, "
+                "both bit-pair alignments) and keeps the one where the sync word appears most."};
+    }
+    std::vector<ParamDef> params() const override {
+        ParamDef pattern;
+        pattern.id = "sync";
+        pattern.label = "Sync word";
+        pattern.type = ParamDef::Type::Pattern;
+        pattern.defaultText = "0x1ACF FC1D";
+        return {pattern, choice("mod", "Modulation", {"BPSK (2 variants)", "QPSK, Gray coded (8 variants)"}, 1),
+                integer("sample", "Bits to test (kbit)", 1024, 8, 1'000'000)};
+    }
+    std::string validate(const ParamValues& v, const ToolInput&) const override {
+        std::vector<std::uint8_t> a, c;
+        return parseToolPattern(v.text("sync"), a, c) && a.size() <= 64 ? std::string()
+                                                                         : "Enter the sync word (up to 64 bits).";
+    }
+
+    /// Variant k of a QPSK symbol (2 bits, I first): rotation by (k % 4) * 90 degrees, then I/Q swap if k >= 4.
+    static unsigned qpsk(unsigned sym, unsigned k) {
+        static const unsigned toPos[4] = {0, 1, 3, 2}; // Gray: 00, 01, 11, 10 around the circle
+        static const unsigned fromPos[4] = {0, 1, 3, 2};
+        unsigned s = fromPos[(toPos[sym & 3] + k) % 4];
+        if (k >= 4) s = ((s & 1) << 1) | (s >> 1);
+        return s;
+    }
+
+    static void transform(const std::vector<std::uint8_t>& in, bool bpsk, unsigned k, unsigned offset,
+                          std::vector<std::uint8_t>& out) {
+        out.assign(in.size(), 0);
+        if (bpsk) {
+            for (std::size_t i = 0; i < in.size(); ++i) out[i] = in[i] ^ (k & 1);
+            return;
+        }
+        for (std::size_t i = 0; i < offset && i < in.size(); ++i) out[i] = in[i];
+        for (std::size_t i = offset; i + 1 < in.size(); i += 2) {
+            const unsigned s = qpsk((unsigned(in[i]) << 1) | in[i + 1], k);
+            out[i] = static_cast<std::uint8_t>(s >> 1);
+            out[i + 1] = static_cast<std::uint8_t>(s & 1);
+        }
+        if ((in.size() - offset) % 2) out.back() = in.back();
+    }
+
+    void run(const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) const override {
+        std::vector<std::uint8_t> sv, sc;
+        parseToolPattern(v.text("sync"), sv, sc);
+        const bool bpsk = v.integer("mod") == 0;
+        const std::uint64_t sample = std::min<std::uint64_t>(in.end - in.begin, static_cast<std::uint64_t>(v.integer("sample", 1024)) * 1024);
+        auto read = [&](std::uint64_t n) {
+            std::vector<std::uint8_t> d(static_cast<std::size_t>(n));
+            BitReader r(in.source, in.begin, in.begin + n);
+            for (auto& b : d) b = r.readBit();
+            return d;
+        };
+        auto count = [&](const std::vector<std::uint8_t>& bits, std::uint64_t* first) {
+            const std::size_t n = sv.size();
+            std::uint64_t want = 0, msk = 0, w = 0, c = 0;
+            for (std::size_t i = 0; i < n; ++i) { want = (want << 1) | (sv[i] & sc[i]); msk = (msk << 1) | sc[i]; }
+            const std::uint64_t full = n == 64 ? ~0ull : (1ull << n) - 1;
+            for (std::size_t i = 0; i < bits.size(); ++i) {
+                w = ((w << 1) | bits[i]) & full;
+                if (i + 1 >= n && (w & msk) == want) {
+                    if (c == 0 && first) *first = i + 1 - n;
+                    ++c;
+                }
+            }
+            return c;
+        };
+        const auto data = read(sample);
+        static const char* names[8] = {"as received", "rotated 90 degrees", "rotated 180 degrees", "rotated 270 degrees",
+                                       "I/Q swapped", "I/Q swapped, rotated 90 degrees", "I/Q swapped, rotated 180 degrees",
+                                       "I/Q swapped, rotated 270 degrees"};
+        struct R { unsigned k, offset; std::uint64_t count, first; };
+        std::vector<R> res;
+        std::vector<std::uint8_t> buf;
+        for (unsigned offset = 0; offset < (bpsk ? 1u : 2u); ++offset) {
+            for (unsigned k = 0; k < (bpsk ? 2u : 8u); ++k) {
+                if (control.cancelled()) return;
+                transform(data, bpsk, k, offset, buf);
+                std::uint64_t first = 0;
+                const std::uint64_t c = count(buf, &first);
+                res.push_back({k, offset, c, first});
+            }
+        }
+        std::stable_sort(res.begin(), res.end(), [](const R& a, const R& b) { return a.count > b.count; });
+        std::ostringstream rep;
+        rep << "Sync word occurrences in " << sample << " bits:\n";
+        for (const R& x : res) {
+            rep << "  " << (bpsk ? (x.k ? "inverted" : "as received") : names[x.k]);
+            if (!bpsk) rep << ", symbol pairs from bit " << x.offset;
+            rep << ": " << x.count;
+            if (x.count) rep << " (first at bit " << x.first << ')';
+            rep << '\n';
+        }
+        const R& best = res.front();
+        if (best.count == 0) {
+            rep << "\nThe sync word was not found in any variant. Check the sync word, the bit rate and differential "
+                   "coding (try the Differential / NRZ-I tool first).";
+            out.report = rep.str();
+            return;
+        }
+        const auto all = read(in.end - in.begin);
+        transform(all, bpsk, best.k, best.offset, buf);
+        for (auto b : buf) out.bits.writeBit(b != 0);
+        out.outputName = "Phase corrected";
+        rep << "\nOutput: the whole input " << (bpsk ? (best.k ? "inverted" : "as received") : names[best.k]) << ".";
+        out.report = rep.str();
+    }
+};
+
 } // namespace
 
 BD_PLUGIN_EXPORT int bitdigger_plugin_api_version() {
@@ -536,4 +791,6 @@ BD_PLUGIN_EXPORT void bitdigger_register_tools(ToolSink& sink) {
     sink.add(std::make_unique<SyncTool>());
     sink.add(std::make_unique<PeriodTool>());
     sink.add(std::make_unique<HdlcTool>());
+    sink.add(std::make_unique<ClockRecoveryTool>());
+    sink.add(std::make_unique<PhaseResolveTool>());
 }
