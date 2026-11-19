@@ -15,6 +15,7 @@
 #include "gui/PacketPanel.h"
 #include "gui/EntropyPanel.h"
 #include "gui/Recipe.h"
+#include "gui/TemplatePanel.h"
 #include "core/Analysis.h"
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
@@ -270,6 +271,10 @@ void MainWindow::createActions() {
     m_act["colstats"]->setToolTip(tr("Find constant, counter and random fields: statistics of every bit position in "
                                      "the rows, shown as a colour strip under the ruler  (Ctrl+Shift+T)"));
     frames->addAction(tr("&Hide Column Statistics"), this, [this] { m_view->setColumnStats(nullptr); });
+    frames->addAction(tr("Structure &Template..."), this, [this] {
+        m_templateDock->show();
+        m_templateDock->raise();
+    })->setToolTip(tr("Describe the frame layout in a small template language and decode every row into a table"));
 
     // Tools
     m_toolsMenu = menuBar()->addMenu(tr("&Tools"));
@@ -615,6 +620,33 @@ void MainWindow::createDocks() {
     });
     connect(m_entropyPanel, &EntropyPanel::jumpTo, this, [this](BitPos pos) { m_view->goTo(pos); });
     connect(m_view, &BitView::topRowChanged, this, &MainWindow::updateEntropyRange);
+
+    m_templatePanel = new TemplatePanel(this);
+    m_templateDock = new QDockWidget(tr("Structure Template"), this);
+    m_templateDock->setObjectName("templateDock");
+    m_templateDock->setWidget(m_templatePanel);
+    addDockWidget(Qt::BottomDockWidgetArea, m_templateDock);
+    tabifyDockWidget(m_resultsDock, m_templateDock);
+    m_templateDock->hide();
+    connect(m_templateDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (visible) {
+            updateTemplatePanel();
+        }
+    });
+    connect(m_templatePanel, &TemplatePanel::selectBits, this, [this](BitPos start, std::uint64_t bits) {
+        m_view->setSelectionMode(SelectionMode::Linear);
+        m_view->selectRange(start, bits);
+    });
+    connect(m_templatePanel, &TemplatePanel::addFields, this, [this](const QList<std::tuple<QString, quint64, quint64>>& fields) {
+        for (const auto& [name, offset, length] : fields) {
+            addField(offset, length, name);
+        }
+    });
+    connect(m_view, &BitView::cursorChanged, this, [this] {
+        if (m_templateDock->isVisible()) {
+            m_templatePanel->showRowOf(m_view->cursor());
+        }
+    });
     m_view->setMarkProvider([this](BitPos from, BitPos to, std::vector<BitView::Mark>& out) {
         m_results->provideMarks(from, to, out, m_baseSource.get());
     });
@@ -668,6 +700,9 @@ void MainWindow::createDocks() {
             entropy->setText(tr("Entropy Graph"));
             entropy->setShortcut(QKeySequence(tr("Ctrl+Shift+E")));
             menu->addAction(entropy);
+            QAction* tmpl = m_templateDock->toggleViewAction();
+            tmpl->setShortcut(QKeySequence(tr("Ctrl+Shift+M")));
+            menu->addAction(tmpl);
             m_inspectorDock->toggleViewAction()->setIcon(lineIcon("inspector"));
             m_bookmarkDock->toggleViewAction()->setIcon(lineIcon("bookmark"));
             m_fieldDock->toggleViewAction()->setIcon(lineIcon("field"));
@@ -844,6 +879,7 @@ void MainWindow::onRowBitsChanged(int bits) {
     }
     m_view->setRowBits(static_cast<std::uint64_t>(bits));
     syncSpinBoxes();
+    updateTemplatePanel();
 }
 
 void MainWindow::onGroupBitsChanged(int bits) {
@@ -856,6 +892,7 @@ void MainWindow::onShiftChanged(int bits) {
         m_view->setColumnStats(nullptr);
     }
     m_view->setShift(static_cast<std::uint64_t>(bits));
+    updateTemplatePanel();
 }
 
 void MainWindow::adjustRowBits(int delta) {
@@ -970,6 +1007,7 @@ void MainWindow::activateDocument(int index) {
     updateStatus();
     updateEntropy();
     updatePacketPanel();
+    updateTemplatePanel();
 }
 
 void MainWindow::closeDocument(int index) {
@@ -1514,6 +1552,13 @@ void MainWindow::runSavedRecipe(const QString& path) {
         }
     };
     runTask(task);
+}
+
+void MainWindow::updateTemplatePanel() {
+    if (!m_templatePanel || !m_templateDock->isVisible()) {
+        return;
+    }
+    m_templatePanel->setData(m_source, m_view->geometry());
 }
 
 void MainWindow::updateEntropy() {
@@ -2325,9 +2370,12 @@ void MainWindow::runTool(const ITool* tool) {
         }
     }
     ToolInput preview{*m_source, 0, m_source->bitSize(), frames, fields};
-    // The selected bits (up to 1024) fill Pattern parameters such as a sync word.
+    // The selected bits (up to 1024) fill Pattern parameters such as a sync word. The cursor alone (one display
+    // unit) is not a selection.
     QString selectedBits;
-    if (const auto sel = selectedBitsSource(1024); sel && sel->bitSize() > 0) {
+    const bool realSelection = m_view->selection().mode != SelectionMode::Linear ||
+                               m_view->selectionEnd() - m_view->selectionStart() > m_view->viewUnitBits();
+    if (const auto sel = realSelection ? selectedBitsSource(1024) : nullptr; sel && sel->bitSize() > 0) {
         for (BitPos i = 0; i < sel->bitSize(); ++i) {
             selectedBits += readBit(*sel, i) ? QLatin1Char('1') : QLatin1Char('0');
         }

@@ -8,6 +8,10 @@
 #include "gui/ToolDialog.h"
 #include "gui/ToolRegistry.h"
 #include "gui/Recipe.h"
+#include "gui/TemplatePanel.h"
+#include <QTableView>
+#include <QPushButton>
+#include <QPlainTextEdit>
 
 #define CATCH_CONFIG_RUNNER
 #include <catch2/catch_session.hpp>
@@ -1567,4 +1571,48 @@ TEST_CASE("Signal tools: descrambler and interleaver search, clock recovery, pha
         for (char& ch : inv) ch = ch == '1' ? '0' : '1';
         CHECK(runRegistryTool(*phase, *fromBits(inv), p).first == data);
     }
+}
+
+TEST_CASE("Template panel decodes rows and offers fixed fields", "[gui][template]") {
+    // Rows of 32 bits: 8-bit type, 8-bit length, 16-bit counter.
+    std::string bits;
+    for (int r = 0; r < 50; ++r) {
+        for (int k = 7; k >= 0; --k) bits += ((0xA5 >> k) & 1) ? '1' : '0';
+        for (int k = 7; k >= 0; --k) bits += ((r % 3 >> k) & 1) ? '1' : '0';
+        for (int k = 15; k >= 0; --k) bits += ((r >> k) & 1) ? '1' : '0';
+    }
+    const auto src = fromBits(bits);
+    TemplatePanel panel;
+    panel.setTemplateText(QStringLiteral("hex(8) type == 0xA5\nu8 len { 0: zero }\nu16 counter\n"));
+    panel.setData(src, RowGeometry{src->bitSize(), 32, 0});
+    REQUIRE(panel.apply());
+    auto* table = panel.findChild<QTableView*>();
+    REQUIRE(table);
+    QAbstractItemModel* m = table->model();
+    CHECK(m->rowCount() == 50);
+    REQUIRE(m->columnCount() == 4);
+    CHECK(m->headerData(3, Qt::Horizontal).toString() == QStringLiteral("counter"));
+    CHECK(m->data(m->index(7, 3)).toString() == QStringLiteral("7"));
+    CHECK(m->data(m->index(3, 2)).toString() == QStringLiteral("0 (zero)"));
+    CHECK(m->data(m->index(0, 1)).toString() == QStringLiteral("0xA5"));
+
+    QSignalSpy select(&panel, &TemplatePanel::selectBits);
+    QTest::mouseClick(table->viewport(), Qt::LeftButton, {}, table->visualRect(m->index(2, 3)).center());
+    REQUIRE(select.size() == 1);
+    CHECK(select[0][0].value<bd::BitPos>() == 2 * 32 + 16);
+    CHECK(select[0][1].value<std::uint64_t>() == 16);
+
+    QSignalSpy fields(&panel, &TemplatePanel::addFields);
+    for (auto* b : panel.findChildren<QPushButton*>()) {
+        if (b->text() == QStringLiteral("Add as Fields")) b->click();
+    }
+    REQUIRE(fields.size() == 1);
+    const auto list = fields[0][0].value<QList<std::tuple<QString, quint64, quint64>>>();
+    REQUIRE(list.size() == 3);
+    CHECK(std::get<0>(list[2]) == QStringLiteral("counter"));
+    CHECK(std::get<1>(list[2]) == 16u);
+
+    // A parse error is reported, not applied.
+    panel.setTemplateText(QStringLiteral("u8 a\nfloat b\n"));
+    CHECK_FALSE(panel.apply());
 }

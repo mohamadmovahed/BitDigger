@@ -214,6 +214,9 @@ private:
     QDockWidget* m_inspectorDock = nullptr;
     PacketPanel* m_packetPanel = nullptr;
     class EntropyPanel* m_entropyPanel = nullptr;
+    class TemplatePanel* m_templatePanel = nullptr;
+    QDockWidget* m_templateDock = nullptr;
+    void updateTemplatePanel();
     QDockWidget* m_entropyDock = nullptr;
     int m_entropyGeneration = 0;
     QDockWidget* m_packetDock = nullptr;

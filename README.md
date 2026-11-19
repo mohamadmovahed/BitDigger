@@ -131,6 +131,26 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   or by structure (lowest entropy); opens the best result.
 - **Interleaver Finder** (Tools → Channel Coding): tries block (rows × columns) and convolutional (Forney,
   branches × delay) interleavers on bits or bytes and ranks the deinterleaved data the same way.
+- **Structure templates** (Frames → Structure Template, Ctrl+Shift+M): describe the frame layout in a small
+  language and every row is decoded into a table; click a value to select its bits, **Add as Fields** turns the
+  fixed-position fields into document fields. Examples for CCSDS TM frames, space packets, IPv4 and MPEG-TS are
+  built in; templates are saved as `.bdt` files.
+
+  ```
+  u2      version == 0          # unsigned 2 bits; "== value" marks rows where it differs (red)
+  u10     scid
+  u3      vcid { 0: "real time", 7: idle }
+  bool    ocf
+  u8      mc_count
+  hex(16) status
+  if (ocf) { bytes(remaining / 8 - 4) data  hex(32) clcw } else { bytes(remaining / 8) data }
+  ```
+
+  Types: `uN` / `sN` (1–64 bits), `le16` / `le32` / `le64` (and `sle…`), `bool`, `bits(n)`, `hex(n)`,
+  `bytes(n)`, `ascii(n)`, `bcd(n)`, `tbcd(n)`, `skip(n)`, `align(n)`; sizes are expressions over earlier
+  fields, `remaining` and `pos`; blocks `if (…) {…} else {…}` and `repeat (n) {…}`.
+
+  ![CCSDS TM frames decoded with a structure template](docs/images/template.png)
 - **Sync Word Search and Align** (Tools → Framing): finds a sync word (unique word) with optional bit errors and
   the inverted word (BPSK phase ambiguity: those frames are inverted back), then cuts the data into frames starting
   at each sync word, one per row. Select the sync word in the data before opening the tool and it becomes the
