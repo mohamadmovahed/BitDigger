@@ -418,4 +418,130 @@ bool PatternSearchDialog::extractRows() const {
     return m_extract->isChecked();
 }
 
+FloatSearchDialog::FloatSearchDialog(const SearchScope& scope, QWidget* parent) : QDialog(parent), m_scope(scope) {
+    setWindowTitle(tr("Find Floating-Point Numbers"));
+    QSettings s;
+    s.beginGroup("findFloats");
+    m_format = new QComboBox(this);
+    m_format->addItems({tr("float (32 bit) and double (64 bit)"), tr("float (32 bit)"), tr("double (64 bit)")});
+    m_format->setCurrentIndex(s.value("format", 0).toInt());
+    m_order = new QComboBox(this);
+    m_order->addItems({tr("Big and little endian"), tr("Big endian"), tr("Little endian (x86, ARM)")});
+    m_order->setCurrentIndex(s.value("order", 0).toInt());
+    auto number = [this](const QString& text, const QString& tip) {
+        auto* e = new QLineEdit(text, this);
+        e->setToolTip(tip);
+        connect(e, &QLineEdit::textChanged, this, &FloatSearchDialog::validate);
+        return e;
+    };
+    m_min = number(s.value("min", QStringLiteral("-1000")).toString(), tr("Smallest valid value, e.g. -90, 0, -1e6"));
+    m_max = number(s.value("max", QStringLiteral("1000")).toString(), tr("Largest valid value, e.g. 90, 1e6"));
+    m_minAbs = number(s.value("minAbs", QStringLiteral("0.001")).toString(),
+                      tr("Numbers closer to zero than this are not valid (random bytes often decode to tiny values). 0 = no limit"));
+    m_zero = new QCheckBox(tr("Zero counts as a valid number"), this);
+    m_zero->setChecked(s.value("zero", false).toBool());
+    m_zero->setToolTip(tr("Off by default: runs of zero bytes would be found everywhere"));
+    m_count = new QSpinBox(this);
+    m_count->setRange(1, 65535);
+    m_count->setValue(s.value("count", 4).toInt());
+    m_count->setToolTip(tr("How many valid numbers must follow each other to make a result"));
+    m_start = new QComboBox(this);
+    m_start->addItems({tr("Byte boundaries"), tr("Every 4 / 8 bytes (aligned values)"), tr("Any bit (slower)")});
+    m_start->setCurrentIndex(s.value("start", 0).toInt());
+    m_overlap = new QCheckBox(tr("Also report runs that overlap another result"), this);
+    m_overlap->setChecked(s.value("overlap", false).toBool());
+    m_overlap->setToolTip(tr("The same bytes read with another size or byte order often also look valid; normally only the "
+                             "first run is reported"));
+    m_maxHits = maxHitsSpin(this, s.value("maxHits", 10'000'000).toInt());
+    m_info = new QLabel(this);
+    m_info->setWordWrap(true);
+
+    auto* range = new QWidget(this);
+    auto* rl = new QHBoxLayout(range);
+    rl->setContentsMargins(0, 0, 0, 0);
+    rl->addWidget(m_min);
+    rl->addWidget(new QLabel(tr("to"), range));
+    rl->addWidget(m_max);
+    auto* form = new QFormLayout;
+    form->addRow(tr("Number type:"), m_format);
+    form->addRow(tr("Byte order:"), m_order);
+    form->addRow(tr("Valid range:"), range);
+    form->addRow(tr("Ignore values smaller than (absolute):"), m_minAbs);
+    form->addRow(m_zero);
+    form->addRow(tr("Consecutive numbers:"), m_count);
+    form->addRow(tr("Numbers start at:"), m_start);
+    form->addRow(m_overlap);
+    m_selectionOnly = scopeButtons(this, scope, form);
+    form->addRow(tr("Maximum results:"), m_maxHits);
+    m_extract = extractCheck(this, s.value("extractRows", false).toBool());
+    form->addRow(m_extract);
+    m_buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    m_buttons->button(QDialogButtonBox::Ok)->setText(tr("Find"));
+    auto* layout = new QVBoxLayout(this);
+    layout->addLayout(form);
+    layout->addWidget(m_info);
+    layout->addWidget(m_buttons);
+    connect(m_buttons, &QDialogButtonBox::accepted, this, [this] {
+        saveSettings();
+        accept();
+    });
+    connect(m_buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    validate();
+}
+
+void FloatSearchDialog::validate() {
+    bool a = false, b = false, c = false;
+    const double lo = m_min->text().trimmed().toDouble(&a);
+    const double hi = m_max->text().trimmed().toDouble(&b);
+    const double abs = m_minAbs->text().trimmed().toDouble(&c);
+    QString error;
+    if (!a || !b || !c) error = tr("Enter numbers, e.g. -1000, 0.5 or 1e6.");
+    else if (lo > hi) error = tr("The smallest value is larger than the largest.");
+    else if (abs < 0) error = tr("The minimum absolute value cannot be negative.");
+    m_info->setText(error.isEmpty() ? QString() : QStringLiteral("<span style='color:#c0392b'>%1</span>").arg(error));
+    m_buttons->button(QDialogButtonBox::Ok)->setEnabled(error.isEmpty());
+}
+
+FloatSearchOptions FloatSearchDialog::options() const {
+    FloatSearchOptions o;
+    o.float32 = m_format->currentIndex() != 2;
+    o.float64 = m_format->currentIndex() != 1;
+    o.bigEndian = m_order->currentIndex() != 2;
+    o.littleEndian = m_order->currentIndex() != 1;
+    o.minValue = m_min->text().trimmed().toDouble();
+    o.maxValue = m_max->text().trimmed().toDouble();
+    o.minAbs = m_minAbs->text().trimmed().toDouble();
+    o.allowZero = m_zero->isChecked();
+    o.minCount = static_cast<unsigned>(m_count->value());
+    o.start = static_cast<FloatSearchOptions::Start>(m_start->currentIndex());
+    o.allowOverlap = m_overlap->isChecked();
+    o.range = rangeOf(m_scope, m_selectionOnly);
+    o.maxHits = static_cast<std::uint64_t>(m_maxHits->value());
+    return o;
+}
+
+QString FloatSearchDialog::summary() const {
+    return tr("%1 or more %2 in [%3, %4]").arg(m_count->value()).arg(m_format->currentText(), m_min->text(), m_max->text());
+}
+
+bool FloatSearchDialog::extractRows() const {
+    return m_extract->isChecked();
+}
+
+void FloatSearchDialog::saveSettings() const {
+    QSettings s;
+    s.beginGroup("findFloats");
+    s.setValue("format", m_format->currentIndex());
+    s.setValue("order", m_order->currentIndex());
+    s.setValue("min", m_min->text());
+    s.setValue("max", m_max->text());
+    s.setValue("minAbs", m_minAbs->text());
+    s.setValue("zero", m_zero->isChecked());
+    s.setValue("count", m_count->value());
+    s.setValue("start", m_start->currentIndex());
+    s.setValue("overlap", m_overlap->isChecked());
+    s.setValue("maxHits", m_maxHits->value());
+    s.setValue("extractRows", m_extract->isChecked());
+}
+
 } // namespace bd

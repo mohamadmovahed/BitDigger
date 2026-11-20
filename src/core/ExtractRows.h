@@ -5,6 +5,9 @@
 #include "core/Job.h"
 #include "core/RowLayout.h"
 
+#include <utility>
+#include <vector>
+
 namespace bd {
 
 enum class RowExtraction {
@@ -16,5 +19,12 @@ enum class RowExtraction {
 /// Returns the number of rows written.
 std::uint64_t extractRows(const BitSource& src, const ResultStore& results, const RowGeometry& frames,
                           RowExtraction mode, BitWriter& out, JobControl& control);
+
+/// Writes every complete row whose bits [column, column + value.size()) match `value` where `care` is 1
+/// (keepEqual) or do not match (!keepEqual). Returns {rows written, rows checked}.
+std::pair<std::uint64_t, std::uint64_t> filterRows(const BitSource& src, const RowGeometry& rows, std::uint64_t column,
+                                                   const std::vector<std::uint8_t>& value,
+                                                   const std::vector<std::uint8_t>& care, bool keepEqual, BitWriter& out,
+                                                   JobControl& control);
 
 } // namespace bd

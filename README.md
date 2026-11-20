@@ -109,7 +109,8 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   sequence count gaps.
 - **File Carver** (Tools → Protocols): PNG, JPEG, GIF, BMP, ZIP, PDF, ELF, Windows EXE / DLL, RIFF (WAV, AVI,
   WEBP), 7-Zip and SQLite files found by signature, with the size taken from each format's structure; can save
-  them into a folder. Works at byte or any bit position.
+  them into a folder. The found files' bits open in a new tab, back to back (the report gives each file's
+  offset) or one file per row. Works at byte or any bit position.
 - **Entropy graph** (View → Entropy Graph, Ctrl+Shift+E): byte entropy along the whole data — constant areas,
   text, compressed / encrypted parts stand out; the visible part is marked and a click jumps there.
 
@@ -151,6 +152,16 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   fields, `remaining` and `pos`; blocks `if (…) {…} else {…}` and `repeat (n) {…}`.
 
   ![CCSDS TM frames decoded with a structure template](docs/images/template.png)
+- **Find Floating-Point Numbers** (Search menu, Ctrl+Shift+G): runs of consecutive float (32-bit) and / or double
+  (64-bit) numbers, big and / or little endian, whose values all lie in your valid range — e.g. at least 4
+  numbers between -100 and 2000. Tiny values (as random bytes often give), zeros and overlapping "shadow" runs
+  (the same bytes read with another size or byte order) are left out unless you allow them. Results go to the
+  Results panel with the decoded values; F3 steps through them.
+
+  ![Runs of float values found in telemetry rows](docs/images/floats.png)
+- **Filter Rows by Selected Bits** (Frames menu, Ctrl+Shift+K): select some bits inside a row (or a Columns
+  block), and the rows whose bits at that position equal — or differ from — the selected pattern open in a new
+  tab. The pattern can be edited, with x / ? as don't-care bits.
 - **Sync Word Search and Align** (Tools → Framing): finds a sync word (unique word) with optional bit errors and
   the inverted word (BPSK phase ambiguity: those frames are inverted back), then cuts the data into frames starting
   at each sync word, one per row. Select the sync word in the data before opening the tool and it becomes the

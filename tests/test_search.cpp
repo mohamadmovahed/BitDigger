@@ -344,3 +344,87 @@ TEST_CASE("Extract the rows that contain search results", "[search][extract]") {
     REQUIRE(a->bitSize() == 16); // 8 bits from bit 8 and 8 bits from bit 28
     CHECK(readBits(*a, 0, 16) == 0xAAAA);   // both rows start with the match
 }
+
+TEST_CASE("Float search finds runs of numbers in range", "[search][float]") {
+    std::mt19937 rng(77);
+    std::vector<std::uint8_t> data(4000);
+    for (auto& b : data) b = static_cast<std::uint8_t>(rng());
+    auto putF32le = [&](std::size_t at, float f) {
+        std::uint32_t u;
+        std::memcpy(&u, &f, 4);
+        for (int k = 0; k < 4; ++k) data[at + k] = static_cast<std::uint8_t>(u >> (8 * k));
+    };
+    auto putF64be = [&](std::size_t at, double d) {
+        std::uint64_t u;
+        std::memcpy(&u, &d, 8);
+        for (int k = 0; k < 8; ++k) data[at + k] = static_cast<std::uint8_t>(u >> (56 - 8 * k));
+    };
+    for (int i = 0; i < 6; ++i) putF32le(37 + 4 * i, 20.5f + float(i));     // 6 floats, little endian
+    for (int i = 0; i < 5; ++i) putF64be(1000 + 8 * i, 3.25 * (i + 1));    // 5 doubles, big endian
+    for (int i = 0; i < 3; ++i) putF32le(2001 + 4 * i, 50.0f);              // too short
+    const auto src = std::make_shared<MemorySource>(data, "floats");
+    FloatSearchOptions o;
+    o.minValue = 0;
+    o.maxValue = 100;
+    o.minAbs = 0.01;
+    o.minCount = 4;
+    ResultStore store;
+    JobControl control;
+    findFloats(*src, o, store, control);
+    std::vector<Hit> hits;
+    for (std::uint64_t i = 0; i < store.size(); ++i) hits.push_back(store.at(i));
+    for (const Hit& h : hits) UNSCOPED_INFO(h.pos / 8 << " +" << h.pos % 8 << " count " << h.count << " flags " << int(h.flags) << ": " << floatHitText(*src, h, 8));
+    REQUIRE(hits.size() == 2);
+    CHECK(hits[0].pos == 37 * 8);
+    CHECK(hits[0].count == 6);
+    CHECK(hits[0].flags == HitLittleEndian);
+    CHECK(floatHitText(*src, hits[0], 3) == "20.5, 21.5, 22.5, ...");
+    CHECK(hits[1].pos == 1000 * 8);
+    CHECK(hits[1].count == 5);
+    CHECK(hits[1].flags == HitDouble);
+    CHECK(floatHitValue(*src, hits[1], 4) == 16.25);
+
+    // Only every 4 / 8 bytes from the start: the run at byte 37 is not aligned and is not found.
+    o.start = FloatSearchOptions::Start::ValueSize;
+    ResultStore aligned;
+    findFloats(*src, o, aligned, control);
+    // (Bytes 40.. read big endian are also in range: that shadow is aligned and is reported here.)
+    REQUIRE(aligned.size() >= 1);
+    for (std::uint64_t i = 0; i < aligned.size(); ++i) CHECK(aligned.at(i).pos != 37 * 8);
+    CHECK(aligned.at(aligned.size() - 1).pos == 1000 * 8);
+    // Any bit: same results on data shifted by 3 bits.
+    std::vector<std::uint8_t> shifted(data.size() + 1, 0);
+    for (std::size_t i = 0; i < data.size(); ++i) {
+        shifted[i] |= static_cast<std::uint8_t>(data[i] >> 3);
+        shifted[i + 1] |= static_cast<std::uint8_t>(data[i] << 5);
+    }
+    const auto src2 = std::make_shared<MemorySource>(shifted, "shifted");
+    o.start = FloatSearchOptions::Start::AnyBit;
+    ResultStore anyBit;
+    findFloats(*src2, o, anyBit, control);
+    REQUIRE(anyBit.size() == 2);
+    CHECK(anyBit.at(0).pos == 37 * 8 + 3);
+    CHECK(anyBit.at(1).pos == 1000 * 8 + 3);
+}
+
+TEST_CASE("Float search can report overlapping runs", "[search][float]") {
+    std::vector<std::uint8_t> data(64, 0xFF);
+    for (int i = 0; i < 6; ++i) {
+        const float f = 20.5f + float(i);
+        std::uint32_t u;
+        std::memcpy(&u, &f, 4);
+        for (int k = 0; k < 4; ++k) data[8 + 4 * i + k] = static_cast<std::uint8_t>(u >> (8 * k));
+    }
+    const auto src = std::make_shared<MemorySource>(data, "f");
+    FloatSearchOptions o;
+    o.minValue = 0;
+    o.maxValue = 100;
+    o.minAbs = 0.01;
+    ResultStore a, b;
+    JobControl c;
+    findFloats(*src, o, a, c);
+    o.allowOverlap = true;
+    findFloats(*src, o, b, c);
+    CHECK(a.size() == 1);
+    CHECK(b.size() > 1); // e.g. the same bytes read big endian one byte later
+}

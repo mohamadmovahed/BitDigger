@@ -10,7 +10,7 @@ add_library(bitdigger_core STATIC
     Inspector.h Inspector.cpp
     ResultStore.h ResultStore.cpp
     Job.h Job.cpp
-    Search.h StringFinder.cpp PatternSearch.cpp
+    Search.h StringFinder.cpp PatternSearch.cpp FloatSearch.cpp
     Field.h Field.cpp
     TempArray.h TempArray.cpp
     FrameSort.h FrameSort.cpp

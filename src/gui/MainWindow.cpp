@@ -26,6 +26,8 @@
 #include "gui/ToolRegistry.h"
 
 #include <QAction>
+#include <tuple>
+#include <QRadioButton>
 #include <climits>
 #include <QPushButton>
 #include <QDialogButtonBox>
@@ -250,6 +252,9 @@ void MainWindow::createActions() {
     m_act["search"] = search->addAction(tr("Find &Pattern..."), QKeySequence::Find, this, &MainWindow::findPattern);
     m_act["strings"] = search->addAction(tr("Find &Strings (ASCII / BCD)..."), QKeySequence(tr("Ctrl+Shift+F")), this,
                       &MainWindow::findStrings);
+    m_act["floats"] = search->addAction(tr("Find &Floating-Point Numbers..."), QKeySequence(tr("Ctrl+Shift+G")), this,
+                                        &MainWindow::findFloats);
+    m_act["floats"]->setToolTip(tr("Find runs of consecutive float / double numbers inside a value range"));
     m_act["diff"] = search->addAction(tr("&Compare with Tab..."), QKeySequence(tr("Ctrl+Shift+D")), this,
                                       &MainWindow::compareWithTab);
     m_act["diff"]->setToolTip(tr("Find the bits that differ from another open tab; F3 jumps to the next difference"));
@@ -271,6 +276,10 @@ void MainWindow::createActions() {
     m_act["colstats"]->setToolTip(tr("Find constant, counter and random fields: statistics of every bit position in "
                                      "the rows, shown as a colour strip under the ruler  (Ctrl+Shift+T)"));
     frames->addAction(tr("&Hide Column Statistics"), this, [this] { m_view->setColumnStats(nullptr); });
+    m_act["filter"] = frames->addAction(tr("&Filter Rows by Selected Bits..."), QKeySequence(tr("Ctrl+Shift+K")), this,
+                                        &MainWindow::filterRows);
+    m_act["filter"]->setToolTip(tr("Select bits inside a row, then keep the rows whose bits at that position equal "
+                                   "(or differ from) the selection  (Ctrl+Shift+K)"));
     frames->addAction(tr("Structure &Template..."), this, [this] {
         m_templateDock->show();
         m_templateDock->raise();
@@ -1901,6 +1910,152 @@ void MainWindow::findPattern() {
     set->title = shortTitle(dialog.patternText());
     const PatternSearchOptions options = dialog.options();
     startJob(set, [set, options](JobControl& control) { return searchPattern(*set->source, options, *set->store, control); });
+}
+
+void MainWindow::filterRows() {
+    if (!m_source || m_source->bitSize() == 0) {
+        return;
+    }
+    if (jobRunning()) {
+        statusBar()->showMessage(tr("Another task is running; cancel it first"), 3000);
+        return;
+    }
+    const RowGeometry g = m_view->geometry();
+    const BitSelection sel = m_view->selection();
+    std::uint64_t column = 0, width = 0;
+    BitPos patternPos = 0;
+    if (sel.mode == SelectionMode::Columns) {
+        column = sel.column;
+        width = sel.columnBits;
+        patternPos = g.rowStart(sel.firstRow) + column; // (file order when the view is not sorted)
+    } else if (sel.mode == SelectionMode::Linear) {
+        const BitPos s = m_view->selectionStart(), e = m_view->selectionEnd();
+        const std::uint64_t row = g.rowOf(s);
+        if (s < g.shift || e <= s || g.rowOf(e - 1) != row) {
+            QMessageBox::information(this, tr("Filter Rows"),
+                                     tr("Select the bits to compare inside one row (or a Columns block) first."));
+            return;
+        }
+        column = s - g.rowStart(row);
+        width = e - s;
+        patternPos = s;
+    } else {
+        QMessageBox::information(this, tr("Filter Rows"), tr("Select some bits inside a row (not whole rows) first."));
+        return;
+    }
+    if (width > 1024) {
+        QMessageBox::information(this, tr("Filter Rows"), tr("Select at most 1024 bits."));
+        return;
+    }
+    if (m_view->rowOrder()) {
+        patternPos = m_view->selectionStart(); // sorted view: the cursor row's data
+    }
+    QString patternText;
+    for (std::uint64_t i = 0; i < width; ++i) {
+        patternText += readBit(*m_source, patternPos + i) ? QLatin1Char('1') : QLatin1Char('0');
+        if (i % 4 == 3 && i + 1 < width) patternText += QLatin1Char(' ');
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Filter Rows"));
+    auto* where = new QLabel(tr("Bits %1 to %2 of every row (%3 bits), rows of %4 bits.")
+                                 .arg(column)
+                                 .arg(column + width - 1)
+                                 .arg(width)
+                                 .arg(g.rowBits),
+                             &dialog);
+    auto* pattern = new QLineEdit(patternText, &dialog);
+    pattern->setToolTip(tr("Binary (x or ? = don't care) or hex with 0x (? = don't-care nibble). Taken from the selection."));
+    pattern->setMinimumWidth(360);
+    auto* equal = new QRadioButton(tr("Keep rows where these bits equal the pattern"), &dialog);
+    auto* differ = new QRadioButton(tr("Keep rows where they differ from the pattern"), &dialog);
+    (QSettings().value("filterRows/differ", false).toBool() ? differ : equal)->setChecked(true);
+    auto* error = new QLabel(&dialog);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("Filter"));
+    auto check = [&] {
+        std::vector<std::uint8_t> v, c;
+        QString msg;
+        if (!parseToolPattern(pattern->text().toStdString(), v, c)) msg = tr("Enter a binary or 0x hex pattern.");
+        else if (v.size() != width) msg = tr("The pattern has %1 bits; the selection has %2.").arg(v.size()).arg(width);
+        error->setText(msg.isEmpty() ? QString() : QStringLiteral("<span style='color:#c0392b'>%1</span>").arg(msg));
+        buttons->button(QDialogButtonBox::Ok)->setEnabled(msg.isEmpty());
+    };
+    connect(pattern, &QLineEdit::textChanged, &dialog, check);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->addWidget(where);
+    auto* form = new QFormLayout;
+    form->addRow(tr("Pattern:"), pattern);
+    layout->addLayout(form);
+    layout->addWidget(equal);
+    layout->addWidget(differ);
+    layout->addWidget(error);
+    layout->addWidget(buttons);
+    check();
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    QSettings().setValue("filterRows/differ", differ->isChecked());
+    std::vector<std::uint8_t> value, care;
+    parseToolPattern(pattern->text().toStdString(), value, care);
+    const bool keepEqual = equal->isChecked();
+    struct Output {
+        std::shared_ptr<const BitSource> bits;
+        std::uint64_t kept = 0, rows = 0;
+    };
+    auto output = std::make_shared<Output>();
+    auto control = std::make_shared<JobControl>();
+    auto task = std::make_shared<Task>();
+    task->label = tr("Filtering rows");
+    task->control = control.get();
+    task->owner = control;
+    task->work = [source = m_source, g, column, value, care, keepEqual, control, output] {
+        BitWriter writer;
+        std::tie(output->kept, output->rows) = bd::filterRows(*source, g, column, value, care, keepEqual, writer, *control);
+        JobResult res;
+        res.cancelled = control->cancelled();
+        if (!res.cancelled && writer.bitCount() > 0) output->bits = writer.finish("filtered");
+        return res;
+    };
+    const QString docTitle = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
+    const QString what = tr("bits %1-%2 %3 %4").arg(column).arg(column + width - 1).arg(keepEqual ? QStringLiteral("=") : QStringLiteral("≠"), pattern->text());
+    task->done = [this, output, docTitle, what, g](const JobResult& r, double) {
+        if (r.cancelled) {
+            statusBar()->showMessage(tr("Filter cancelled"), 3000);
+            return;
+        }
+        if (!output->bits) {
+            QMessageBox::information(this, tr("Filter Rows"), tr("No row matches (%1 rows checked).").arg(output->rows));
+            return;
+        }
+        addDerivedDocument(output->bits, tr("Rows with %1 of %2").arg(what, docTitle), tr("Rows of %1 where %2").arg(docTitle, what));
+        m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(g.rowBits, kMaxRowBits)));
+        statusBar()->showMessage(tr("Kept %L1 of %L2 rows").arg(output->kept).arg(output->rows), 6000);
+    };
+    runTask(task);
+}
+
+void MainWindow::findFloats() {
+    if (!m_source || m_source->bitSize() == 0) {
+        return;
+    }
+    if (jobRunning()) {
+        statusBar()->showMessage(tr("A search is already running"), 3000);
+        return;
+    }
+    FloatSearchDialog dialog(scopeOf(m_view), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    auto set = std::make_shared<ResultSet>();
+    set->type = ResultSet::Type::Floats;
+    set->extractRowsWhenDone = dialog.extractRows();
+    set->description = dialog.summary();
+    set->title = tr("Numbers");
+    const FloatSearchOptions options = dialog.options();
+    startJob(set, [set, options](JobControl& control) { return bd::findFloats(*set->source, options, *set->store, control); });
 }
 
 void MainWindow::startJob(std::shared_ptr<ResultSet> set, std::function<JobResult(JobControl&)> run) {

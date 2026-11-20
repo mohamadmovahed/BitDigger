@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "core/ExtractRows.h"
 #include "core/FrameSort.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -168,4 +169,36 @@ TEST_CASE("Selection segments for linear, rows and columns", "[selection]") {
     tail.columnBits = 4;
     forEachSegment(tail, shortLast, nullptr, collect);
     CHECK(segs == std::vector<std::pair<BitPos, std::uint64_t>>{{93, 2}}); // clipped to the short row
+}
+
+TEST_CASE("Filter rows by the bits at a column", "[frames][filter]") {
+    // 6 rows of 16 bits; bits 4..7 hold the row's type (0xA or 0x5), shift of 3 bits before the first row.
+    BitWriter w;
+    w.writeBits(0b101, 3);
+    const unsigned types[] = {0xA, 0x5, 0xA, 0xA, 0x5, 0x3};
+    for (unsigned r = 0; r < 6; ++r) {
+        w.writeBits(r, 4);
+        w.writeBits(types[r], 4);
+        w.writeBits(0xC0 | r, 8);
+    }
+    w.writeBits(0xA, 7); // incomplete last row is ignored
+    const auto src = w.finish("rows");
+    const RowGeometry g{src->bitSize(), 16, 3};
+    JobControl c;
+    auto rowsOf = [](const BitSource& s) {
+        std::vector<unsigned> out;
+        for (BitPos p = 0; p + 16 <= s.bitSize(); p += 16) out.push_back(static_cast<unsigned>(readBits(s, p, 16)));
+        return out;
+    };
+    BitWriter eq;
+    const auto [kept, checked] = filterRows(*src, g, 4, {1, 0, 1, 0}, {1, 1, 1, 1}, true, eq, c);
+    CHECK(kept == 3);
+    CHECK(checked == 6);
+    CHECK(rowsOf(*eq.finish("eq")) == std::vector<unsigned>{0x0AC0, 0x2AC2, 0x3AC3});
+    BitWriter ne;
+    CHECK(filterRows(*src, g, 4, {1, 0, 1, 0}, {1, 1, 1, 1}, false, ne, c).first == 3);
+    CHECK(rowsOf(*ne.finish("ne")) == std::vector<unsigned>{0x15C1, 0x45C4, 0x53C5});
+    // Don't-care bits: xx1x matches 0xA (1010) and 0x3 (0011), not 0x5 (0101).
+    BitWriter dc;
+    CHECK(filterRows(*src, g, 4, {0, 0, 1, 0}, {0, 0, 1, 0}, true, dc, c).first == 4);
 }

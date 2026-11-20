@@ -441,12 +441,14 @@ public:
         return {"protocols.carve", "File Carver", "Protocols",
                 "Finds embedded files by their signature and structure: PNG, JPEG, GIF, BMP, ZIP (and DOCX / JAR / APK), "
                 "PDF, ELF, Windows PE (EXE / DLL), RIFF (WAV / AVI / WEBP), 7-Zip and SQLite. The size comes from the "
-                "file's own structure. Optionally saves the files into a folder."};
+                "file's own structure. Opens the files' bits in a new tab and can save them into a folder."};
     }
     std::vector<ParamDef> params() const override {
         return {
             choice("align", "File start", {"Byte aligned", "Any bit"}),
             integer("max_mb", "Maximum file size (MB)", 64, 1, 4096),
+            choice("output", "Open in a new tab", {"Files back to back", "One file per row (zero-padded)", "Nothing (list only)"}, 0,
+                   "Back to back: the report gives each file's offset in the new tab."),
             text("folder", "Save into folder (empty = list only)", "",
                  "Files are named <offset>.<type>, e.g. 0x1A2B00.png"),
             integer("max", "Maximum files", 10000, 1, 1'000'000),
@@ -473,13 +475,39 @@ public:
         }
         progress.finish(end);
         std::ostringstream r;
+        // Copy the files' bits into the output tab.
+        const auto output = v.integer("output");
+        std::vector<std::uint64_t> outOffsets;
+        if (output != 2 && !files.empty()) {
+            std::uint64_t longest = 0, total = 0;
+            for (const auto& f : files) {
+                longest = std::max(longest, f.size);
+                total += f.size;
+            }
+            const std::uint64_t rowBytes = output == 1 ? longest : 0;
+            std::uint64_t written = 0;
+            for (const auto& f : files) {
+                if (control.cancelled()) return;
+                outOffsets.push_back(written);
+                for (std::uint64_t i = 0; i < f.size; ++i) out.bits.writeBits(bytes.at(f.pos + i * 8), 8);
+                written += f.size;
+                for (std::uint64_t i = f.size; i < rowBytes; ++i) out.bits.writeBits(0, 8);
+                written += rowBytes > f.size ? rowBytes - f.size : 0;
+            }
+            if (output == 1) out.rowBits = longest * 8;
+            out.outputName = files.size() == 1 ? files.front().type : "Carved files";
+            (void)total;
+        }
         r << "Found " << files.size() << " file" << (files.size() == 1 ? "" : "s") << ".\n";
         std::map<std::string, std::uint64_t> types;
         for (const auto& f : files) ++types[f.type];
         for (const auto& [t, n] : types) r << "  " << t << ": " << n << '\n';
         r << '\n';
         for (std::size_t i = 0; i < files.size() && i < 40; ++i) {
-            r << offsetText(files[i].pos) << "  " << files[i].type << "  " << files[i].size << " bytes\n";
+            r << offsetText(files[i].pos) << "  " << files[i].type << "  " << files[i].size << " bytes";
+            if (output == 0 && i < outOffsets.size()) r << "  (new tab: byte 0x" << std::hex << std::uppercase << outOffsets[i] << std::dec << ')';
+            if (output == 1) r << "  (new tab: row " << i << ')';
+            r << '\n';
         }
         if (files.size() > 40) r << "... " << files.size() - 40 << " more\n";
         const std::string folder = v.text("folder");

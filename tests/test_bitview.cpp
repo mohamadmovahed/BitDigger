@@ -1293,6 +1293,7 @@ TEST_CASE("Protocols plugin: MPEG-TS, CCSDS frames and packets, file carver", "[
         p.set("align", 0);
         p.set("max_mb", 64);
         p.setText("folder", dir.filePath("carved").toStdString());
+        p.set("output", 0);
         p.set("max", 100);
         const auto report = runRegistryTool(*carve, *fromBits(bytesToBits(data)), p).second;
         INFO(report);
@@ -1301,6 +1302,13 @@ TEST_CASE("Protocols plugin: MPEG-TS, CCSDS frames and packets, file carver", "[
         CHECK(report.find("ZIP archive  " + std::to_string(zip.size()) + " bytes") != std::string::npos);
         CHECK(report.find("BMP image  70 bytes") != std::string::npos);
         CHECK(report.find("Saved 3 files") != std::string::npos);
+        // The files' bits open back to back in the new tab.
+        const auto [bitsOut, report2] = runRegistryTool(*carve, *fromBits(bytesToBits(data)), p);
+        std::vector<std::uint8_t> all = png;
+        all.insert(all.end(), zip.begin(), zip.end());
+        all.insert(all.end(), bmp.begin(), bmp.end());
+        CHECK(bitsOut == bytesToBits(all));
+        CHECK(report2.find("(new tab: byte 0x" ) != std::string::npos);
         QFile saved(dir.filePath("carved/0x64.png")); // PNG at byte 100
         REQUIRE(saved.open(QIODevice::ReadOnly));
         const QByteArray b = saved.readAll();

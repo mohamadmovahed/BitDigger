@@ -13,7 +13,7 @@ namespace bd {
 /// The results of one search: what was searched, the hits, and the job's state.
 /// Shared between the running job (worker thread) and the UI.
 struct ResultSet {
-    enum class Type { Strings, Pattern, Diff };
+    enum class Type { Strings, Pattern, Diff, Floats };
 
     Type type = Type::Strings;
     QString title;       ///< short tab title

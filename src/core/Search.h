@@ -88,6 +88,36 @@ struct PatternSearchOptions {
 JobResult searchPattern(const BitSource& src, const PatternSearchOptions& options, ResultStore& store,
                         JobControl& control);
 
+// ---- floating-point numbers ------------------------------------------------------------------------
+
+/// Finds runs of consecutive IEEE 754 numbers that all lie in a range, such as sensor readings or
+/// coordinates stored in a binary format.
+struct FloatSearchOptions {
+    bool float32 = true;      ///< single precision (4 bytes)
+    bool float64 = true;      ///< double precision (8 bytes)
+    bool bigEndian = true;
+    bool littleEndian = true;
+    double minValue = -1e6;   ///< valid range, inclusive
+    double maxValue = 1e6;
+    double minAbs = 0;        ///< ignore numbers closer to zero than this (except 0 itself, see allowZero)
+    bool allowZero = false;   ///< zeros are common in padding: off by default
+    unsigned minCount = 4;    ///< consecutive valid numbers needed for a result
+    bool allowOverlap = false; ///< off: a run inside an earlier result (other size / byte order) is not reported
+    enum class Start { Byte, ValueSize, AnyBit } start = Start::Byte; ///< ValueSize: every 4 / 8 bytes
+    BitRange range;
+    std::uint64_t maxHits = 10'000'000;
+    std::uint64_t chunkBits = std::uint64_t{1} << 28;
+};
+
+enum : std::uint8_t { HitFloat = 5 };
+enum : std::uint8_t { HitDouble = 2, HitLittleEndian = 4 }; ///< flags of HitFloat hits
+
+JobResult findFloats(const BitSource& src, const FloatSearchOptions& options, ResultStore& store, JobControl& control);
+/// Value `index` of a float hit.
+double floatHitValue(const BitSource& src, const Hit& hit, std::uint64_t index);
+/// "12.5, 13, 13.25, ..." (at most `maxValues` values).
+std::string floatHitText(const BitSource& src, const Hit& hit, std::size_t maxValues = 16);
+
 /// The bits of a hit as text: hex when the length is a multiple of 4 (and starts aligned), else binary.
 std::string bitsText(const BitSource& src, BitPos pos, std::uint64_t bits, std::size_t maxChars = 128);
 

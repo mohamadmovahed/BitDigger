@@ -88,4 +88,35 @@ private:
     QWidget* m_bcdOptions;
 };
 
+/// Runs of consecutive float / double numbers inside a value range.
+class FloatSearchDialog : public QDialog {
+    Q_OBJECT
+public:
+    FloatSearchDialog(const SearchScope& scope, QWidget* parent = nullptr);
+
+    FloatSearchOptions options() const;
+    QString summary() const;
+    bool extractRows() const;
+
+private:
+    void validate();
+    void saveSettings() const;
+
+    SearchScope m_scope;
+    QComboBox* m_format;
+    QComboBox* m_order;
+    QLineEdit* m_min;
+    QLineEdit* m_max;
+    QLineEdit* m_minAbs;
+    QCheckBox* m_zero;
+    QSpinBox* m_count;
+    QComboBox* m_start;
+    QCheckBox* m_overlap;
+    QRadioButton* m_selectionOnly;
+    QSpinBox* m_maxHits;
+    QCheckBox* m_extract;
+    QLabel* m_info;
+    QDialogButtonBox* m_buttons;
+};
+
 } // namespace bd

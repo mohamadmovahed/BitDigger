@@ -14,6 +14,9 @@ QString ResultSet::text(const Hit& hit, std::size_t maxChars) const {
     if (type == Type::Strings) {
         return QString::fromStdString(stringHitText(*source, hit, strings, maxChars));
     }
+    if (type == Type::Floats) {
+        return QString::fromStdString(floatHitText(*source, hit, std::max<std::size_t>(4, maxChars / 12)));
+    }
     if (type == Type::Diff) {
         const std::size_t half = maxChars / 2;
         const QString here = QString::fromStdString(bitsText(*source, hit.pos, hit.bits, half));
@@ -28,6 +31,11 @@ QString ResultSet::text(const Hit& hit, std::size_t maxChars) const {
 
 QString ResultSet::info(const Hit& hit) const {
     switch (hit.kind) {
+    case HitFloat:
+        return QObject::tr("%1 %2, %3 values")
+            .arg((hit.flags & HitDouble) ? QStringLiteral("double") : QStringLiteral("float"),
+                 (hit.flags & HitLittleEndian) ? QStringLiteral("LE") : QStringLiteral("BE"))
+            .arg(hit.count);
     case HitDiff:
         return (hit.flags & HitOnlyHere) ? QObject::tr("only in this data")
                                          : QObject::tr("%n bit(s) differ", nullptr, static_cast<int>(hit.bits));
