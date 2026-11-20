@@ -22,7 +22,11 @@ public:
     void inspect(const BitSource* source, BitPos start, std::uint64_t selectionBits, unsigned unitBits,
                  const BcdOptions& bcd);
 
+    /// Text describing the selected range (rows, columns, bits); empty hides it.
+    void setRangeText(const QString& text);
+
 private:
+    QLabel* m_range;
     QLabel* m_title;
     QTableWidget* m_table;
 };

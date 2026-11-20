@@ -27,6 +27,11 @@ InspectorPanel::InspectorPanel(QWidget* parent) : QWidget(parent) {
 
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
+    m_range = new QLabel(this);
+    m_range->setWordWrap(true);
+    m_range->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_range->hide();
+    layout->addWidget(m_range);
     layout->addWidget(m_title);
     layout->addWidget(m_table);
 }
@@ -57,6 +62,11 @@ void InspectorPanel::inspect(const BitSource* source, BitPos start, std::uint64_
         m_table->setItem(i, 0, label);
         m_table->setItem(i, 1, value);
     }
+}
+
+void InspectorPanel::setRangeText(const QString& text) {
+    m_range->setText(text);
+    m_range->setVisible(!text.isEmpty());
 }
 
 } // namespace bd

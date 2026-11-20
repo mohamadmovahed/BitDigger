@@ -125,7 +125,11 @@ public:
     /// The current selection in the current mode.
     BitSelection selection() const;
     void selectRows(std::uint64_t firstRow, std::uint64_t lastRow);
-    void selectColumns(std::uint64_t firstRow, std::uint64_t lastRow, std::uint64_t column, std::uint64_t bits);
+    /// `scroll`: bring the first row into view when it is not visible.
+    void selectColumns(std::uint64_t firstRow, std::uint64_t lastRow, std::uint64_t column, std::uint64_t bits,
+                       bool scroll = true);
+    /// Selects the same bits in every row (whole columns).
+    void selectWholeColumns(std::uint64_t column, std::uint64_t bits) { selectColumns(0, ~std::uint64_t{0}, column, bits, false); }
     std::uint64_t displayRowCount() const { return rowCount(); }
     /// Display row of a bit position.
     std::uint64_t displayRowOf(BitPos pos) const { return rowOfPos(pos); }
@@ -232,6 +236,7 @@ private:
     void rulerMouseMove(QMouseEvent* event);
     void rulerMouseRelease(QMouseEvent* event);
     bool dragPreview(std::uint64_t& offset, std::uint64_t& length) const;
+    void selectRulerColumns();
     template <typename Change> void relayout(Change&& change);
 
     friend class BitViewRuler;
@@ -271,7 +276,7 @@ private:
     std::shared_ptr<const FrameOrder> m_order;
     SelectionMode m_selectionMode = SelectionMode::Linear;
     std::vector<FieldMark> m_fields;
-    enum class RulerDrag { None, Create, Resize };
+    enum class RulerDrag { None, Create, Resize, Select };
     RulerDrag m_rulerDrag = RulerDrag::None;
     int m_dragField = -1;
     std::uint64_t m_dragAnchor = 0; ///< fixed unit while dragging

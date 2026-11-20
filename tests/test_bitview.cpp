@@ -9,6 +9,10 @@
 #include "gui/ToolRegistry.h"
 #include "gui/Recipe.h"
 #include "gui/TemplatePanel.h"
+#include "gui/SelectRangeDialog.h"
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLineEdit>
 #include <QTableView>
 #include <QPushButton>
 #include <QPlainTextEdit>
@@ -299,7 +303,7 @@ TEST_CASE("BitView unique-key order maps hidden frames to their key's row", "[gu
     CHECK(view.cursor() == 16 + 5); // same column in frame 1
 }
 
-TEST_CASE("Dragging across the ruler defines a field", "[gui][fields]") {
+TEST_CASE("Dragging across the ruler selects columns; Ctrl+drag defines a field", "[gui][fields]") {
     BitView view;
     view.resize(800, 300);
     view.setSource(pattern(256));
@@ -325,9 +329,27 @@ TEST_CASE("Dragging across the ruler defines a field", "[gui][fields]") {
     }
     REQUIRE(x0 > 0);
     auto centre = [&](int bit) { return QPoint(x0 + static_cast<int>((bit + 0.5) * charW), ruler->height() - 4); };
+    // A plain drag selects bits 4..11 in every row.
     QTest::mousePress(ruler, Qt::LeftButton, {}, centre(4));
     QTest::mouseMove(ruler, centre(11));
     QTest::mouseRelease(ruler, Qt::LeftButton, {}, centre(11));
+    CHECK(created.count() == 0);
+    BitSelection sel = view.selection();
+    CHECK(sel.mode == SelectionMode::Columns);
+    CHECK(sel.column == 4);
+    CHECK(sel.columnBits == 8);
+    CHECK(sel.firstRow == 0);
+    CHECK(sel.lastRow == 63); // 256 bytes in rows of 32 bits: every row
+    // Shift+click extends the column selection to bit 13.
+    QTest::mouseClick(ruler, Qt::LeftButton, Qt::ShiftModifier, centre(13));
+    sel = view.selection();
+    CHECK(sel.column == 4);
+    CHECK(sel.columnBits == 10);
+
+    // Ctrl+drag defines a field directly.
+    QTest::mousePress(ruler, Qt::LeftButton, Qt::ControlModifier, centre(4));
+    QTest::mouseMove(ruler, centre(11));
+    QTest::mouseRelease(ruler, Qt::LeftButton, Qt::ControlModifier, centre(11));
     REQUIRE(created.count() == 1);
     CHECK(created.at(0).at(0).toULongLong() == 4);
     CHECK(created.at(0).at(1).toULongLong() == 8);
@@ -342,6 +364,16 @@ TEST_CASE("Dragging across the ruler defines a field", "[gui][fields]") {
     REQUIRE(resized.count() == 1);
     CHECK(resized.at(0).at(1).toULongLong() == 4);
     CHECK(resized.at(0).at(2).toULongLong() == 12);
+
+    // Clicking a field selects its columns.
+    view.setFields({{20, 6, Qt::blue, "g", false}});
+    QSignalSpy clicked(&view, &BitView::fieldClicked);
+    QTest::mouseClick(ruler, Qt::LeftButton, {}, centre(22));
+    CHECK(clicked.count() == 1);
+    sel = view.selection();
+    CHECK(sel.mode == SelectionMode::Columns);
+    CHECK(sel.column == 20);
+    CHECK(sel.columnBits == 6);
 }
 
 TEST_CASE("ToolRegistry loads the example plugin", "[gui][plugins]") {
@@ -1623,4 +1655,51 @@ TEST_CASE("Template panel decodes rows and offers fixed fields", "[gui][template
     // A parse error is reported, not applied.
     panel.setTemplateText(QStringLiteral("u8 a\nfloat b\n"));
     CHECK_FALSE(panel.apply());
+}
+
+TEST_CASE("Select Range dialog: first and length, whole columns", "[gui][selection]") {
+    QSettings().setValue("selectRange/spec", 0);
+    QSettings().setValue("selectRange/unit", 0);
+    BitSelection current;
+    current.start = 10;
+    current.end = 20;
+    SelectRangeDialog d(current, 1000, 50, 20);
+    auto* spec = d.findChild<QComboBox*>("spec");
+    auto* mode = d.findChild<QComboBox*>("mode");
+    REQUIRE(spec);
+    REQUIRE(mode);
+    // Switching to "first and length" converts the last index 19 into the length 10.
+    spec->setCurrentIndex(1);
+    CHECK(d.findChild<QLineEdit*>("end")->text() == QStringLiteral("10"));
+    d.findChild<QLineEdit*>("start")->setText("100");
+    d.findChild<QLineEdit*>("end")->setText("64");
+    BitSelection s = d.selection();
+    CHECK(s.mode == SelectionMode::Linear);
+    CHECK(s.start == 100);
+    CHECK(s.end == 164);
+
+    // Rows: first 5, 3 rows.
+    mode->setCurrentIndex(mode->findData(static_cast<int>(SelectionMode::Rows)));
+    d.findChild<QLineEdit*>("rowFirst")->setText("5");
+    d.findChild<QLineEdit*>("rowLast")->setText("3");
+    s = d.selection();
+    CHECK(s.mode == SelectionMode::Rows);
+    CHECK(s.firstRow == 5);
+    CHECK(s.lastRow == 7);
+
+    // Whole columns: bits 8..11 of every row.
+    mode->setCurrentIndex(mode->findData(static_cast<int>(SelectionMode::Columns)));
+    d.findChild<QCheckBox*>("allRows")->setChecked(true);
+    d.findChild<QLineEdit*>("colFirst")->setText("8");
+    d.findChild<QLineEdit*>("colLast")->setText("4");
+    s = d.selection();
+    CHECK(s.mode == SelectionMode::Columns);
+    CHECK(s.firstRow == 0);
+    CHECK(s.lastRow == 49);
+    CHECK(s.column == 8);
+    CHECK(s.columnBits == 4);
+    // Back to first and last: the length 4 becomes the last bit 11.
+    spec->setCurrentIndex(0);
+    CHECK(d.findChild<QLineEdit*>("colLast")->text() == QStringLiteral("11"));
+    CHECK(d.selection().columnBits == 4);
 }

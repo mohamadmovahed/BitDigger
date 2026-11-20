@@ -197,6 +197,10 @@ void MainWindow::createActions() {
     m_act["new-tab"] = edit->addAction(tr("Copy Selection to &New Tab"), QKeySequence(tr("Ctrl+Shift+N")), this,
                                        &MainWindow::selectionToNewTab);
     m_act["new-tab"]->setToolTip(tr("Open the selected bits (linear, rows or columns) as a new document  (Ctrl+Shift+N)"));
+    m_act["delete-tab"] = edit->addAction(tr("&Delete Selection to New Tab"), QKeySequence(tr("Ctrl+Shift+Del")), this,
+                                          &MainWindow::deleteSelectionToNewTab);
+    m_act["delete-tab"]->setToolTip(tr("Open a new tab with the data without the selected bits, rows or columns "
+                                       "(the file itself is not changed)  (Ctrl+Shift+Del)"));
     QMenu* copyAs = createCopyMenu(edit);
     copyAs->setTitle(tr("Copy &As"));
     edit->addMenu(copyAs);
@@ -1310,6 +1314,72 @@ void MainWindow::selectionToNewTab() {
     runTask(task);
 }
 
+void MainWindow::deleteSelectionToNewTab() {
+    if (!m_source || m_source->bitSize() == 0) {
+        return;
+    }
+    const BitSelection sel = m_view->selection();
+    const RowGeometry geometry = m_view->geometry();
+    const std::shared_ptr<const FrameOrder> order = m_view->rowOrder();
+    if (sel.mode == SelectionMode::Linear && sel.end - sel.start <= m_view->viewUnitBits() &&
+        QMessageBox::question(this, tr("Delete Selection"),
+                              tr("Only the bits under the cursor are selected. Delete them?")) != QMessageBox::Yes) {
+        return;
+    }
+    const QString docTitle = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
+    QString what;
+    bool narrower = false;
+    switch (sel.mode) {
+    case SelectionMode::Linear:
+        what = tr("bits %L1–%L2").arg(sel.start).arg(sel.end - 1);
+        break;
+    case SelectionMode::Rows:
+        what = tr("rows %L1–%L2").arg(sel.firstRow).arg(sel.lastRow);
+        break;
+    case SelectionMode::Columns:
+        narrower = sel.firstRow == 0 && sel.lastRow + 1 >= geometry.rowCount();
+        what = narrower ? tr("bits %L1–%L2 of every row").arg(sel.column).arg(sel.column + sel.columnBits - 1)
+                        : tr("rows %L1–%L2, bits %L3–%L4").arg(sel.firstRow).arg(sel.lastRow).arg(sel.column).arg(sel.column + sel.columnBits - 1);
+        break;
+    }
+    // Rows keep their width (narrower when whole columns are removed) and the shift before the first row.
+    const std::uint64_t newRowBits = narrower ? std::max<std::uint64_t>(1, geometry.rowBits - sel.columnBits) : geometry.rowBits;
+    const std::uint64_t shift = sel.mode == SelectionMode::Linear ? 0 : geometry.shift;
+    auto output = std::make_shared<std::shared_ptr<const BitSource>>();
+    auto control = std::make_shared<JobControl>();
+    auto task = std::make_shared<Task>();
+    task->label = tr("Deleting");
+    task->control = control.get();
+    task->owner = control;
+    task->work = [source = m_source, sel, geometry, order, control, output] {
+        BitWriter writer;
+        writeWithoutSelection(*source, sel, geometry, order.get(), writer, *control);
+        JobResult r;
+        r.cancelled = control->cancelled();
+        if (!r.cancelled && writer.bitCount() > 0) {
+            *output = writer.finish("without selection");
+        }
+        return r;
+    };
+    const bool ragged = sel.mode == SelectionMode::Columns && !narrower;
+    task->done = [this, output, docTitle, what, newRowBits, shift, ragged](const JobResult& r, double) {
+        if (r.cancelled) {
+            return;
+        }
+        if (!*output) {
+            QMessageBox::information(this, tr("Delete Selection"), tr("Nothing is left after deleting the selection."));
+            return;
+        }
+        addDerivedDocument(*output, tr("%1 without %2").arg(docTitle, what), tr("%1 with %2 deleted").arg(docTitle, what));
+        m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(newRowBits, kMaxRowBits)));
+        m_shiftSpin->setValue(static_cast<int>(std::min<std::uint64_t>(shift, static_cast<std::uint64_t>(m_shiftSpin->maximum()))));
+        statusBar()->showMessage(ragged ? tr("Deleted %1: those rows are shorter now, so the rows after them shift").arg(what)
+                                        : tr("Deleted %1 in a new tab").arg(what),
+                                 6000);
+    };
+    runTask(task);
+}
+
 void MainWindow::selectRangeDialog() {
     if (!m_source || m_source->bitSize() == 0) {
         return;
@@ -1669,6 +1739,53 @@ void MainWindow::updatePacketPanel() {
     m_packetPanel->decode(m_source.get(), g.rowStart(row), g.bitsInRow(row), cursor);
 }
 
+QString MainWindow::selectionDescription() const {
+    if (!m_source || m_source->bitSize() == 0) {
+        return {};
+    }
+    const QLocale loc;
+    const BitSelection sel = m_view->selection();
+    const RowGeometry& g = m_view->geometry();
+    const std::uint64_t rows = sel.rowCount();
+    auto hexByte = [](BitPos bit) { return QStringLiteral("0x") + QString::number(bit / 8, 16).toUpper(); };
+    switch (sel.mode) {
+    case SelectionMode::Linear: {
+        const std::uint64_t bits = sel.end - sel.start;
+        if (bits <= m_view->viewUnitBits()) {
+            return {};
+        }
+        return tr("<b>Selected:</b> bits %1 – %2 (%3 bits)<br>bytes %4 – %5, rows %6 – %7")
+            .arg(loc.toString(static_cast<qulonglong>(sel.start)), loc.toString(static_cast<qulonglong>(sel.end - 1)),
+                 loc.toString(static_cast<qulonglong>(bits)), hexByte(sel.start), hexByte(sel.end - 1))
+            .arg(loc.toString(static_cast<qulonglong>(g.rowOf(sel.start))), loc.toString(static_cast<qulonglong>(g.rowOf(sel.end - 1))));
+    }
+    case SelectionMode::Rows:
+        return tr("<b>Selected:</b> rows %1 – %2 (%3 rows × %4 bits = %5 bits)")
+            .arg(loc.toString(static_cast<qulonglong>(sel.firstRow)), loc.toString(static_cast<qulonglong>(sel.lastRow)),
+                 loc.toString(static_cast<qulonglong>(rows)), loc.toString(static_cast<qulonglong>(g.rowBits)),
+                 loc.toString(static_cast<qulonglong>(selectedBits(sel, g, m_view->rowOrder().get()))));
+    case SelectionMode::Columns: {
+        if (rows == 1 && sel.columnBits <= m_view->viewUnitBits()) {
+            return {}; // only the cursor
+        }
+        const QString cols = tr("bits %1 – %2 of the row (%3 bits)")
+                                 .arg(sel.column)
+                                 .arg(sel.column + sel.columnBits - 1)
+                                 .arg(sel.columnBits);
+        if (sel.firstRow == 0 && sel.lastRow + 1 >= g.rowCount()) {
+            return tr("<b>Selected:</b> whole columns, %1, in all %2 rows").arg(cols, loc.toString(static_cast<qulonglong>(rows)));
+        }
+        if (rows == 1) {
+            return tr("<b>Selected:</b> %1 in row %2").arg(cols, loc.toString(static_cast<qulonglong>(sel.firstRow)));
+        }
+        return tr("<b>Selected:</b> %1 in rows %2 – %3 (%4 rows)")
+            .arg(cols, loc.toString(static_cast<qulonglong>(sel.firstRow)), loc.toString(static_cast<qulonglong>(sel.lastRow)),
+                 loc.toString(static_cast<qulonglong>(rows)));
+    }
+    }
+    return {};
+}
+
 void MainWindow::updateInspector() {
     if (!m_inspector || !m_inspectorDock->isVisible()) {
         return;
@@ -1676,6 +1793,7 @@ void MainWindow::updateInspector() {
     const BitPos s = m_view->selectionStart();
     const BitPos e = m_view->selectionEnd();
     m_inspector->inspect(m_source.get(), s, e - s, m_view->viewUnitBits(), m_view->bcdOptions());
+    m_inspector->setRangeText(selectionDescription());
 }
 
 // ---- bookmarks and project file ----------------------------------------------------------------
@@ -2441,6 +2559,11 @@ void MainWindow::buildToolsMenu() {
                                         [this, tool] { runTool(tool); });
             a->setToolTip(QString::fromStdString(tool->info().description));
         }
+        if (category == QStringLiteral("Bits")) {
+            sub->addSeparator();
+            sub->addAction(m_act.at("new-tab"));
+            sub->addAction(m_act.at("delete-tab"));
+        }
         sub->setToolTipsVisible(true);
     }
     m_toolsMenu->addSeparator();
@@ -2786,6 +2909,7 @@ void MainWindow::showContextMenu(const QPoint& globalPos) {
     copyAs->setEnabled(data);
     menu.addMenu(copyAs);
     menu.addAction(m_act.at("new-tab"));
+    menu.addAction(m_act.at("delete-tab"));
     menu.addAction(m_act.at("sel-range"));
     menu.addSeparator();
     menu.addAction(tr("Add Bookmark"), QKeySequence(tr("Ctrl+B")), this, &MainWindow::addBookmark)->setEnabled(data);

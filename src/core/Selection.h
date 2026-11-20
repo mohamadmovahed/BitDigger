@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "core/BitWriter.h"
 #include "core/FrameSort.h"
 #include "core/RowLayout.h"
 
@@ -31,6 +32,12 @@ struct BitSelection {
 /// Stops early when `segment` returns false. `order` is the sorted row order, or nullptr for file order.
 void forEachSegment(const BitSelection& selection, const RowGeometry& rows, const FrameOrder* order,
                     const std::function<bool(BitPos pos, std::uint64_t bits)>& segment);
+
+/// Writes all the data except the selection to `out`, in file order: Linear removes the bit range, Rows removes
+/// those rows, Columns removes those bits from each selected row (when the block covers every row the rows get
+/// narrower by its width). Bits before the first row (the shift) are kept. Returns the bits written.
+std::uint64_t writeWithoutSelection(const BitSource& src, const BitSelection& selection, const RowGeometry& rows,
+                                    const FrameOrder* order, BitWriter& out, JobControl& control);
 
 /// Total number of selected bits.
 std::uint64_t selectedBits(const BitSelection& selection, const RowGeometry& rows, const FrameOrder* order);

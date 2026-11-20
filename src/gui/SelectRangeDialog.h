@@ -6,7 +6,10 @@
 #include <QDialog>
 
 #include <optional>
+#include <utility>
+#include <vector>
 
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -28,6 +31,10 @@ public:
 
 private:
     void validate();
+    void switchSpec(int spec);
+    bool lengthMode() const;
+    /// The last index from a "last" or "length" field (length mode: first + length - 1).
+    std::optional<std::uint64_t> lastOf(const QLineEdit* first, const QLineEdit* second, QString* error) const;
 
     std::uint64_t m_totalBits;
     std::uint64_t m_rowCount;
@@ -35,6 +42,9 @@ private:
     BitSelection m_result;
 
     QComboBox* m_mode;
+    QComboBox* m_spec; ///< first + last, or first + length
+    QCheckBox* m_allRows;
+    std::vector<std::pair<QLabel*, std::pair<QString, QString>>> m_secondLabels; ///< label, (last text, length text)
     QStackedWidget* m_pages;
     QComboBox* m_unit;
     QLineEdit* m_start;

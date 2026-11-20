@@ -202,3 +202,45 @@ TEST_CASE("Filter rows by the bits at a column", "[frames][filter]") {
     BitWriter dc;
     CHECK(filterRows(*src, g, 4, {0, 0, 1, 0}, {0, 0, 1, 0}, true, dc, c).first == 4);
 }
+
+TEST_CASE("Delete a selection: bits, rows, columns", "[frames][delete]") {
+    // 4 rows of 8 bits after a 2-bit shift, plus 3 extra bits.
+    BitWriter w;
+    w.writeBits(0b11, 2);
+    for (unsigned v : {0x11u, 0x22u, 0x33u, 0x44u}) w.writeBits(v, 8);
+    w.writeBits(0b101, 3);
+    const auto src = w.finish("d");
+    const RowGeometry g{src->bitSize(), 8, 2};
+    JobControl c;
+    auto bitsOf = [](const BitSource& s) {
+        std::string out;
+        for (BitPos i = 0; i < s.bitSize(); ++i) out += readBit(s, i) ? '1' : '0';
+        return out;
+    };
+    const std::string all = bitsOf(*src);
+
+    BitSelection lin;
+    lin.start = 2;
+    lin.end = 10; // the first row
+    BitWriter a;
+    writeWithoutSelection(*src, lin, g, nullptr, a, c);
+    CHECK(bitsOf(*a.finish("a")) == all.substr(0, 2) + all.substr(10));
+
+    BitSelection rows;
+    rows.mode = SelectionMode::Rows;
+    rows.firstRow = 1;
+    rows.lastRow = 2; // 0x22, 0x33
+    BitWriter b;
+    writeWithoutSelection(*src, rows, g, nullptr, b, c);
+    CHECK(bitsOf(*b.finish("b")) == "11" "00010001" "01000100" "101");
+
+    BitSelection cols;
+    cols.mode = SelectionMode::Columns;
+    cols.firstRow = 0;
+    cols.lastRow = 4; // every row, including the 3-bit last one
+    cols.column = 0;
+    cols.columnBits = 4; // the high nibble
+    BitWriter d;
+    writeWithoutSelection(*src, cols, g, nullptr, d, c);
+    CHECK(bitsOf(*d.finish("d")) == "11" "0001" "0010" "0011" "0100" ""); // the 3-bit row loses all its bits
+}

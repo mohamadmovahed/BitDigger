@@ -130,6 +130,8 @@ private:
     void addField(std::uint64_t offset, std::uint64_t length, const QString& name = {});
     void columnStatistics();
     void compareWithTab();
+    QString selectionDescription() const;
+    void deleteSelectionToNewTab();
     void findFloats();
     void filterRows();
     void updateEntropy();

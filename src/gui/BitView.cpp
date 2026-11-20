@@ -49,7 +49,9 @@ class BitViewRuler : public QWidget {
 public:
     explicit BitViewRuler(BitView* view) : QWidget(view), m_view(view) {
         setMouseTracking(true);
-        setToolTip(QObject::tr("Drag here to define a field (a bit range in every row). Drag a field's edge to resize it."));
+        setToolTip(QObject::tr("Drag here to select whole columns (the same bits in every row); right-click > Add Field "
+                               "from Selection makes a field of them.\nCtrl+drag defines a field directly. Drag a field's "
+                               "edge to resize it; click a field to select its columns."));
     }
 
 protected:
@@ -67,6 +69,7 @@ protected:
         return QWidget::event(e);
     }
     void mousePressEvent(QMouseEvent* e) override { m_view->rulerMousePress(e); }
+    void contextMenuEvent(QContextMenuEvent* e) override { emit m_view->contextMenuRequested(e->globalPos()); }
     void mouseMoveEvent(QMouseEvent* e) override { m_view->rulerMouseMove(e); }
     void mouseReleaseEvent(QMouseEvent* e) override { m_view->rulerMouseRelease(e); }
 
@@ -286,7 +289,7 @@ std::uint64_t BitView::unitAtX(int x) const {
 }
 
 bool BitView::dragPreview(std::uint64_t& offset, std::uint64_t& length) const {
-    if (m_rulerDrag == RulerDrag::None) {
+    if (m_rulerDrag == RulerDrag::None || m_rulerDrag == RulerDrag::Select) {
         return false;
     }
     const unsigned ub = viewUnitBits();
@@ -326,13 +329,29 @@ void BitView::rulerMousePress(QMouseEvent* event) {
         const FieldMark& f = m_fields[static_cast<std::size_t>(i)];
         qreal x0 = 0, x1 = 0;
         if (fieldSpan(f.offset, f.length, x0, x1) && x > x0 && x < x1 && event->position().y() > m_fontLineHeight) {
+            selectWholeColumns(f.offset, f.length);
             emit fieldClicked(i);
             return;
         }
     }
-    m_rulerDrag = RulerDrag::Create;
     m_dragField = -1;
-    m_dragAnchor = m_dragUnit = unitAtX(x);
+    if (event->modifiers() & Qt::ControlModifier) {
+        m_rulerDrag = RulerDrag::Create; // Ctrl+drag: define a field directly
+        m_dragAnchor = m_dragUnit = unitAtX(x);
+    } else {
+        // Drag: select whole columns. Shift extends the current column selection.
+        m_rulerDrag = RulerDrag::Select;
+        m_dragUnit = unitAtX(x);
+        const BitSelection sel = selection();
+        if ((event->modifiers() & Qt::ShiftModifier) && sel.mode == SelectionMode::Columns && sel.columnBits > 0) {
+            const std::uint64_t a = sel.column / ub, b = (sel.column + sel.columnBits - 1) / ub;
+            m_dragAnchor = m_dragUnit < a ? b : a;
+        } else {
+            m_dragAnchor = m_dragUnit;
+        }
+        selectRulerColumns();
+        return;
+    }
     m_ruler->update();
     viewport()->update();
 }
@@ -352,8 +371,23 @@ void BitView::rulerMouseMove(QMouseEvent* event) {
         return;
     }
     m_dragUnit = unitAtX(x);
+    if (m_rulerDrag == RulerDrag::Select) {
+        selectRulerColumns();
+        return;
+    }
     m_ruler->update();
     viewport()->update();
+}
+
+void BitView::selectRulerColumns() {
+    const unsigned ub = viewUnitBits();
+    const std::uint64_t a = std::min(m_dragAnchor, m_dragUnit), b = std::max(m_dragAnchor, m_dragUnit);
+    const std::uint64_t first = a * ub;
+    const std::uint64_t last = std::min<std::uint64_t>((b + 1) * ub, m_geometry.rowBits);
+    if (last > first) {
+        selectWholeColumns(first, last - first);
+    }
+    m_ruler->update();
 }
 
 void BitView::rulerMouseRelease(QMouseEvent* event) {
@@ -366,6 +400,9 @@ void BitView::rulerMouseRelease(QMouseEvent* event) {
     m_rulerDrag = RulerDrag::None;
     m_ruler->update();
     viewport()->update();
+    if (drag == RulerDrag::Select) {
+        return;
+    }
     if (drag == RulerDrag::Create) {
         emit fieldCreated(offset, length);
     } else {
@@ -688,7 +725,8 @@ void BitView::selectRows(std::uint64_t firstRow, std::uint64_t lastRow) {
     emit cursorChanged();
 }
 
-void BitView::selectColumns(std::uint64_t firstRow, std::uint64_t lastRow, std::uint64_t column, std::uint64_t bits) {
+void BitView::selectColumns(std::uint64_t firstRow, std::uint64_t lastRow, std::uint64_t column, std::uint64_t bits,
+                            bool scroll) {
     if (rowCount() == 0 || bits == 0) {
         return;
     }
@@ -704,7 +742,7 @@ void BitView::selectColumns(std::uint64_t firstRow, std::uint64_t lastRow, std::
     };
     m_anchor = unitAt(firstRow, column);
     m_cursor = unitAt(lastRow, lastColumn);
-    if (firstRow < m_topRow || firstRow >= m_topRow + visibleRows()) {
+    if (scroll && (firstRow < m_topRow || firstRow >= m_topRow + visibleRows())) {
         setTopRow(firstRow);
     }
     viewport()->update();

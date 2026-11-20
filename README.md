@@ -49,8 +49,10 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - **Extract rows** from search results into a new document (Results → *Extract Rows…*, or the checkbox in the
   search dialogs): either every row (frame) that contains a result, or one row starting at each result, which
   lines scattered frames up on their sync word.
-- **Fields**: drag across the ruler above the data (or select bits in a row and press `Ctrl+D`) to define a
-  named bit range in every frame. Fields show as colored columns and ruler bands; drag a band's edge to resize.
+- **Fields**: select bits (e.g. whole columns by dragging across the ruler) and choose **Add Field from
+  Selection** (right-click or `Ctrl+D`), or Ctrl+drag across the ruler, to define a named bit range in every
+  frame. Fields show as colored columns and ruler bands; drag a band's edge to resize, click it to select its
+  columns.
   The **Fields** panel edits name, offset, length and type (unsigned/signed BE/LE, hex, binary, ASCII, BCD, TBCD)
   and shows each field's value in the frame under the cursor. Fields are saved in the `.bitdigger` file.
 - **Sort frames** (`Ctrl+Shift+S`) by up to three fields, ascending or descending, optionally one row per distinct
@@ -197,10 +199,15 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - Grouping (space every N bits) and bit shift (start rows at any bit) for frame alignment.
 - Column ruler, offset gutter as hex byte offset, decimal bit offset or row number.
 - **Three selection modes** (toolbar or Edit → Selection Mode): **Linear** (from start to end), **Rows** (whole
-  rows) and **Columns** (the same bit columns in a range of rows; also Alt+drag). **Select Range…** (`Ctrl+L`)
-  types the selection instead: start/end in bits or bytes, first/last row, or rows × bits for a column block.
-- **Copy to New Tab** (`Ctrl+Shift+N`, Copy dropdown, right-click): opens the selected bits as a new document; a
+  rows) and **Columns** (the same bit columns in a range of rows; also Alt+drag). Drag across the ruler to select
+  **whole columns** in every row (Shift+click extends), like clicking the gutter selects whole rows.
+  **Select Range…** (`Ctrl+L`) types the selection instead: bits or bytes, rows, or rows × bits for a column block
+  (with **All rows** for whole columns), each given as first and last or as first and length. The Inspector shows
+  the selected range.
+- **Copy to New Tab** (`Ctrl+Shift+N`, Tools → Bits, right-click): opens the selected bits as a new document; a
   column block keeps its shape (its width becomes the new row width). All copy formats follow the selection mode.
+- **Delete Selection to New Tab** (`Ctrl+Shift+Del`, Tools → Bits, right-click): a new tab with the data without
+  the selected bits, rows or columns (deleting whole columns makes the rows narrower). The file is not changed.
 - Click the gutter to select a row; the status bar shows the selection size and value.
 - Go to offset (`Ctrl+G`): decimal, hex (`0x400`, `400h`) and byte.bit (`0x400.3`).
 - **Copy** (`Ctrl+C`, toolbar button with a dropdown, right-click menu): as shown, binary, hex bytes, C array,
