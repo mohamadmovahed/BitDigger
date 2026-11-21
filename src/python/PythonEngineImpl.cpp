@@ -181,6 +181,8 @@ def tool(id, name, category="Python", description="", params=()):
     params dict of setting values by id
     ctx    .start .end .frame_bits .shift .fields .progress(fraction) .cancelled()
     Return a 0/1 array (new document), a str (report), a tuple (bits, report), or None.
+    A 2-D array (frames x bits) opens with one frame per row. A dict sets more:
+    dict(bits=..., frame_bits=N, report="...", name="...")  (every key optional).
     """
     def register(fn):
         _tools.append(dict(id=id, name=name, category=category, description=description,
@@ -343,6 +345,16 @@ public:
             py::object outBits = py::none();
             if (py::isinstance<py::str>(result)) {
                 out.report = py::str(result);
+            } else if (py::isinstance<py::dict>(result)) {
+                const py::dict d = py::reinterpret_borrow<py::dict>(result);
+                if (d.contains("bits")) outBits = d["bits"];
+                if (d.contains("report") && !d["report"].is_none()) out.report = py::str(d["report"]);
+                if (d.contains("name") && !d["name"].is_none()) out.outputName = py::str(d["name"]);
+                if (d.contains("frame_bits") && !d["frame_bits"].is_none()) {
+                    const auto fb = d["frame_bits"].cast<std::int64_t>();
+                    if (fb < 0) throw std::runtime_error("frame_bits must be positive");
+                    out.rowBits = static_cast<std::uint64_t>(fb);
+                }
             } else if (py::isinstance<py::tuple>(result)) {
                 const py::tuple t = py::reinterpret_borrow<py::tuple>(result);
                 if (t.size() > 0) {
@@ -355,8 +367,12 @@ public:
                 outBits = result;
             }
             if (!outBits.is_none()) {
-                const auto arr = py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast>(
-                    py::module_::import("numpy").attr("asarray")(outBits).attr("__ne__")(0));
+                const py::object asArray = py::module_::import("numpy").attr("asarray")(outBits);
+                // A 2-D array: one frame per row.
+                if (asArray.attr("ndim").cast<int>() == 2 && out.rowBits == 0) {
+                    out.rowBits = asArray.attr("shape").cast<py::tuple>()[1].cast<std::uint64_t>();
+                }
+                const auto arr = py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast>(asArray.attr("__ne__")(0));
                 const std::uint8_t* p = arr.data();
                 const auto n = arr.size();
                 py::gil_scoped_release release;
@@ -457,13 +473,25 @@ PYBIND11_EMBEDDED_MODULE(bitdigger, m) {
         });
         return list;
     });
-    m.def("open_bits", [&engine](const py::object& bits, const std::string& name, bool packed, std::int64_t bitCount) {
+    m.def("open_bits", [&engine](const py::object& bits, const std::string& name, bool packed, std::int64_t bitCount,
+                                 std::int64_t frameBits) {
         requireHost([] {});
+        std::uint64_t fb = frameBits > 0 ? static_cast<std::uint64_t>(frameBits) : 0;
+        if (fb == 0 && !packed) { // a 2-D 0/1 array: one frame per row
+            const py::object a = py::module_::import("numpy").attr("asarray")(bits);
+            if (a.attr("ndim").cast<int>() == 2) fb = a.attr("shape").cast<py::tuple>()[1].cast<std::uint64_t>();
+        }
         auto src = sourceFrom(bits, packed, bitCount, name);
-        engine.host().openData(src, name);
+        engine.host().openData(src, name, fb);
         return Data{src};
     }, py::arg("bits"), py::arg("name") = "Python output", py::arg("packed") = false, py::arg("bit_count") = -1,
-       "Opens bits as a new document: a 0/1 array, or bytes with packed=True");
+       py::arg("frame_bits") = 0,
+       "Opens bits as a new document: a 0/1 array (2-D: one frame per row), or bytes with packed=True. "
+       "frame_bits sets the frame (row) width of the new document.");
+    m.def("set_frame_bits", [&engine](std::int64_t bits, std::int64_t shift) {
+        if (bits <= 0 || shift < 0) throw py::value_error("frame_bits must be > 0 and shift >= 0");
+        requireHost([&] { engine.host().setFrames(static_cast<std::uint64_t>(bits), static_cast<std::uint64_t>(shift)); });
+    }, py::arg("frame_bits"), py::arg("shift") = 0, "Sets the frame (row) width and shift of the current document");
     m.def("parse_pattern", [](const std::string& text) -> py::object {
         std::vector<std::uint8_t> value, care;
         if (!parseToolPattern(text, value, care)) {

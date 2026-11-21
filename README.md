@@ -271,6 +271,16 @@ def invert(bits, params, ctx):
     return 1 - bits[params["skip"]:]   # array -> new document, str -> report
 ```
 
+Setting the frame (row) width of the result:
+
+```python
+    return frames2d                                  # a 2-D array (frames x bits): one frame per row
+    return dict(bits=out, frame_bits=96, report="12 frames", name="Decoded")   # every key optional
+```
+
+In the console: `bd.open_bits(bits, frame_bits=96)` (a 2-D array also sets it), and `bd.set_frame_bits(96,
+shift=3)` changes the current tab's frame width and shift.
+
 Settings: `bd.Int`, `bd.Bool`, `bd.Choice`, `bd.Text`, `bd.Field`, `bd.Pattern` (bit pattern, filled from the
 selected bits; `bd.parse_pattern(text)` gives `(value, care)` lists) and `bd.SaveFile` (output path with a Browse
 button).

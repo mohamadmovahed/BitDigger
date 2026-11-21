@@ -38,8 +38,11 @@ public:
         std::function<BitPos()> cursor;
         std::function<RowGeometry()> frames;
         std::function<std::vector<FieldRef>()> fields;
-        std::function<void(std::shared_ptr<const BitSource>, const std::string& name)> openData;
+        /// `frameBits` 0 = keep the current row width.
+        std::function<void(std::shared_ptr<const BitSource>, const std::string& name, std::uint64_t frameBits)> openData;
         std::function<void(BitPos start, std::uint64_t length)> select;
+        /// Sets the current document's frame (row) width and shift.
+        std::function<void(std::uint64_t frameBits, std::uint64_t shift)> setFrames;
     };
 
     virtual ~PythonEngine() = default;
@@ -70,7 +73,7 @@ public:
     /// Most bits a Python tool receives at once (they are unpacked to one byte per bit).
     static constexpr std::uint64_t kMaxToolBits = std::uint64_t{1} << 31;
     /// Bump when this interface changes; the module is rejected when versions differ.
-    static constexpr int kModuleVersion = 1;
+    static constexpr int kModuleVersion = 2;
 };
 
 /// The implementation inside the Python module (also linked directly by the Python tests).

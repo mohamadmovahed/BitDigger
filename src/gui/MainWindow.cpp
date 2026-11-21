@@ -2845,8 +2845,17 @@ void MainWindow::setupPython() {
         }
         return fields;
     };
-    host.openData = [this](std::shared_ptr<const BitSource> bits, const std::string& name) {
+    host.openData = [this](std::shared_ptr<const BitSource> bits, const std::string& name, std::uint64_t frameBits) {
         addDerivedDocument(std::move(bits), QString::fromStdString(name), tr("Created from the Python console"));
+        if (frameBits > 0) {
+            m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(frameBits, kMaxRowBits)));
+        }
+    };
+    host.setFrames = [this](std::uint64_t frameBits, std::uint64_t shift) {
+        if (frameBits > 0) {
+            m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(frameBits, kMaxRowBits)));
+        }
+        m_shiftSpin->setValue(static_cast<int>(std::min<std::uint64_t>(shift, static_cast<std::uint64_t>(m_shiftSpin->maximum()))));
     };
     host.select = [this](BitPos start, std::uint64_t length) {
         m_view->selectRange(start, std::max<std::uint64_t>(length, 1));

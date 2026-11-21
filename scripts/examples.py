@@ -49,7 +49,8 @@ def append_parity(bits, params, ctx):
     words = len(bits) // n
     data = bits[:words * n].reshape(words, n)
     parity = data.sum(axis=1, dtype=np.uint32) % 2
-    return np.hstack([data, parity[:, None].astype(np.uint8)]).ravel()
+    # A 2-D array opens with one row per word (word + parity bit); dict(bits=..., frame_bits=...) also works.
+    return np.hstack([data, parity[:, None].astype(np.uint8)])
 
 
 def _ranges(indices):

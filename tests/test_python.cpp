@@ -34,6 +34,8 @@ std::string bitsOf(const BitSource& s) {
     return out;
 }
 
+std::uint64_t g_lastRowBits = 0; ///< frame width the last runTool output asked for
+
 std::pair<std::string, std::string> runTool(const ITool& tool, const BitSource& src, const ParamValues& p,
                                             RowGeometry frames = {}) {
     if (frames.rowBits == 0 || frames.totalBits == 0) {
@@ -43,6 +45,7 @@ std::pair<std::string, std::string> runTool(const ITool& tool, const BitSource& 
     ToolOutput out{w, {}, {}};
     JobControl control;
     tool.run(ToolInput{src, 0, src.bitSize(), frames, {}}, p, out, control);
+    g_lastRowBits = out.rowBits;
     return {bitsOf(*w.finish("out")), out.report};
 }
 
@@ -71,13 +74,17 @@ TEST_CASE("Python sees the current data and can open new documents", "[python]")
     std::shared_ptr<const BitSource> opened;
     std::string openedName;
     std::pair<BitPos, std::uint64_t> selected{0, 0};
+    std::pair<std::uint64_t, std::uint64_t> framesSet{0, 0};
+    std::uint64_t openedFrameBits = 99;
     PythonEngine::Host host;
     host.currentData = [&] { return std::shared_ptr<const BitSource>(src); };
     host.selection = [] { return std::pair<BitPos, BitPos>{4, 12}; };
     host.cursor = [] { return BitPos{4}; };
     host.frames = [] { return RowGeometry{16, 8, 0}; };
     host.fields = [] { return std::vector<FieldRef>{{"id", 0, 4}}; };
-    host.openData = [&](std::shared_ptr<const BitSource> s, const std::string& name) {
+    host.setFrames = [&](std::uint64_t bits, std::uint64_t shift) { framesSet = {bits, shift}; };
+    host.openData = [&](std::shared_ptr<const BitSource> s, const std::string& name, std::uint64_t frameBits) {
+        openedFrameBits = frameBits;
         opened = std::move(s);
         openedName = name;
     };
@@ -95,6 +102,15 @@ TEST_CASE("Python sees the current data and can open new documents", "[python]")
     REQUIRE(opened);
     CHECK(openedName == "inverted");
     CHECK(bitsOf(*opened) == "0101101011110000");
+    CHECK(openedFrameBits == 0); // keep the current width
+    e.execute("bd.open_bits(d.bits().reshape(4, 4), 'framed')");
+    CHECK(openedFrameBits == 4);   // 2-D: one frame per row
+    CHECK(bitsOf(*opened) == "1010010100001111");
+    e.execute("bd.open_bits(d.bits(), 'w', frame_bits=5)");
+    CHECK(openedFrameBits == 5);
+    e.execute("bd.set_frame_bits(12, shift=3)");
+    CHECK(framesSet == std::pair<std::uint64_t, std::uint64_t>{12, 3});
+    CHECK(e.execute("bd.set_frame_bits(0)").find("ValueError") != std::string::npos);
     e.execute("bd.open_bits(bytes([0xF0]), 'packed', packed=True, bit_count=6)");
     CHECK(bitsOf(*opened) == "111100");
     e.execute("bd.select(3, 5)");
@@ -119,6 +135,7 @@ TEST_CASE("Example Python tools load and run", "[python][tools]") {
     word.set("word", 4);
     auto [parity, r2] = runTool(*sink.tools["py.parity"], src, word);
     CHECK(parity == "10100" "00000" "11110" "11110");
+    CHECK(g_lastRowBits == 5); // the tool returned a 2-D array: one row per word
 
     // Four 8-bit frames whose first nibble is constant 1010.
     MemorySource frames({0xA1, 0xA7, 0xA2, 0xAC});
@@ -149,11 +166,21 @@ TEST_CASE("Python tools run on a worker thread and cannot call console functions
              "    return f'{n} of {ctx.end - ctx.start}'\n"
              "@bd.tool('t.bad', 'Bad')\n"
              "def bad(bits, params, ctx):\n"
-             "    return bd.data()\n";
+             "    return bd.data()\n"
+             "@bd.tool('t.dict', 'Dict')\n"
+             "def framed(bits, params, ctx):\n"
+             "    return dict(bits=1 - bits, frame_bits=3, report='ok', name='inverted')\n";
     }
     Sink sink;
     e.loadToolScripts({dir.string()}, sink);
-    REQUIRE(sink.tools.size() == 2);
+    REQUIRE(sink.tools.size() == 3);
+    {
+        MemorySource one({0xF0});
+        const auto [bits, rep] = runTool(*sink.tools["t.dict"], one, ParamValues{});
+        CHECK(bits == "00001111");
+        CHECK(rep == "ok");
+        CHECK(g_lastRowBits == 3);
+    }
 
     MemorySource src({0x0F});
     ParamValues zeros;
