@@ -16,6 +16,7 @@
 #include "gui/EntropyPanel.h"
 #include "gui/Recipe.h"
 #include "gui/TemplatePanel.h"
+#include "gui/SelectionPanel.h"
 #include "core/Analysis.h"
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
@@ -217,27 +218,41 @@ void MainWindow::createActions() {
     // Selection modes
     QMenu* selMenu = edit->addMenu(tr("Selection &Mode"));
     auto* selModes = new QActionGroup(this);
-    const std::tuple<const char*, SelectionMode, QString, QString> selItems[] = {
-        {"sel-linear", SelectionMode::Linear, tr("&Linear (start to end)"), tr("Select bits from start to end")},
-        {"sel-rows", SelectionMode::Rows, tr("&Rows"), tr("Select whole rows")},
-        {"sel-columns", SelectionMode::Columns, tr("&Columns"),
-         tr("Select the same bit columns in a range of rows (also: Alt+drag)")},
+    using Tool = BitView::SelectTool;
+    const std::tuple<const char*, Tool, QString, QString> selItems[] = {
+        {"sel-linear", Tool::Stream, tr("&Stream Select"), tr("Stream select: bits from a start to an end  (1)")},
+        {"sel-rows", Tool::Rows, tr("&Row Select"), tr("Row select: whole rows  (2)")},
+        {"sel-columns", Tool::Columns, tr("&Column Select"),
+         tr("Column select: the same bits in every row  (3)\nAlso: drag across the ruler")},
+        {"sel-box", Tool::Box, tr("&Box Select"), tr("Box select: the same bits in a range of rows  (4)\nAlso: Alt+drag")},
     };
-    for (const auto& [name, mode, label, tip] : selItems) {
-        QAction* a = selMenu->addAction(label, this, [this, mode = mode] { m_view->setSelectionMode(mode); });
+    int key = 1;
+    for (const auto& [name, tool, label, tip] : selItems) {
+        QAction* a = selMenu->addAction(label, QKeySequence(QString::number(key++)), this, [this, tool = tool] {
+            m_view->setSelectTool(tool);
+            if (m_selectionDock) {
+                m_selectionDock->show();
+            }
+        });
         a->setCheckable(true);
         a->setToolTip(tip);
-        a->setChecked(mode == SelectionMode::Linear);
+        a->setChecked(tool == Tool::Stream);
         selModes->addAction(a);
         m_act[name] = a;
     }
-    connect(m_view, &BitView::selectionModeChanged, this, [this](SelectionMode mode) {
-        const char* name = mode == SelectionMode::Rows ? "sel-rows" : mode == SelectionMode::Columns ? "sel-columns" : "sel-linear";
-        m_act[name]->setChecked(true);
+    connect(m_view, &BitView::selectionModeChanged, this, [this] {
+        static const char* names[] = {"sel-linear", "sel-rows", "sel-columns", "sel-box"};
+        m_act[names[static_cast<int>(m_view->selectTool())]]->setChecked(true);
+        if (m_selectionPanel) {
+            m_selectionPanel->refresh();
+        }
     });
-    m_act["sel-range"] = edit->addAction(tr("Select R&ange..."), QKeySequence(tr("Ctrl+L")), this,
-                                         &MainWindow::selectRangeDialog);
-    m_act["sel-range"]->setToolTip(tr("Type the start and end of the selection  (Ctrl+L)"));
+    m_act["sel-range"] = edit->addAction(tr("Edit Selection &Limits"), QKeySequence(tr("Ctrl+L")), this, [this] {
+        m_selectionDock->show();
+        m_selectionDock->raise();
+        m_selectionPanel->focusFirst();
+    });
+    m_act["sel-range"]->setToolTip(tr("Type the start, end and length of the selection in the Selection panel  (Ctrl+L)"));
     m_act["select"]->setChecked(true);
     m_act["select"]->setToolTip(tr("Select tool: drag to select bits  (V)"));
     m_act["hand"]->setToolTip(tr("Hand tool: drag to move the view  (H)\nTip: hold Space or drag with the middle button "
@@ -399,6 +414,7 @@ void MainWindow::createToolBar() {
     main->addAction(m_act.at("sel-linear"));
     main->addAction(m_act.at("sel-rows"));
     main->addAction(m_act.at("sel-columns"));
+    main->addAction(m_act.at("sel-box"));
     add("sel-range");
     main->addSeparator();
     // Copy with a dropdown of formats
@@ -542,6 +558,12 @@ void MainWindow::createToolBar() {
 }
 
 void MainWindow::createDocks() {
+    m_selectionPanel = new SelectionPanel(m_view, this);
+    m_selectionDock = new QDockWidget(tr("Selection"), this);
+    m_selectionDock->setObjectName("selectionDock");
+    m_selectionDock->setWidget(m_selectionPanel);
+    addDockWidget(Qt::RightDockWidgetArea, m_selectionDock);
+    connect(m_view, &BitView::cursorChanged, m_selectionPanel, &SelectionPanel::refresh);
     m_inspector = new InspectorPanel(this);
     m_inspectorDock = new QDockWidget(tr("Inspector"), this);
     m_inspectorDock->setObjectName("inspectorDock");

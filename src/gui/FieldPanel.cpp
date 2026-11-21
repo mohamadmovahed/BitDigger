@@ -67,7 +67,8 @@ FieldPanel::FieldPanel(QWidget* parent) : QWidget(parent) {
     buttons->addStretch();
     buttons->addWidget(sort);
 
-    auto* hint = new QLabel(tr("Drag across the ruler above the data to define a field."), this);
+    auto* hint = new QLabel(tr("Select columns (drag across the ruler), then right-click > Add Field from Selection. "
+                               "Ctrl+drag on the ruler defines a field directly."), this);
     hint->setWordWrap(true);
     hint->setEnabled(false);
 

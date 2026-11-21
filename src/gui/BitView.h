@@ -120,6 +120,12 @@ public:
     BitPos cursor() const { return m_cursor; }
 
     /// Linear (start to end), whole Rows, or a Columns block. Alt+drag selects columns.
+    /// Selection tools: Stream = bits from start to end, Rows = whole rows, Columns = the same bits in every row,
+    /// Box = the same bits in a range of rows. (Columns and Box both give SelectionMode::Columns.)
+    enum class SelectTool { Stream, Rows, Columns, Box };
+    void setSelectTool(SelectTool tool);
+    SelectTool selectTool() const;
+    /// Box for SelectionMode::Columns.
     void setSelectionMode(SelectionMode mode);
     SelectionMode selectionMode() const { return m_selectionMode; }
     /// The current selection in the current mode.
@@ -129,7 +135,7 @@ public:
     void selectColumns(std::uint64_t firstRow, std::uint64_t lastRow, std::uint64_t column, std::uint64_t bits,
                        bool scroll = true);
     /// Selects the same bits in every row (whole columns).
-    void selectWholeColumns(std::uint64_t column, std::uint64_t bits) { selectColumns(0, ~std::uint64_t{0}, column, bits, false); }
+    void selectWholeColumns(std::uint64_t column, std::uint64_t bits);
     std::uint64_t displayRowCount() const { return rowCount(); }
     /// Display row of a bit position.
     std::uint64_t displayRowOf(BitPos pos) const { return rowOfPos(pos); }
@@ -275,6 +281,7 @@ private:
     std::vector<Mark> m_marks;
     std::shared_ptr<const FrameOrder> m_order;
     SelectionMode m_selectionMode = SelectionMode::Linear;
+    bool m_wholeColumns = false; ///< Columns tool: the block covers every row
     std::vector<FieldMark> m_fields;
     enum class RulerDrag { None, Create, Resize, Select };
     RulerDrag m_rulerDrag = RulerDrag::None;

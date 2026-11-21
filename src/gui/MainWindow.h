@@ -217,6 +217,8 @@ private:
     InspectorPanel* m_inspector = nullptr;
     QDockWidget* m_inspectorDock = nullptr;
     PacketPanel* m_packetPanel = nullptr;
+    class SelectionPanel* m_selectionPanel = nullptr;
+    QDockWidget* m_selectionDock = nullptr;
     class EntropyPanel* m_entropyPanel = nullptr;
     class TemplatePanel* m_templatePanel = nullptr;
     QDockWidget* m_templateDock = nullptr;

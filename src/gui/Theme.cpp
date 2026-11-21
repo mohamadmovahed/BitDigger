@@ -382,7 +382,7 @@ private:
             path.cubicTo(3, 12.6, 4.6, 11.2, 5.8, 12.2);
             path.lineTo(7, 13.5);
             p.drawPath(path);
-        } else if (n == "sel-linear" || n == "sel-rows" || n == "sel-columns") {
+        } else if (n == "sel-linear" || n == "sel-rows" || n == "sel-columns" || n == "sel-box") {
             QColor fill = color;
             fill.setAlpha(120);
             if (n == "sel-linear") {
@@ -392,6 +392,8 @@ private:
             } else if (n == "sel-rows") {
                 p.fillRect(QRectF(4, 10, 16, 4), fill);
                 p.fillRect(QRectF(4, 15, 16, 4), fill);
+            } else if (n == "sel-box") {
+                p.fillRect(QRectF(10, 10, 6, 9), fill);
             } else {
                 p.fillRect(QRectF(10, 5, 5, 14), fill);
             }

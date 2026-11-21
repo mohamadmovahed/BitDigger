@@ -198,12 +198,13 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   [Writing a plugin](#writing-a-plugin); `plugins/example` adds a Bit Statistics tool.
 - Grouping (space every N bits) and bit shift (start rows at any bit) for frame alignment.
 - Column ruler, offset gutter as hex byte offset, decimal bit offset or row number.
-- **Three selection modes** (toolbar or Edit → Selection Mode): **Linear** (from start to end), **Rows** (whole
-  rows) and **Columns** (the same bit columns in a range of rows; also Alt+drag). Drag across the ruler to select
-  **whole columns** in every row (Shift+click extends), like clicking the gutter selects whole rows.
-  **Select Range…** (`Ctrl+L`) types the selection instead: bits or bytes, rows, or rows × bits for a column block
-  (with **All rows** for whole columns), each given as first and last or as first and length. The Inspector shows
-  the selected range.
+- **Four selection tools** (toolbar, Edit → Selection Mode, keys `1`–`4`): **Stream** (bits from a start to an
+  end), **Row** (whole rows; also click the gutter), **Column** (the same bits in every row; also drag across the
+  ruler, Shift+click extends) and **Box** (the same bits in a range of rows; also Alt+drag). The **Selection
+  panel** shows the current tool's limits and keeps them in step with the mouse: Stream has start / end / length
+  (bits or bytes), Row start / end / height, Column start / end / width, Box both. The three numbers of a range
+  are linked: a new length or width moves the end, a new end changes the length, a new start moves the range and
+  keeps its length. `Ctrl+L` jumps to the panel. The Inspector shows the selected range.
 - **Copy to New Tab** (`Ctrl+Shift+N`, Tools → Bits, right-click): opens the selected bits as a new document; a
   column block keeps its shape (its width becomes the new row width). All copy formats follow the selection mode.
 - **Delete Selection to New Tab** (`Ctrl+Shift+Del`, Tools → Bits, right-click): a new tab with the data without

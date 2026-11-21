@@ -673,6 +673,10 @@ BitSelection BitView::selection() const {
     const std::uint64_t rc = rowOfPos(m_cursor);
     sel.firstRow = std::min(ra, rc);
     sel.lastRow = std::max(ra, rc);
+    if (m_selectionMode == SelectionMode::Columns && m_wholeColumns) {
+        sel.firstRow = 0;
+        sel.lastRow = rowCount() - 1;
+    }
     if (m_selectionMode == SelectionMode::Columns) {
         const std::uint64_t ca = m_anchor - rowStartOf(ra);
         const std::uint64_t cc = m_cursor - rowStartOf(rc);
@@ -700,12 +704,52 @@ BitPos BitView::selectionEnd() const {
 }
 
 void BitView::setSelectionMode(SelectionMode mode) {
-    if (mode == m_selectionMode) {
+    setSelectTool(mode == SelectionMode::Linear ? SelectTool::Stream : mode == SelectionMode::Rows ? SelectTool::Rows : SelectTool::Box);
+}
+
+BitView::SelectTool BitView::selectTool() const {
+    switch (m_selectionMode) {
+    case SelectionMode::Linear: return SelectTool::Stream;
+    case SelectionMode::Rows: return SelectTool::Rows;
+    case SelectionMode::Columns: return m_wholeColumns ? SelectTool::Columns : SelectTool::Box;
+    }
+    return SelectTool::Stream;
+}
+
+void BitView::setSelectTool(SelectTool tool) {
+    const SelectionMode mode = tool == SelectTool::Stream ? SelectionMode::Linear
+                               : tool == SelectTool::Rows ? SelectionMode::Rows
+                                                          : SelectionMode::Columns;
+    const bool whole = tool == SelectTool::Columns;
+    if (mode == m_selectionMode && whole == m_wholeColumns) {
         return;
     }
     m_selectionMode = mode;
+    m_wholeColumns = whole;
     viewport()->update();
+    m_ruler->update();
     emit selectionModeChanged(mode);
+    emit cursorChanged();
+}
+
+void BitView::selectWholeColumns(std::uint64_t column, std::uint64_t bits) {
+    if (rowCount() == 0 || bits == 0) {
+        return;
+    }
+    column = std::min(column, m_geometry.rowBits - 1);
+    const std::uint64_t lastColumn = std::min(column + bits - 1, m_geometry.rowBits - 1);
+    setSelectTool(SelectTool::Columns);
+    // The rows of anchor and cursor do not matter (every row is selected): keep the cursor's row in view.
+    const std::uint64_t row = std::min(rowOfPos(m_cursor), rowCount() - 1);
+    const unsigned ub = viewUnitBits();
+    auto unitAt = [&](std::uint64_t col) {
+        const std::uint64_t c = std::min(col, rowBitsOf(row) - 1);
+        return rowStartOf(row) + c / ub * ub;
+    };
+    m_anchor = unitAt(column);
+    m_cursor = unitAt(lastColumn);
+    viewport()->update();
+    m_ruler->update();
     emit cursorChanged();
 }
 
@@ -1083,7 +1127,7 @@ void BitView::mousePressEvent(QMouseEvent* event) {
         return;
     }
     if (event->modifiers() & Qt::AltModifier) {
-        setSelectionMode(SelectionMode::Columns);
+        setSelectTool(SelectTool::Box);
     }
     moveCursor(bitAt(pos), event->modifiers() & Qt::ShiftModifier);
     m_dragging = true;

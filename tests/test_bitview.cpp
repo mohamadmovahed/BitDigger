@@ -10,6 +10,7 @@
 #include "gui/Recipe.h"
 #include "gui/TemplatePanel.h"
 #include "gui/SelectRangeDialog.h"
+#include "gui/SelectionPanel.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLineEdit>
@@ -1702,4 +1703,92 @@ TEST_CASE("Select Range dialog: first and length, whole columns", "[gui][selecti
     spec->setCurrentIndex(0);
     CHECK(d.findChild<QLineEdit*>("colLast")->text() == QStringLiteral("11"));
     CHECK(d.selection().columnBits == 4);
+}
+
+namespace {
+/// Types `text` into a line edit and presses Enter (editingFinished with the modified flag set).
+void typeInto(QLineEdit* e, const QString& text) {
+    REQUIRE(e);
+    e->setFocus();
+    e->selectAll();
+    QTest::keyClicks(e, text);
+    QTest::keyClick(e, Qt::Key_Return);
+}
+} // namespace
+
+TEST_CASE("Selection panel: four tools with linked start, end and length", "[gui][selection]") {
+    QSettings().setValue("selection/unit", 0);
+    BitView view;
+    view.resize(800, 400);
+    view.setSource(pattern(256)); // 2048 bits
+    view.setFormat(DisplayFormat::Binary);
+    view.setRowBits(32);           // 64 rows
+    SelectionPanel panel(&view);
+    QObject::connect(&view, &BitView::cursorChanged, &panel, &SelectionPanel::refresh);
+    view.show();
+    panel.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&panel));
+    auto field = [&](const char* name) { return panel.findChild<QLineEdit*>(name); };
+
+    // Stream: start 100, length 50 -> end 149; then end 199 -> length 100; then start 10 keeps length 100.
+    view.setSelectTool(BitView::SelectTool::Stream);
+    typeInto(field("streamStart"), "100");
+    typeInto(field("streamLength"), "50");
+    CHECK(field("streamEnd")->text() == "149");
+    CHECK(view.selection().start == 100);
+    CHECK(view.selection().end == 150);
+    typeInto(field("streamEnd"), "199");
+    CHECK(field("streamLength")->text() == "100");
+    typeInto(field("streamStart"), "10");
+    CHECK(field("streamEnd")->text() == "109");
+    CHECK(view.selection().end == 110);
+
+    // Rows: start 5, height 3 -> rows 5..7.
+    view.setSelectTool(BitView::SelectTool::Rows);
+    typeInto(field("rowsStart"), "5");
+    typeInto(field("rowsLength"), "3");
+    CHECK(view.selection().mode == SelectionMode::Rows);
+    CHECK(view.selection().firstRow == 5);
+    CHECK(view.selection().lastRow == 7);
+    CHECK(field("rowsEnd")->text() == "7");
+
+    // Columns: bits 8..15 of every row; width 4 -> 8..11.
+    view.setSelectTool(BitView::SelectTool::Columns);
+    typeInto(field("columnsStart"), "8");
+    typeInto(field("columnsEnd"), "15");
+    BitSelection sel = view.selection();
+    CHECK(sel.mode == SelectionMode::Columns);
+    CHECK(sel.firstRow == 0);
+    CHECK(sel.lastRow == 63);
+    CHECK(sel.column == 8);
+    CHECK(sel.columnBits == 8);
+    typeInto(field("columnsLength"), "4");
+    CHECK(view.selection().columnBits == 4);
+    CHECK(field("columnsEnd")->text() == "11");
+
+    // Box: rows 2..4, columns 8..11.
+    view.setSelectTool(BitView::SelectTool::Box);
+    typeInto(field("rowsStart"), "2");
+    typeInto(field("rowsEnd"), "4");
+    typeInto(field("columnsStart"), "8");
+    typeInto(field("columnsLength"), "4");
+    sel = view.selection();
+    CHECK(view.selectTool() == BitView::SelectTool::Box);
+    CHECK(sel.firstRow == 2);
+    CHECK(sel.lastRow == 4);
+    CHECK(sel.column == 8);
+    CHECK(sel.columnBits == 4);
+    CHECK(field("rowsLength")->text() == "3");
+
+    // Dragging updates the numbers: select rows 10..12 in the view.
+    view.selectRows(10, 12);
+    CHECK(view.selectTool() == BitView::SelectTool::Rows);
+    CHECK(field("rowsStart")->text() == "10");
+    CHECK(field("rowsLength")->text() == "3");
+
+    // Limits are clamped to the data: height 1000 from row 60 ends at the last row (63).
+    typeInto(field("rowsStart"), "60");
+    typeInto(field("rowsLength"), "1000");
+    CHECK(view.selection().lastRow == 63);
+    CHECK(field("rowsLength")->text() == "4");
 }
