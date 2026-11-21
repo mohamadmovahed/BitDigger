@@ -126,6 +126,9 @@ TEST_CASE("Example Python tools load and run", "[python][tools]") {
     REQUIRE(sink.tools.count("py.invert") == 1);
     REQUIRE(sink.tools.count("py.column_stats") == 1);
     REQUIRE(sink.tools.count("py.parity") == 1);
+    // Each tool names its script file (to find it, e.g. to remove the tool).
+    CHECK(sink.tools["py.parity"]->info().description.find("Python script: ") != std::string::npos);
+    CHECK(sink.tools["py.parity"]->info().description.find("examples.py") != std::string::npos);
 
     MemorySource src({0b1010'0000, 0xFF});
     auto [inv, r1] = runTool(*sink.tools["py.invert"], src, ParamValues{});

@@ -2902,7 +2902,14 @@ void MainWindow::reloadPythonTools() {
     m_tools->addMessages(messages);
     if (m_toolsMenu) {
         buildToolsMenu();
-        statusBar()->showMessage(tr("Loaded %n Python tool(s)", nullptr, static_cast<int>(m_pythonToolIds.size())), 3000);
+        // Name the files, so a tool that is still there can be traced to its script.
+        QStringList files;
+        for (const QString& m : messages) {
+            if (!m.contains(QStringLiteral(": 0 Python"))) files << m.section(QLatin1Char(':'), 0, 0);
+        }
+        statusBar()->showMessage(tr("Loaded %n Python tool(s)", nullptr, static_cast<int>(m_pythonToolIds.size())) +
+                                     (files.isEmpty() ? QString() : tr(" from %1").arg(files.join(QStringLiteral(", ")))),
+                                 8000);
         for (const QString& m : messages) {
             if (m.contains(QStringLiteral("error"))) {
                 m_consoleDock->show();

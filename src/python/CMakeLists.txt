@@ -40,7 +40,9 @@ if(BITDIGGER_WITH_PYTHON)
 endif()
 
 # Example and user tool scripts are copied next to the executable.
+# The copy mirrors the source folder: deleted scripts disappear from the build too.
 add_custom_target(bitdigger_scripts ALL
+    COMMAND ${CMAKE_COMMAND} -E rm -rf ${CMAKE_BINARY_DIR}/src/app/scripts
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/scripts ${CMAKE_BINARY_DIR}/src/app/scripts
     COMMENT "Copying Python tool scripts")
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/scripts/ DESTINATION bin/scripts FILES_MATCHING PATTERN "*.py")

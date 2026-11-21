@@ -230,6 +230,8 @@ def _load_script(path):
     ns = {"__file__": path, "__name__": "__bitdigger_script__"}
     with open(path, encoding="utf-8") as f:
         exec(compile(f.read(), path, "exec"), ns)
+    for d in _tools[before:]:
+        d["file"] = path
     return _tools[before:]
 )PY";
 
@@ -250,6 +252,10 @@ public:
         m_info.name = py::str(m_def["name"]);
         m_info.category = py::str(m_def["category"]);
         m_info.description = py::str(m_def["description"]);
+        if (m_def.contains("file")) { // where the tool comes from, to find it again (e.g. to remove it)
+            m_info.description += (m_info.description.empty() ? "" : "\n\n") + std::string("Python script: ") +
+                                  std::string(py::str(m_def["file"]));
+        }
         for (const py::handle& h : py::list(m_def["params"])) {
             const py::dict p = py::reinterpret_borrow<py::dict>(h);
             ParamDef d;
