@@ -244,3 +244,54 @@ TEST_CASE("Delete a selection: bits, rows, columns", "[frames][delete]") {
     writeWithoutSelection(*src, cols, g, nullptr, d, c);
     CHECK(bitsOf(*d.finish("d")) == "11" "0001" "0010" "0011" "0100" ""); // the 3-bit row loses all its bits
 }
+
+TEST_CASE("Delete several selections at once", "[frames][delete]") {
+    BitWriter w;
+    for (unsigned v : {0x11u, 0x22u, 0x33u, 0x44u}) w.writeBits(v, 8);
+    const auto src = w.finish("d");
+    const RowGeometry g{src->bitSize(), 8, 0};
+    JobControl c;
+    BitSelection row1;
+    row1.mode = SelectionMode::Rows;
+    row1.firstRow = row1.lastRow = 1;                        // 0x22
+    BitSelection nibble;
+    nibble.mode = SelectionMode::Columns;
+    nibble.firstRow = 0;
+    nibble.lastRow = 3;
+    nibble.column = 4;
+    nibble.columnBits = 4;                                    // low nibble of every row
+    BitSelection bits;
+    bits.start = 24;
+    bits.end = 26;                                            // first two bits of 0x44 (01)
+    BitWriter out;
+    writeWithoutSelections(*src, {row1, nibble, bits}, g, nullptr, out, c);
+    const auto r = out.finish("r");
+    std::string s;
+    for (BitPos i = 0; i < r->bitSize(); ++i) s += readBit(*r, i) ? '1' : '0';
+    CHECK(s == "0001" "0011" "00"); // 1, 3, and the rest of 4's high nibble
+}
+
+TEST_CASE("Sort keys with the MSB on the right", "[frames][sort]") {
+    // Rows of 4 bits: values written MSB-right: 0001 = 8, 1000 = 1, 0100 = 2, 1100 = 3.
+    BitWriter w;
+    for (unsigned v : {0b0001u, 0b1000u, 0b0100u, 0b1100u}) w.writeBits(v, 4);
+    const auto src = w.finish("s");
+    FrameSortOptions o;
+    o.geometry = RowGeometry{src->bitSize(), 4, 0};
+    SortKey k;
+    k.offset = 0;
+    k.bits = 4;
+    k.msbRight = true;
+    o.keys = {k};
+    std::shared_ptr<FrameOrder> order;
+    JobControl c;
+    REQUIRE(sortFrames(*src, o, order, c).error.empty());
+    std::vector<std::uint64_t> frames;
+    for (std::uint64_t r = 0; r < order->rowCount(); ++r) frames.push_back(order->frameAt(r));
+    CHECK(frames == std::vector<std::uint64_t>{1, 2, 3, 0}); // 1, 2, 3, 8
+    o.keys[0].msbRight = false;                               // MSB left: 1, 8, 4, 12 -> rows 0, 2, 1, 3
+    REQUIRE(sortFrames(*src, o, order, c).error.empty());
+    frames.clear();
+    for (std::uint64_t r = 0; r < order->rowCount(); ++r) frames.push_back(order->frameAt(r));
+    CHECK(frames == std::vector<std::uint64_t>{0, 2, 1, 3});
+}

@@ -17,6 +17,9 @@ struct SortKey {
     std::uint64_t bits = 8;   ///< field length (the first 64 bits take part in the comparison)
     FieldType type = FieldType::Unsigned;
     bool descending = false;
+    /// The most significant bit is the last (rightmost) one: the key compares bit-reversed. Unsigned only;
+    /// for keys over 64 bits the last 64 bits take part.
+    bool msbRight = false;
 };
 
 struct FrameSortOptions {

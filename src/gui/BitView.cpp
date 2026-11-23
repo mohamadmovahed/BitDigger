@@ -110,6 +110,7 @@ BitView::BitView(QWidget* parent) : QAbstractScrollArea(parent) {
 // ---- configuration ------------------------------------------------------------------------------
 
 void BitView::setSource(std::shared_ptr<const BitSource> source, bool keepPosition) {
+    m_extra.clear(); // kept selections refer to the old rows
     const bool sameSize = m_source && source && m_source->bitSize() == source->bitSize();
     m_source = std::move(source);
     if (keepPosition && sameSize) {
@@ -156,6 +157,7 @@ void BitView::setFormat(DisplayFormat format) {
 }
 
 void BitView::setRowBits(std::uint64_t bits) {
+    m_extra.clear(); // kept selections refer to the old rows
     bits = std::clamp<std::uint64_t>(bits, 1, kMaxRowBits);
     if (bits != m_geometry.rowBits) {
         clearOrderSilently();
@@ -173,6 +175,7 @@ void BitView::setGroupBits(std::uint64_t bits) {
 }
 
 void BitView::setShift(std::uint64_t bits) {
+    m_extra.clear(); // kept selections refer to the old rows
     bits = std::min(bits, m_geometry.rowBits - 1);
     if (bits != m_geometry.shift) {
         clearOrderSilently();
@@ -344,14 +347,17 @@ void BitView::rulerMousePress(QMouseEvent* event) {
     }
     m_dragField = -1;
     if (event->modifiers() & Qt::ControlModifier) {
-        m_rulerDrag = RulerDrag::Create; // Ctrl+drag: define a field directly
-        m_dragAnchor = m_dragUnit = unitAtX(x);
-    } else {
+        keepSelection(); // Ctrl+drag: add these columns to the selection
+    } else if (!(event->modifiers() & Qt::ShiftModifier)) {
+        m_extra.clear();
+    }
+    {
         // Drag: select whole columns. Shift extends the current column selection.
         m_rulerDrag = RulerDrag::Select;
         m_dragUnit = unitAtX(x);
         const BitSelection sel = selection();
-        if ((event->modifiers() & Qt::ShiftModifier) && sel.mode == SelectionMode::Columns && sel.columnBits > 0) {
+        if ((event->modifiers() & Qt::ShiftModifier) && !(event->modifiers() & Qt::ControlModifier) &&
+            sel.mode == SelectionMode::Columns && sel.columnBits > 0) {
             const std::uint64_t a = sel.column / ub, b = (sel.column + sel.columnBits - 1) / ub;
             m_dragAnchor = m_dragUnit < a ? b : a;
         } else {
@@ -652,6 +658,7 @@ void BitView::clearOrderSilently() {
 }
 
 void BitView::setRowOrder(std::shared_ptr<const FrameOrder> order) {
+    m_extra.clear(); // kept selections refer to the old rows
     if (order == m_order) {
         return;
     }
@@ -701,6 +708,32 @@ BitSelection BitView::selection() const {
         sel.end = std::min(sel.start + sel.columnBits, rowStartOf(sel.firstRow) + rowBitsOf(sel.firstRow));
     }
     return sel;
+}
+
+std::vector<BitSelection> BitView::selections() const {
+    std::vector<BitSelection> all = m_extra;
+    all.push_back(selection());
+    return all;
+}
+
+bool BitView::isRealSelection(const BitSelection& sel) const {
+    return sel.mode != SelectionMode::Linear || sel.end - sel.start > unitLength(sel.start);
+}
+
+void BitView::keepSelection() {
+    const BitSelection sel = selection();
+    if (isRealSelection(sel)) {
+        m_extra.push_back(sel);
+    }
+}
+
+void BitView::clearExtraSelections() {
+    if (m_extra.empty()) {
+        return;
+    }
+    m_extra.clear();
+    viewport()->update();
+    emit cursorChanged();
 }
 
 BitPos BitView::selectionStart() const {
@@ -1123,6 +1156,12 @@ void BitView::mousePressEvent(QMouseEvent* event) {
         return;
     }
     setFocus();
+    // Ctrl adds a new selection and keeps the current one; a plain click starts over.
+    if (event->modifiers() & Qt::ControlModifier) {
+        keepSelection();
+    } else if (!(event->modifiers() & Qt::ShiftModifier)) {
+        m_extra.clear();
+    }
     const QPoint pos = event->position().toPoint();
     if (pos.x() < gutterWidth()) {
         // Click in the offset gutter selects the whole row.
@@ -1137,7 +1176,7 @@ void BitView::mousePressEvent(QMouseEvent* event) {
     if (event->modifiers() & Qt::AltModifier) {
         setSelectTool(SelectTool::Box);
     }
-    moveCursor(bitAt(pos), event->modifiers() & Qt::ShiftModifier);
+    moveCursor(bitAt(pos), (event->modifiers() & Qt::ShiftModifier) && !(event->modifiers() & Qt::ControlModifier));
     m_dragging = true;
     m_lastMousePos = pos;
     m_autoScrollTimer.start();
@@ -1329,7 +1368,7 @@ void BitView::paintTextRows(QPainter& p, std::uint64_t firstCol, std::uint64_t l
     const std::uint64_t gu = lay.groupUnits();
     const bool swap = swapActive();
     const qreal xData = gutterWidth() + kPad - horizontalScrollBar()->value();
-    const BitSelection sel = selection();
+    const std::vector<BitSelection> sels = selections();
     const std::uint64_t rows = rowCount();
     const std::uint64_t linesToDraw = static_cast<std::uint64_t>(viewport()->height() / m_lineHeight) + 1;
     QString texts[StyleCount];
@@ -1377,20 +1416,25 @@ void BitView::paintTextRows(QPainter& p, std::uint64_t firstCol, std::uint64_t l
         // Selection: one span, or (TBCD) one cell per selected unit at its displayed position.
         QRegion selRegion;
         std::uint64_t s0 = 0, s1 = 0;
-        if (selectedUnits(sel, row, s0, s1)) {
+        for (const BitSelection& sel : sels) {
+            if (!selectedUnits(sel, row, s0, s1)) {
+                continue;
+            }
             auto cellRect = [&](std::uint64_t c0, std::uint64_t c1) {
                 const int x0 = qRound(xData + columnX(lay.columnOfUnit(c0)));
                 const int x1 = qRound(xData + columnX(lay.columnOfUnit(c1) + 1));
                 return QRect(x0, y, x1 - x0, m_lineHeight);
             };
             if (!swap) {
-                selRegion = cellRect(s0, s1);
+                selRegion += cellRect(s0, s1);
             } else {
                 for (std::uint64_t u = std::max(s0, uA); u <= std::min(s1, uB); ++u) {
                     const std::uint64_t d = swapUnit(u, n);
                     selRegion += cellRect(d, d);
                 }
             }
+        }
+        if (!selRegion.isEmpty()) {
             selRegion &= dataClip;
             for (const QRect& r : selRegion) {
                 p.fillRect(r, selBg);
@@ -1532,11 +1576,15 @@ void BitView::paintImageRows(QPainter& p, std::uint64_t firstCol, std::uint64_t 
 }
 
 void BitView::paintSelection(QPainter& p, bool translucent) {
-    const BitSelection sel = selection();
-    // A single selected unit is shown by the cursor alone.
-    if (sel.mode == SelectionMode::Linear && sel.end - sel.start <= unitLength(sel.start)) {
-        return;
+    for (const BitSelection& sel : selections()) {
+        // A single selected unit is shown by the cursor alone.
+        if (isRealSelection(sel)) {
+            paintSelection(p, translucent, sel);
+        }
     }
+}
+
+void BitView::paintSelection(QPainter& p, bool translucent, const BitSelection& sel) {
     QColor color = palette().color(QPalette::Highlight);
     if (translucent) {
         color.setAlpha(110);
@@ -1701,10 +1749,26 @@ void BitView::paintRuler(QPainter& p, const QRect& rect) {
 
 QString BitView::selectionText(std::size_t maxChars) const {
     QString out;
+    for (const BitSelection& sel : selections()) {
+        if (!m_extra.empty() && !isRealSelection(sel)) {
+            continue;
+        }
+        if (!out.isEmpty()) {
+            out += QLatin1Char('\n');
+        }
+        out += selectionText(sel, maxChars - std::min<std::size_t>(maxChars, static_cast<std::size_t>(out.size())));
+        if (static_cast<std::size_t>(out.size()) >= maxChars) {
+            break;
+        }
+    }
+    return out;
+}
+
+QString BitView::selectionText(const BitSelection& sel, std::size_t maxChars) const {
+    QString out;
     if (!m_source || rowCount() == 0) {
         return out;
     }
-    const BitSelection sel = selection();
     if (sel.mode != SelectionMode::Linear) {
         // One line per selected row (or block row), in display order.
         const DisplayFormat format = m_format == DisplayFormat::Image ? DisplayFormat::Binary : m_format;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "core/FrameSort.h"
 #include "core/BitSource.h"
 #include "core/DisplayFormat.h"
 #include "gui/BookmarkPanel.h"
@@ -134,6 +135,10 @@ private:
     void deleteSelectionToNewTab();
     void findFloats();
     void filterRows();
+    void sortRowsBySelection();
+    /// Runs a frame sort; shows the result as the view order, or (newTab) opens the sorted rows as a new tab.
+    void runFrameSort(const FrameSortOptions& options, const QString& by, bool newTab);
+    void runToolById(const char* id);
     void updateEntropy();
     void updateEntropyRange();
     void updateFieldMarks();

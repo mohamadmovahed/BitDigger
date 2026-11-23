@@ -6,6 +6,7 @@
 #include "core/RowLayout.h"
 
 #include <functional>
+#include <vector>
 
 namespace bd {
 
@@ -38,6 +39,9 @@ void forEachSegment(const BitSelection& selection, const RowGeometry& rows, cons
 /// narrower by its width). Bits before the first row (the shift) are kept. Returns the bits written.
 std::uint64_t writeWithoutSelection(const BitSource& src, const BitSelection& selection, const RowGeometry& rows,
                                     const FrameOrder* order, BitWriter& out, JobControl& control);
+/// The same for several selections at once (any mix of modes): every selected bit is left out.
+std::uint64_t writeWithoutSelections(const BitSource& src, const std::vector<BitSelection>& selections,
+                                     const RowGeometry& rows, const FrameOrder* order, BitWriter& out, JobControl& control);
 
 /// Total number of selected bits.
 std::uint64_t selectedBits(const BitSelection& selection, const RowGeometry& rows, const FrameOrder* order);

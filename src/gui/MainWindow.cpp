@@ -28,6 +28,7 @@
 #include "gui/ToolRegistry.h"
 
 #include <QAction>
+#include <QGridLayout>
 #include <tuple>
 #include <QRadioButton>
 #include <climits>
@@ -286,24 +287,46 @@ void MainWindow::createActions() {
     search->addAction(tr("&Cancel Search"), this, &MainWindow::cancelJob);
 
     // Frames
-    QMenu* frames = menuBar()->addMenu(tr("F&rames"));
-    frames->addAction(tr("Add &Field from Selection"), this, &MainWindow::addFieldFromSelection);
+    // Fields: everything about fields (named bit ranges in every row)
+    QMenu* frames = menuBar()->addMenu(tr("Fi&elds"));
+    frames->addAction(m_act.at("field"));
+    m_act.at("field")->setToolTip(tr("One field per selection (Ctrl adds selections): select columns by dragging across "
+                                     "the ruler  (Ctrl+D)"));
+    frames->addAction(tr("Show Fields &Panel"), this, [this] {
+        m_fieldDock->show();
+        m_fieldDock->raise();
+    });
+    frames->addSeparator();
+    frames->addAction(tr("&Extract Field from Frames..."), this, [this] { runToolById("frames.extract"); });
     m_act["sort"] = frames->addAction(tr("&Sort Frames by Fields..."), QKeySequence(tr("Ctrl+Shift+S")), this, &MainWindow::sortFrames);
     m_act["unsort"] = frames->addAction(tr("Show &File Order"), QKeySequence(tr("Ctrl+Shift+U")), this, &MainWindow::showFileOrder);
+    frames->addAction(tr("&CRC Check of a Field..."), this, [this] { runToolById("ecc.crc_check"); });
+    frames->addAction(tr("CRC &Finder (Data and CRC Fields)..."), this, [this] { runToolById("ecc.crc_find"); });
     frames->addSeparator();
     m_act["colstats"] = frames->addAction(tr("Column &Statistics..."), QKeySequence(tr("Ctrl+Shift+T")), this,
                                           &MainWindow::columnStatistics);
     m_act["colstats"]->setToolTip(tr("Find constant, counter and random fields: statistics of every bit position in "
                                      "the rows, shown as a colour strip under the ruler  (Ctrl+Shift+T)"));
     frames->addAction(tr("&Hide Column Statistics"), this, [this] { m_view->setColumnStats(nullptr); });
-    m_act["filter"] = frames->addAction(tr("&Filter Rows by Selected Bits..."), QKeySequence(tr("Ctrl+Shift+K")), this,
-                                        &MainWindow::filterRows);
-    m_act["filter"]->setToolTip(tr("Select bits inside a row, then keep the rows whose bits at that position equal "
-                                   "(or differ from) the selection  (Ctrl+Shift+K)"));
     frames->addAction(tr("Structure &Template..."), this, [this] {
         m_templateDock->show();
         m_templateDock->raise();
     })->setToolTip(tr("Describe the frame layout in a small template language and decode every row into a table"));
+    frames->setToolTipsVisible(true);
+
+    // Row tools shown in Tools > Frames (see buildToolsMenu); actions of the window so their shortcuts work.
+    m_act["filter"] = new QAction(tr("&Filter Rows by Selected Bits..."), this);
+    m_act["filter"]->setShortcut(QKeySequence(tr("Ctrl+Shift+K")));
+    m_act["filter"]->setToolTip(tr("Select bits inside a row, then keep the rows whose bits at that position equal "
+                                   "(or differ from) the selection  (Ctrl+Shift+K)"));
+    connect(m_act["filter"], &QAction::triggered, this, &MainWindow::filterRows);
+    m_act["sort-rows"] = new QAction(tr("&Sort Rows by Selected Columns..."), this);
+    m_act["sort-rows"]->setShortcut(QKeySequence(tr("Ctrl+Alt+S")));
+    m_act["sort-rows"]->setToolTip(tr("Sort the rows by the selected columns (up to 3, Ctrl adds selections); each "
+                                      "with its MSB on the left or right  (Ctrl+Alt+S)"));
+    connect(m_act["sort-rows"], &QAction::triggered, this, &MainWindow::sortRowsBySelection);
+    addAction(m_act["filter"]);
+    addAction(m_act["sort-rows"]);
 
     // Tools
     m_toolsMenu = menuBar()->addMenu(tr("&Tools"));
@@ -1286,10 +1309,15 @@ void MainWindow::selectionToNewTab() {
     if (!m_source || m_source->bitSize() == 0) {
         return;
     }
-    const BitSelection sel = m_view->selection();
+    std::vector<BitSelection> sels;
+    for (const BitSelection& s : m_view->selections()) {
+        if (m_view->extraSelectionCount() == 0 || m_view->isRealSelection(s)) sels.push_back(s);
+    }
+    const BitSelection sel = sels.back();
     const RowGeometry geometry = m_view->geometry();
     const std::shared_ptr<const FrameOrder> order = m_view->rowOrder();
-    const std::uint64_t total = selectedBits(sel, geometry, order.get());
+    std::uint64_t total = 0;
+    for (const BitSelection& s : sels) total += selectedBits(s, geometry, order.get());
     if (total == 0) {
         return;
     }
@@ -1306,8 +1334,20 @@ void MainWindow::selectionToNewTab() {
         what = tr("rows %L1–%L2, bits %L3–%L4").arg(sel.firstRow).arg(sel.lastRow).arg(sel.column).arg(sel.column + sel.columnBits - 1);
         break;
     }
-    // A block of columns keeps its shape: its rows become rows of the new document.
-    const std::uint64_t newRowBits = sel.mode == SelectionMode::Columns ? sel.columnBits : m_view->rowBits();
+    if (sels.size() > 1) {
+        what = tr("%n selections", nullptr, static_cast<int>(sels.size()));
+    }
+    // A block of columns keeps its shape: its rows become rows of the new document. Several blocks over the
+    // same rows are joined side by side, row by row.
+    bool sameRows = true;
+    std::uint64_t width = 0;
+    for (const BitSelection& s : sels) {
+        sameRows = sameRows && s.mode == SelectionMode::Columns && s.firstRow == sels.front().firstRow &&
+                   s.lastRow == sels.front().lastRow;
+        width += s.columnBits;
+    }
+    const std::uint64_t newRowBits = sameRows ? width : sel.mode == SelectionMode::Columns && sels.size() == 1 ? sel.columnBits
+                                                                                                         : m_view->rowBits();
 
     auto output = std::make_shared<std::shared_ptr<const BitSource>>();
     auto control = std::make_shared<JobControl>();
@@ -1316,9 +1356,9 @@ void MainWindow::selectionToNewTab() {
     task->label = tr("Copying");
     task->control = control.get();
     task->owner = control;
-    task->work = [source = m_source, sel, geometry, order, control, output] {
+    task->work = [source = m_source, sels, sameRows, geometry, order, control, output] {
         BitWriter writer;
-        forEachSegment(sel, geometry, order.get(), [&](BitPos pos, std::uint64_t bits) {
+        auto copy = [&](BitPos pos, std::uint64_t bits) {
             const std::uint64_t segment = bits;
             while (bits > 0) {
                 const auto n = static_cast<unsigned>(std::min<std::uint64_t>(bits, 64));
@@ -1328,7 +1368,21 @@ void MainWindow::selectionToNewTab() {
             }
             control->advance(segment);
             return !control->cancelled();
-        });
+        };
+        if (sameRows && sels.size() > 1) {
+            // Column blocks over the same rows: for each row, the blocks in the order they were selected.
+            for (std::uint64_t r = sels.front().firstRow; r <= sels.front().lastRow && !control->cancelled(); ++r) {
+                const std::uint64_t frame = order ? order->frameAt(r) : r;
+                for (const BitSelection& s : sels) {
+                    const std::uint64_t bits = std::min<std::uint64_t>(s.columnBits, geometry.bitsInRow(frame) - std::min(s.column, geometry.bitsInRow(frame)));
+                    copy(geometry.rowStart(frame) + s.column, bits);
+                }
+            }
+        } else {
+            for (const BitSelection& s : sels) {
+                forEachSegment(s, geometry, order.get(), copy);
+            }
+        }
         JobResult r;
         r.cancelled = control->cancelled();
         if (!r.cancelled) {
@@ -1355,10 +1409,14 @@ void MainWindow::deleteSelectionToNewTab() {
     if (!m_source || m_source->bitSize() == 0) {
         return;
     }
-    const BitSelection sel = m_view->selection();
+    std::vector<BitSelection> sels;
+    for (const BitSelection& s : m_view->selections()) {
+        if (m_view->extraSelectionCount() == 0 || m_view->isRealSelection(s)) sels.push_back(s);
+    }
+    BitSelection sel = sels.back();
     const RowGeometry geometry = m_view->geometry();
     const std::shared_ptr<const FrameOrder> order = m_view->rowOrder();
-    if (sel.mode == SelectionMode::Linear && sel.end - sel.start <= m_view->viewUnitBits() &&
+    if (sels.size() == 1 && sel.mode == SelectionMode::Linear && sel.end - sel.start <= m_view->viewUnitBits() &&
         QMessageBox::question(this, tr("Delete Selection"),
                               tr("Only the bits under the cursor are selected. Delete them?")) != QMessageBox::Yes) {
         return;
@@ -1379,18 +1437,40 @@ void MainWindow::deleteSelectionToNewTab() {
                         : tr("rows %L1–%L2, bits %L3–%L4").arg(sel.firstRow).arg(sel.lastRow).arg(sel.column).arg(sel.column + sel.columnBits - 1);
         break;
     }
+    // Several selections: narrower rows when all of them are whole columns (their union is removed).
+    if (sels.size() > 1) {
+        what = tr("%n selections", nullptr, static_cast<int>(sels.size()));
+        std::vector<bool> col(geometry.rowBits, false);
+        narrower = true;
+        for (const BitSelection& s : sels) {
+            narrower = narrower && s.mode == SelectionMode::Columns && s.firstRow == 0 && s.lastRow + 1 >= geometry.rowCount();
+            if (s.mode == SelectionMode::Columns) {
+                for (std::uint64_t c = s.column; c < s.column + s.columnBits && c < geometry.rowBits; ++c) col[c] = true;
+            }
+        }
+        if (narrower) {
+            std::uint64_t removed = 0;
+            for (bool b : col) removed += b;
+            what += tr(" (%1 bits of every row)").arg(removed);
+            sel = BitSelection{};
+            sel.mode = SelectionMode::Columns;
+            sel.columnBits = removed; // for the new width below
+        }
+    }
     // Rows keep their width (narrower when whole columns are removed) and the shift before the first row.
     const std::uint64_t newRowBits = narrower ? std::max<std::uint64_t>(1, geometry.rowBits - sel.columnBits) : geometry.rowBits;
-    const std::uint64_t shift = sel.mode == SelectionMode::Linear ? 0 : geometry.shift;
+    bool allStream = true;
+    for (const BitSelection& s : sels) allStream = allStream && s.mode == SelectionMode::Linear;
+    const std::uint64_t shift = allStream ? 0 : geometry.shift;
     auto output = std::make_shared<std::shared_ptr<const BitSource>>();
     auto control = std::make_shared<JobControl>();
     auto task = std::make_shared<Task>();
     task->label = tr("Deleting");
     task->control = control.get();
     task->owner = control;
-    task->work = [source = m_source, sel, geometry, order, control, output] {
+    task->work = [source = m_source, sels, geometry, order, control, output] {
         BitWriter writer;
-        writeWithoutSelection(*source, sel, geometry, order.get(), writer, *control);
+        writeWithoutSelections(*source, sels, geometry, order.get(), writer, *control);
         JobResult r;
         r.cancelled = control->cancelled();
         if (!r.cancelled && writer.bitCount() > 0) {
@@ -1398,7 +1478,9 @@ void MainWindow::deleteSelectionToNewTab() {
         }
         return r;
     };
-    const bool ragged = sel.mode == SelectionMode::Columns && !narrower;
+    bool anyColumns = false;
+    for (const BitSelection& s : sels) anyColumns = anyColumns || s.mode == SelectionMode::Columns;
+    const bool ragged = anyColumns && !narrower;
     task->done = [this, output, docTitle, what, newRowBits, shift, ragged](const JobResult& r, double) {
         if (r.cancelled) {
             return;
@@ -1493,6 +1575,9 @@ void MainWindow::updateStatus() {
     } else {
         m_statusSelection->setText((len == 1 ? tr("Selected: %1 bit") : tr("Selected: %1 bits"))
                                        .arg(loc.toString(static_cast<qulonglong>(len))));
+    }
+    if (const std::size_t extra = m_view->extraSelectionCount(); extra > 0) {
+        m_statusSelection->setText(m_statusSelection->text() + tr("  (+%1 more)").arg(extra));
     }
     if (len <= 64) {
         const std::uint64_t v = readBits(*m_source, s, static_cast<unsigned>(len));
@@ -1830,7 +1915,11 @@ void MainWindow::updateInspector() {
     const BitPos s = m_view->selectionStart();
     const BitPos e = m_view->selectionEnd();
     m_inspector->inspect(m_source.get(), s, e - s, m_view->viewUnitBits(), m_view->bcdOptions());
-    m_inspector->setRangeText(selectionDescription());
+    QString range = selectionDescription();
+    if (const std::size_t extra = m_view->extraSelectionCount(); extra > 0) {
+        range += tr("<br><i>+ %n more selection(s), kept with Ctrl (shown: the last one)</i>", nullptr, static_cast<int>(extra));
+    }
+    m_inspector->setRangeText(range);
 }
 
 // ---- bookmarks and project file ----------------------------------------------------------------
@@ -2477,17 +2566,28 @@ void MainWindow::addFieldFromSelection() {
     }
     const std::uint64_t rowBits = m_view->rowBits();
     const std::uint64_t shift = m_view->shift();
-    if (const BitSelection sel = m_view->selection(); sel.mode == SelectionMode::Columns) {
-        addField(sel.column, sel.columnBits); // a column block is exactly a field
-        return;
+    // One field per selection (Ctrl adds selections): a column block is exactly a field; a stream selection
+    // must lie inside one row.
+    int added = 0, skipped = 0;
+    for (const BitSelection& sel : m_view->selections()) {
+        if (sel.mode == SelectionMode::Columns) {
+            addField(sel.column, sel.columnBits);
+            ++added;
+            continue;
+        }
+        if (sel.mode == SelectionMode::Linear && sel.end > sel.start && sel.start >= shift &&
+            (sel.start - shift) / rowBits == (sel.end - 1 - shift) / rowBits) {
+            addField((sel.start - shift) % rowBits, sel.end - sel.start);
+            ++added;
+        } else {
+            ++skipped;
+        }
     }
-    const BitPos s = m_view->selectionStart();
-    const BitPos e = m_view->selectionEnd();
-    if (s < shift || (s - shift) / rowBits != (e - 1 - shift) / rowBits) {
-        statusBar()->showMessage(tr("Select bits inside one row to make a field (or drag across the ruler)"), 4000);
-        return;
+    if (added == 0) {
+        statusBar()->showMessage(tr("Select bits inside one row, or columns (drag across the ruler), to make a field"), 4000);
+    } else if (skipped > 0) {
+        statusBar()->showMessage(tr("Added %1 field(s); %2 selection(s) were not inside one row").arg(added).arg(skipped), 5000);
     }
-    addField((s - shift) % rowBits, e - s);
 }
 
 void MainWindow::updateFieldMarks() {
@@ -2541,28 +2641,48 @@ void MainWindow::sortFrames() {
         names << f.name + (k.descending ? QStringLiteral(" ↓") : QString());
     }
 
+    runFrameSort(options, names.join(", "), false);
+}
+
+void MainWindow::runFrameSort(const FrameSortOptions& options, const QString& by, bool newTab) {
     auto control = std::make_shared<JobControl>();
     auto result = std::make_shared<std::shared_ptr<FrameOrder>>();
+    auto sorted = std::make_shared<std::shared_ptr<const BitSource>>();
     auto task = std::make_shared<Task>();
     task->label = tr("Sorting");
     task->control = control.get();
     task->owner = control;
-    task->work = [source = m_source, options, control, result] {
-        return bd::sortFrames(*source, options, *result, *control);
+    task->work = [source = m_source, options, control, result, sorted, newTab] {
+        JobResult r = bd::sortFrames(*source, options, *result, *control);
+        if (newTab && r.error.empty() && !control->cancelled() && *result) {
+            // The rows in sorted order (bits before the first row and a partial last row are left out).
+            const RowGeometry& g = options.geometry;
+            BitWriter writer;
+            const FrameOrder& order = **result;
+            for (std::uint64_t row = 0; row < order.rowCount() && !control->cancelled(); ++row) {
+                const std::uint64_t frame = order.frameAt(row);
+                const std::uint64_t bits = g.bitsInRow(frame);
+                if (bits < g.rowBits) continue;
+                for (std::uint64_t i = 0; i < bits; i += 64) {
+                    const auto n = static_cast<unsigned>(std::min<std::uint64_t>(64, bits - i));
+                    writer.writeBits(readBits(*source, g.rowStart(frame) + i, n), n);
+                }
+            }
+            if (writer.bitCount() > 0) *sorted = writer.finish("sorted");
+        }
+        r.cancelled = r.cancelled || control->cancelled();
+        return r;
     };
-    const QString by = names.join(", ");
     const bool unique = options.uniqueKeys;
-    task->done = [this, result, by, unique, geometry = options.geometry](const JobResult& r, double seconds) {
+    const QString docTitle = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
+    task->done = [this, result, sorted, by, unique, newTab, docTitle, geometry = options.geometry](const JobResult& r,
+                                                                                                    double seconds) {
         if (!r.error.empty()) {
-            QMessageBox::warning(this, tr("Sort Frames"), QString::fromStdString(r.error));
+            QMessageBox::warning(this, tr("Sort"), QString::fromStdString(r.error));
             return;
         }
         if (r.cancelled || !*result) {
             statusBar()->showMessage(tr("Sort cancelled"), 3000);
-            return;
-        }
-        if (m_view->rowBits() != geometry.rowBits || m_view->shift() != geometry.shift) {
-            statusBar()->showMessage(tr("Row width changed during the sort; result discarded"), 4000);
             return;
         }
         const FrameOrder& order = **result;
@@ -2573,6 +2693,20 @@ void MainWindow::sortFrames() {
         } else {
             text += tr(" (one per key)");
         }
+        if (newTab) {
+            if (!*sorted) {
+                statusBar()->showMessage(tr("No complete rows to sort"), 4000);
+                return;
+            }
+            addDerivedDocument(*sorted, tr("%1 sorted by %2").arg(docTitle, by), text);
+            m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(geometry.rowBits, kMaxRowBits)));
+            statusBar()->showMessage(text, 6000);
+            return;
+        }
+        if (m_view->rowBits() != geometry.rowBits || m_view->shift() != geometry.shift) {
+            statusBar()->showMessage(tr("Row width changed during the sort; result discarded"), 4000);
+            return;
+        }
         m_view->setRowOrder(*result);
         m_sortStatus->setText(text);
         statusBar()->showMessage(tr("Sorted in %1 s").arg(seconds, 0, 'f', 1), 4000);
@@ -2580,10 +2714,122 @@ void MainWindow::sortFrames() {
     runTask(task);
 }
 
+void MainWindow::runToolById(const char* id) {
+    if (const ITool* tool = m_tools->find(id)) {
+        runTool(tool);
+    } else {
+        QMessageBox::information(this, tr("Tools"), tr("The tool %1 is not available (is its plugin loaded?).").arg(QLatin1String(id)));
+    }
+}
+
+void MainWindow::sortRowsBySelection() {
+    if (!m_source || m_source->bitSize() == 0) {
+        return;
+    }
+    if (jobRunning()) {
+        statusBar()->showMessage(tr("Another task is running; cancel it first"), 3000);
+        return;
+    }
+    // Keys: every selection that is a set of columns, or a stream selection inside one row, in selection order.
+    const RowGeometry g = m_view->geometry();
+    struct Key {
+        std::uint64_t column, bits;
+    };
+    std::vector<Key> keys;
+    for (const BitSelection& sel : m_view->selections()) {
+        if (sel.mode == SelectionMode::Columns) {
+            keys.push_back({sel.column, sel.columnBits});
+        } else if (sel.mode == SelectionMode::Linear && m_view->isRealSelection(sel) && sel.start >= g.shift &&
+                   g.rowOf(sel.start) == g.rowOf(sel.end - 1)) {
+            keys.push_back({sel.start - g.rowStart(g.rowOf(sel.start)), sel.end - sel.start});
+        }
+    }
+    if (keys.empty()) {
+        QMessageBox::information(this, tr("Sort Rows"),
+                                 tr("Select the columns to sort by first: drag across the ruler (Ctrl+drag adds "
+                                    "more columns as further keys)."));
+        return;
+    }
+    if (keys.size() > 3) {
+        QMessageBox::information(this, tr("Sort Rows"), tr("Select at most 3 column ranges (sort keys)."));
+        return;
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Sort Rows by Selected Columns"));
+    auto* grid = new QGridLayout;
+    grid->addWidget(new QLabel(tr("<b>Key</b>"), &dialog), 0, 0);
+    grid->addWidget(new QLabel(tr("<b>Bits</b>"), &dialog), 0, 1);
+    grid->addWidget(new QLabel(tr("<b>Most significant bit</b>"), &dialog), 0, 2);
+    grid->addWidget(new QLabel(tr("<b>Order</b>"), &dialog), 0, 3);
+    QSettings settings;
+    std::vector<QComboBox*> msb, order;
+    for (std::size_t k = 0; k < keys.size(); ++k) {
+        const int r = static_cast<int>(k) + 1;
+        grid->addWidget(new QLabel(QString::number(r), &dialog), r, 0);
+        grid->addWidget(new QLabel(tr("%1 – %2 (%3 bits)")
+                                       .arg(shownIndex(keys[k].column))
+                                       .arg(shownIndex(keys[k].column + keys[k].bits - 1))
+                                       .arg(keys[k].bits),
+                                   &dialog),
+                        r, 1);
+        auto* m = new QComboBox(&dialog);
+        m->addItems({tr("Left (first bit)"), tr("Right (last bit)")});
+        m->setCurrentIndex(settings.value(QStringLiteral("sortRows/msbRight%1").arg(k), 0).toInt());
+        auto* o = new QComboBox(&dialog);
+        o->addItems({tr("Ascending"), tr("Descending")});
+        o->setCurrentIndex(settings.value(QStringLiteral("sortRows/descending%1").arg(k), 0).toInt());
+        grid->addWidget(m, r, 2);
+        grid->addWidget(o, r, 3);
+        msb.push_back(m);
+        order.push_back(o);
+    }
+    auto* unique = new QCheckBox(tr("Keep only the first row of each key"), &dialog);
+    auto* viewOrder = new QRadioButton(tr("Show the rows sorted in this tab (Fields > Show File Order goes back)"), &dialog);
+    auto* newTab = new QRadioButton(tr("Open the sorted rows in a new tab"), &dialog);
+    (settings.value("sortRows/newTab", false).toBool() ? newTab : viewOrder)->setChecked(true);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("Sort"));
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(tr("Rows are compared by key 1, then key 2, then key 3 (keys in the order you "
+                                    "selected them)."),
+                                 &dialog));
+    layout->addLayout(grid);
+    layout->addWidget(unique);
+    layout->addWidget(viewOrder);
+    layout->addWidget(newTab);
+    layout->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    FrameSortOptions options;
+    options.geometry = RowGeometry{m_source->bitSize(), m_view->rowBits(), m_view->shift()};
+    options.uniqueKeys = unique->isChecked();
+    QStringList names;
+    for (std::size_t k = 0; k < keys.size(); ++k) {
+        SortKey key;
+        key.offset = keys[k].column;
+        key.bits = keys[k].bits;
+        key.msbRight = msb[k]->currentIndex() == 1;
+        key.descending = order[k]->currentIndex() == 1;
+        options.keys.push_back(key);
+        settings.setValue(QStringLiteral("sortRows/msbRight%1").arg(k), msb[k]->currentIndex());
+        settings.setValue(QStringLiteral("sortRows/descending%1").arg(k), order[k]->currentIndex());
+        names << tr("bits %1-%2").arg(shownIndex(key.offset)).arg(shownIndex(key.offset + key.bits - 1)) +
+                     (key.msbRight ? tr(" (MSB right)") : QString()) + (key.descending ? QStringLiteral(" ↓") : QString());
+    }
+    settings.setValue("sortRows/newTab", newTab->isChecked());
+    runFrameSort(options, names.join(", "), newTab->isChecked());
+}
+
 // ---- tools ------------------------------------------------------------------------------------------
 
 void MainWindow::buildToolsMenu() {
     m_toolsMenu->clear();
+    for (QMenu* old : m_toolsMenu->findChildren<QMenu*>(Qt::FindDirectChildrenOnly)) {
+        old->deleteLater(); // submenus are children of the menu and survive clear()
+    }
     std::map<QString, std::vector<const ITool*>> byCategory;
     for (const auto& tool : m_tools->tools()) {
         byCategory[QString::fromStdString(tool->info().category)].push_back(tool.get());
@@ -2601,6 +2847,11 @@ void MainWindow::buildToolsMenu() {
             sub->addAction(m_act.at("new-tab"));
             sub->addAction(m_act.at("delete-tab"));
         }
+        if (category == QStringLiteral("Frames")) {
+            sub->addSeparator();
+            sub->addAction(m_act.at("filter"));
+            sub->addAction(m_act.at("sort-rows"));
+        }
         sub->setToolTipsVisible(true);
     }
     m_toolsMenu->addSeparator();
@@ -2609,12 +2860,21 @@ void MainWindow::buildToolsMenu() {
     connect(recipes, &QMenu::aboutToShow, this, [this, recipes] { fillRecipesMenu(recipes); });
     fillRecipesMenu(recipes);
     QMenu* python = m_toolsMenu->addMenu(tr("P&ython"));
-    QAction* consoleAction = python->addAction(tr("Python &Console"), QKeySequence(tr("Ctrl+Shift+P")), this, [this] {
-        m_consoleDock->show();
-        m_consoleDock->raise();
-        m_console->focusInput();
-    });
-    consoleAction->setIcon(lineIcon("console"));
+    // One console action for the window: the menu is rebuilt (e.g. after reloading Python tools), and a second
+    // action with the same shortcut would make the shortcut ambiguous.
+    if (!m_act.count("console")) {
+        QAction* a = new QAction(tr("Python &Console"), this);
+        a->setShortcut(QKeySequence(tr("Ctrl+Shift+P")));
+        a->setIcon(lineIcon("console"));
+        connect(a, &QAction::triggered, this, [this] {
+            m_consoleDock->show();
+            m_consoleDock->raise();
+            m_console->focusInput();
+        });
+        m_act["console"] = a;
+    }
+    QAction* consoleAction = m_act["console"];
+    python->addAction(consoleAction);
     if (m_mainToolBar && !m_consoleOnToolbar && PythonEngine::instance().isAvailable()) {
         consoleAction->setToolTip(tr("Python console  (Ctrl+Shift+P)"));
         m_mainToolBar->addAction(consoleAction);

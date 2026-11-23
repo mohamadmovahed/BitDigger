@@ -132,6 +132,14 @@ public:
     SelectionMode selectionMode() const { return m_selectionMode; }
     /// The current selection in the current mode.
     BitSelection selection() const;
+    /// Every selection: the ones kept with Ctrl (in the order made), then the current one (last).
+    std::vector<BitSelection> selections() const;
+    std::size_t extraSelectionCount() const { return m_extra.size(); }
+    void clearExtraSelections();
+    /// Keeps the current selection (as Ctrl does) so the next one is added to it.
+    void keepSelection();
+    /// False for a cursor-only Stream selection (one unit).
+    bool isRealSelection(const BitSelection& sel) const;
     void selectRows(std::uint64_t firstRow, std::uint64_t lastRow);
     /// `scroll`: bring the first row into view when it is not visible.
     void selectColumns(std::uint64_t firstRow, std::uint64_t lastRow, std::uint64_t column, std::uint64_t bits,
@@ -149,7 +157,9 @@ public:
     std::uint64_t visibleRows() const;
 
     /// Selected units rendered in the current format, one line per row.
+    /// Text of every selection, one after the other (separated by a new line).
     QString selectionText(std::size_t maxChars = 16u << 20) const;
+    QString selectionText(const BitSelection& sel, std::size_t maxChars) const;
 
 signals:
     void cursorChanged();
@@ -197,6 +207,7 @@ private:
     void paintImageRows(QPainter& p, std::uint64_t firstCol, std::uint64_t lastCol);
     void paintGutterLabels(QPainter& p);
     void paintSelection(QPainter& p, bool translucent);
+    void paintSelection(QPainter& p, bool translucent, const BitSelection& sel);
     void paintCursor(QPainter& p);
     void paintMarks(QPainter& p);
     void paintMarkRow(QPainter& p, const std::vector<Mark>& marks, std::uint64_t row);
@@ -284,6 +295,7 @@ private:
     std::shared_ptr<const FrameOrder> m_order;
     SelectionMode m_selectionMode = SelectionMode::Linear;
     bool m_wholeColumns = false; ///< Columns tool: the block covers every row
+    std::vector<BitSelection> m_extra; ///< selections kept with Ctrl
     std::vector<FieldMark> m_fields;
     enum class RulerDrag { None, Create, Resize, Select };
     RulerDrag m_rulerDrag = RulerDrag::None;

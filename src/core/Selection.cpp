@@ -64,45 +64,63 @@ void copyBits(const BitSource& src, BitPos pos, std::uint64_t bits, BitWriter& o
 
 std::uint64_t writeWithoutSelection(const BitSource& src, const BitSelection& sel, const RowGeometry& g,
                                     const FrameOrder* order, BitWriter& out, JobControl& control) {
+    return writeWithoutSelections(src, {sel}, g, order, out, control);
+}
+
+std::uint64_t writeWithoutSelections(const BitSource& src, const std::vector<BitSelection>& sels, const RowGeometry& g,
+                                     const FrameOrder* order, BitWriter& out, JobControl& control) {
     const BitPos size = src.bitSize();
     control.setTotal(size);
-    if (sel.mode == SelectionMode::Linear) {
-        const BitPos s = std::min(sel.start, size), e = std::min(std::max(sel.end, s), size);
-        copyBits(src, 0, s, out);
-        copyBits(src, e, size - e, out);
-        control.advance(size);
-        return out.bitCount();
-    }
     const std::uint64_t rows = g.rowCount();
-    // Which file rows are selected (a sorted view selects display rows).
-    std::vector<std::uint8_t> selected;
-    if (order) {
-        selected.assign(rows, 0);
-        for (std::uint64_t r = sel.firstRow; r <= sel.lastRow && r < order->rowCount(); ++r) {
+    // Rows / columns selections refer to display rows; with a sorted view map them to file rows.
+    std::vector<std::vector<std::uint8_t>> member(sels.size());
+    for (std::size_t k = 0; k < sels.size(); ++k) {
+        const BitSelection& s = sels[k];
+        if (s.mode == SelectionMode::Linear || !order) continue;
+        member[k].assign(rows, 0);
+        for (std::uint64_t r = s.firstRow; r <= s.lastRow && r < order->rowCount(); ++r) {
             const std::uint64_t frame = order->frameAt(r);
-            if (frame < rows) selected[frame] = 1;
+            if (frame < rows) member[k][frame] = 1;
         }
     }
-    auto isSelected = [&](std::uint64_t row) {
-        return order ? selected[row] != 0 : row >= sel.firstRow && row <= sel.lastRow;
+    auto inRows = [&](std::size_t k, std::uint64_t row) {
+        return order ? member[k][row] != 0 : row >= sels[k].firstRow && row <= sels[k].lastRow;
     };
-    copyBits(src, 0, std::min(g.shift, size), out); // bits before the first row
+    // Bits left out of [from, to): the union of every selection's part of it, then copy the rest.
+    std::vector<std::pair<BitPos, BitPos>> cut;
+    auto copyRange = [&](BitPos from, BitPos to, std::uint64_t row, bool isRow) {
+        cut.clear();
+        for (std::size_t k = 0; k < sels.size(); ++k) {
+            const BitSelection& s = sels[k];
+            if (s.mode == SelectionMode::Linear) {
+                const BitPos a = std::max(from, s.start), b = std::min(to, s.end);
+                if (a < b) cut.emplace_back(a, b);
+            } else if (isRow && inRows(k, row)) {
+                if (s.mode == SelectionMode::Rows) {
+                    cut.emplace_back(from, to);
+                } else {
+                    const BitPos a = std::min(to, from + s.column), b = std::min(to, from + s.column + s.columnBits);
+                    if (a < b) cut.emplace_back(a, b);
+                }
+            }
+        }
+        std::sort(cut.begin(), cut.end());
+        BitPos pos = from;
+        for (const auto& [a, b] : cut) {
+            if (a > pos) copyBits(src, pos, a - pos, out);
+            pos = std::max(pos, b);
+        }
+        if (pos < to) copyBits(src, pos, to - pos, out);
+    };
+    copyRange(0, std::min(g.shift, size), 0, false); // bits before the first row
     for (std::uint64_t r = 0; r < rows; ++r) {
         if ((r & 4095) == 4095) {
             control.advance(4096 * g.rowBits);
             if (control.cancelled()) break;
         }
         const BitPos start = g.rowStart(r);
-        const std::uint64_t bits = g.bitsInRow(r);
-        if (!isSelected(r)) {
-            copyBits(src, start, bits, out);
-        } else if (sel.mode == SelectionMode::Columns) {
-            const std::uint64_t a = std::min(sel.column, bits), b = std::min(sel.column + sel.columnBits, bits);
-            copyBits(src, start, a, out);
-            copyBits(src, start + b, bits - b, out);
-        }
+        copyRange(start, start + g.bitsInRow(r), r, true);
     }
     return out.bitCount();
 }
-
 } // namespace bd

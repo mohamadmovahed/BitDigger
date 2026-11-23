@@ -305,7 +305,7 @@ TEST_CASE("BitView unique-key order maps hidden frames to their key's row", "[gu
     CHECK(view.cursor() == 16 + 5); // same column in frame 1
 }
 
-TEST_CASE("Dragging across the ruler selects columns; Ctrl+drag defines a field", "[gui][fields]") {
+TEST_CASE("Dragging across the ruler selects columns; Ctrl+drag adds columns", "[gui][fields]") {
     BitView view;
     view.resize(800, 300);
     view.setSource(pattern(256));
@@ -348,13 +348,20 @@ TEST_CASE("Dragging across the ruler selects columns; Ctrl+drag defines a field"
     CHECK(sel.column == 4);
     CHECK(sel.columnBits == 10);
 
-    // Ctrl+drag defines a field directly.
-    QTest::mousePress(ruler, Qt::LeftButton, Qt::ControlModifier, centre(4));
-    QTest::mouseMove(ruler, centre(11));
-    QTest::mouseRelease(ruler, Qt::LeftButton, Qt::ControlModifier, centre(11));
-    REQUIRE(created.count() == 1);
-    CHECK(created.at(0).at(0).toULongLong() == 4);
-    CHECK(created.at(0).at(1).toULongLong() == 8);
+    // Ctrl+drag adds more columns and keeps the first ones.
+    QTest::mousePress(ruler, Qt::LeftButton, Qt::ControlModifier, centre(20));
+    QTest::mouseMove(ruler, centre(23));
+    QTest::mouseRelease(ruler, Qt::LeftButton, Qt::ControlModifier, centre(23));
+    CHECK(created.count() == 0);
+    const auto all = view.selections();
+    REQUIRE(all.size() == 2);
+    CHECK(all[0].column == 4);
+    CHECK(all[0].columnBits == 10);
+    CHECK(all[1].column == 20);
+    CHECK(all[1].columnBits == 4);
+    // A plain click on the ruler starts over.
+    QTest::mouseClick(ruler, Qt::LeftButton, {}, centre(2));
+    CHECK(view.selections().size() == 1);
 
     // Show it and drag its right edge (between bits 11 and 12) to bit 15.
     view.setFields({{4, 8, Qt::red, "f", false}});
@@ -1827,4 +1834,34 @@ TEST_CASE("Selection panel counts from 1 by default", "[gui][selection]") {
     // 0 is not a valid index when counting from 1: nothing changes.
     typeInto(field("rowsStart"), "0");
     CHECK(view.selection().firstRow == 0);
+}
+
+TEST_CASE("Ctrl+drag in the data adds selections; copy and delete use them all", "[gui][selection]") {
+    BitView view;
+    view.resize(800, 300);
+    view.setSource(pattern(32)); // 256 bits
+    view.setFormat(DisplayFormat::Binary);
+    view.setRowBits(32);
+    view.setGroupBits(0);
+    view.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&view));
+    view.setSelectTool(BitView::SelectTool::Stream);
+    view.selectRange(0, 4);
+    // Ctrl+click elsewhere keeps the first range and starts a second one.
+    const QRect r = view.viewport()->rect();
+    QTest::mousePress(view.viewport(), Qt::LeftButton, Qt::ControlModifier, QPoint(r.width() / 2, 5));
+    QTest::mouseRelease(view.viewport(), Qt::LeftButton, Qt::ControlModifier, QPoint(r.width() / 2, 5));
+    auto all = view.selections();
+    REQUIRE(all.size() == 2);
+    CHECK(all[0].start == 0);
+    CHECK(all[0].end == 4);
+    // Copying gives both, one per line.
+    view.selectRange(8, 4); // replaces only the current (second) selection
+    all = view.selections();
+    REQUIRE(all.size() == 2);
+    const QString text = view.selectionText();
+    CHECK(text.count(QLatin1Char('\n')) == 1);
+    // Changing the row width drops the kept selections.
+    view.setRowBits(16);
+    CHECK(view.selections().size() == 1);
 }

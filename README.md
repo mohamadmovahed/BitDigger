@@ -49,10 +49,13 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - **Extract rows** from search results into a new document (Results → *Extract Rows…*, or the checkbox in the
   search dialogs): either every row (frame) that contains a result, or one row starting at each result, which
   lines scattered frames up on their sync word.
-- **Fields**: select bits (e.g. whole columns by dragging across the ruler) and choose **Add Field from
-  Selection** (right-click or `Ctrl+D`), or Ctrl+drag across the ruler, to define a named bit range in every
-  frame. Fields show as colored columns and ruler bands; drag a band's edge to resize, click it to select its
-  columns.
+- **Fields** (the **Fields** menu holds everything about fields): select bits (e.g. whole columns by dragging
+  across the ruler) and choose **Add Field from Selection** (right-click or `Ctrl+D`) to define a named bit range
+  in every frame — one field per selection. Fields show as colored columns and ruler bands; drag a band's edge
+  to resize, click it to select its columns. The Fields menu also has Extract Field, Sort Frames by Fields,
+  CRC Check / Finder, Column Statistics and Structure Template.
+- **Counting from 1**: rows, bits, columns and field offsets are numbered from 1 (View → Offsets → Count from 1
+  switches to 0). Hex byte addresses are file offsets and start at 0x0.
   The **Fields** panel edits name, offset, length and type (unsigned/signed BE/LE, hex, binary, ASCII, BCD, TBCD)
   and shows each field's value in the frame under the cursor. Fields are saved in the `.bitdigger` file.
 - **Sort frames** (`Ctrl+Shift+S`) by up to three fields, ascending or descending, optionally one row per distinct
@@ -161,7 +164,10 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   Results panel with the decoded values; F3 steps through them.
 
   ![Runs of float values found in telemetry rows](docs/images/floats.png)
-- **Filter Rows by Selected Bits** (Frames menu, Ctrl+Shift+K): select some bits inside a row (or a Columns
+- **Sort Rows by Selected Columns** (Tools → Frames, Ctrl+Alt+S): the selected column ranges (up to 3, in
+  the order selected) are the sort keys, each with its most significant bit on the left or the right and
+  ascending or descending; the rows show sorted in the tab or open sorted in a new tab.
+- **Filter Rows by Selected Bits** (Tools → Frames, Ctrl+Shift+K): select some bits inside a row (or a Columns
   block), and the rows whose bits at that position equal — or differ from — the selected pattern open in a new
   tab. The pattern can be edited, with x / ? as don't-care bits.
 - **Sync Word Search and Align** (Tools → Framing): finds a sync word (unique word) with optional bit errors and
@@ -205,6 +211,9 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   (bits or bytes), Row start / end / height, Column start / end / width, Box both. The three numbers of a range
   are linked: a new length or width moves the end, a new end changes the length, a new start moves the range and
   keeps its length. `Ctrl+L` jumps to the panel. The Inspector shows the selected range.
+  **Multiple selections:** hold Ctrl while dragging (in the data, on the ruler or the gutter) to add a selection
+  instead of replacing it; a plain click starts over. Copy, Copy to New Tab, Delete to New Tab, Add Field and
+  Sort Rows use all of them.
 - **Copy to New Tab** (`Ctrl+Shift+N`, Tools → Bits, right-click): opens the selected bits as a new document; a
   column block keeps its shape (its width becomes the new row width). All copy formats follow the selection mode.
 - **Delete Selection to New Tab** (`Ctrl+Shift+Del`, Tools → Bits, right-click): a new tab with the data without

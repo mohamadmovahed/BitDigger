@@ -96,7 +96,14 @@ JobResult sortFrames(const BitSource& src, const FrameSortOptions& options, std:
         const BitPos start = g.rowStart(frame);
         for (std::size_t k = 0; k < options.keys.size(); ++k) {
             const SortKey& key = options.keys[k];
-            std::uint64_t v = fieldSortKey(src, start + key.offset, key.bits, key.type);
+            std::uint64_t v = 0;
+            if (key.msbRight) {
+                const auto n = static_cast<unsigned>(std::min<std::uint64_t>(key.bits, 64));
+                const std::uint64_t raw = n ? readBits(src, start + key.offset + key.bits - n, n) : 0;
+                for (unsigned i = 0; i < n; ++i) v |= ((raw >> i) & 1u) << (63 - i); // reversed, left-aligned
+            } else {
+                v = fieldSortKey(src, start + key.offset, key.bits, key.type);
+            }
             r.key[k] = key.descending ? ~v : v;
         }
         return r;
