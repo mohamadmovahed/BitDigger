@@ -93,7 +93,7 @@ jobs:
           mkdir -p check && cd check
           unzip -q ../build/package/BitDigger-*-win64.zip
           app=$(ls -d BitDigger-*-win64)/bin
-          test -f "$app"/python3*.dll
+          ls "$app"/python3*.dll   # python3.dll and python3XX.dll: the bundled interpreter
           test -d "$app/Lib/site-packages/numpy"
           PATH="/c/Windows/System32:/c/Windows" PYTHONHOME= PYTHONPATH= "$app/BitDigger.exe" --python-self-test
       - uses: actions/upload-artifact@v4
