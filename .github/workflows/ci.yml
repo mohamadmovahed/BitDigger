@@ -112,6 +112,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - name: Release notes
+        shell: bash
+        run: |
+          tag="${{ inputs.release_tag || github.ref_name }}"
+          if [ -f "docs/release-notes/$tag.md" ]; then cp "docs/release-notes/$tag.md" notes.md; else : > notes.md; fi
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -122,4 +128,5 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: BitDigger ${{ inputs.release_tag || github.ref_name }}
           files: dist/*
+          body_path: notes.md
           generate_release_notes: true
