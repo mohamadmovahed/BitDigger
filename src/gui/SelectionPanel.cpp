@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "gui/IndexBase.h"
 #include "gui/SelectionPanel.h"
 
 #include "core/FrameSort.h"
@@ -21,6 +22,13 @@ namespace bd {
 namespace {
 std::optional<std::uint64_t> numberOf(const QLineEdit* e) {
     return parseOffset(e->text().trimmed().toStdString(), OffsetUnit::Bit);
+}
+/// An index field (start / end): the shown number back to 0-based.
+std::optional<std::uint64_t> indexOf(const QLineEdit* e) {
+    const auto v = numberOf(e);
+    std::uint64_t i = 0;
+    if (!v || !fromShownIndex(*v, i)) return std::nullopt;
+    return i;
 }
 } // namespace
 
@@ -96,7 +104,7 @@ SelectionPanel::Range SelectionPanel::makeRange(QGroupBox* box, const QString& l
         e->setPlaceholderText(QObject::tr("number or 0x hex"));
         return e;
     };
-    r.start = edit(tr("First index (0-based). Changing it moves the range and keeps its length."));
+    r.start = edit(tr("First index. Changing it moves the range and keeps its length."));
     r.end = edit(tr("Last index, included. Changing it changes the length."));
     r.length = edit(tr("Number of items. Changing it moves the end."));
     form->addRow(tr("Start:"), r.start);
@@ -115,21 +123,21 @@ std::uint64_t SelectionPanel::rowTotal() const {
 }
 
 std::optional<std::pair<std::uint64_t, std::uint64_t>> SelectionPanel::read(const Range& r) {
-    const auto a = numberOf(r.start), b = numberOf(r.end);
+    const auto a = indexOf(r.start), b = indexOf(r.end);
     if (!a || !b || *b < *a) return std::nullopt;
     return std::make_pair(*a, *b);
 }
 
 void SelectionPanel::setRange(const Range& r, std::uint64_t first, std::uint64_t last) {
-    r.start->setText(QString::number(first));
-    r.end->setText(QString::number(last));
+    r.start->setText(QString::number(shownIndex(first)));
+    r.end->setText(QString::number(shownIndex(last)));
     r.length->setText(QString::number(last - first + 1));
 }
 
 void SelectionPanel::edited(Range& r, Edited which, std::uint64_t count) {
     if (m_updating || count == 0) return;
     // The values before this edit (start and end are consistent with the length after the last refresh).
-    auto s = numberOf(r.start), e = numberOf(r.end), n = numberOf(r.length);
+    auto s = indexOf(r.start), e = indexOf(r.end), n = numberOf(r.length);
     std::uint64_t first = s.value_or(0), last = e.value_or(first), len = n.value_or(1);
     switch (which) {
     case Edited::Start: // move the range, keep its length

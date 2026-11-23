@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "gui/IndexBase.h"
 #include "gui/FieldPanel.h"
 
 #include "core/BitSource.h"
@@ -33,7 +34,7 @@ public:
     using QStyledItemDelegate::QStyledItemDelegate;
     QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem&, const QModelIndex& index) const override {
         auto* spin = new QSpinBox(parent);
-        spin->setRange(index.column() == LengthColumn ? 1 : 0, 1 << 20);
+        spin->setRange(index.column() == LengthColumn ? 1 : indexBase(), 1 << 20);
         return spin;
     }
 };
@@ -156,7 +157,7 @@ void FieldPanel::rebuild() {
         swatch.fill(f.color);
         auto* name = new QTableWidgetItem(QIcon(swatch), f.name);
         auto* offset = new QTableWidgetItem;
-        offset->setData(Qt::EditRole, static_cast<qulonglong>(f.offset));
+        offset->setData(Qt::EditRole, static_cast<qulonglong>(shownIndex(f.offset)));
         auto* length = new QTableWidgetItem;
         length->setData(Qt::EditRole, static_cast<qulonglong>(f.length));
         auto* value = new QTableWidgetItem;
@@ -198,9 +199,11 @@ void FieldPanel::onItemChanged(int row, int column) {
     case NameColumn:
         f.name = item->text();
         break;
-    case OffsetColumn:
-        f.offset = item->data(Qt::EditRole).toULongLong();
+    case OffsetColumn: {
+        std::uint64_t o = 0;
+        f.offset = fromShownIndex(item->data(Qt::EditRole).toULongLong(), o) ? o : 0;
         break;
+    }
     case LengthColumn:
         f.length = std::max<qulonglong>(1, item->data(Qt::EditRole).toULongLong());
         break;
@@ -252,7 +255,7 @@ SortDialog::SortDialog(const std::vector<Field>& fields, int preselect, QWidget*
         }
         for (int i = 0; i < static_cast<int>(fields.size()); ++i) {
             const Field& f = fields[static_cast<std::size_t>(i)];
-            m_field[k]->addItem(tr("%1  (%2 bits @ %3, %4)").arg(f.name).arg(f.length).arg(f.offset).arg(typeName(f.type)), i);
+            m_field[k]->addItem(tr("%1  (%2 bits @ %3, %4)").arg(f.name).arg(f.length).arg(shownIndex(f.offset)).arg(typeName(f.type)), i);
         }
         m_order[k] = new QComboBox(this);
         m_order[k]->addItem(tr("Ascending"));

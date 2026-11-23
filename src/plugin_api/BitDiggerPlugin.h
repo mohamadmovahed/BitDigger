@@ -101,6 +101,8 @@ struct ToolInput {
     /// 0 bits = whole rows.
     std::uint64_t columnFirst = 0;
     std::uint64_t columnBits = 0;
+    /// The user's index base (1 or 0): add it to bit / row numbers shown in reports.
+    std::uint64_t indexBase = 0;
 };
 
 struct ToolOutput {

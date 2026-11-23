@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "gui/IndexBase.h"
 #include "gui/PacketPanel.h"
 
 #include <QComboBox>
@@ -80,7 +81,7 @@ void PacketPanel::decode(const BitSource* source, BitPos rowStart, std::uint64_t
                               .arg(m_base));
         return;
     }
-    m_status->setText(tr("Packet at bit %L1 (byte 0x%2)").arg(m_base).arg(QString::number(m_base / 8, 16).toUpper()));
+    m_status->setText(tr("Packet at bit %L1 (byte 0x%2)").arg(shownIndex(m_base)).arg(QString::number(m_base / 8, 16).toUpper()));
     QTreeWidgetItem* layer = nullptr;
     bool anyProblem = false;
     for (const PacketField& f : fields) {

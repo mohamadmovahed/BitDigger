@@ -17,6 +17,7 @@
 #include "gui/Recipe.h"
 #include "gui/TemplatePanel.h"
 #include "gui/SelectionPanel.h"
+#include "gui/IndexBase.h"
 #include "core/Analysis.h"
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
@@ -343,6 +344,20 @@ void MainWindow::createActions() {
         m_offsetActions->addAction(a);
         connect(a, &QAction::triggered, this, [this, style = style] { setOffsetStyle(style); });
     }
+    offsets->addSeparator();
+    QAction* fromOne = offsets->addAction(tr("Count from &1 (rows, bits, columns)"));
+    fromOne->setCheckable(true);
+    fromOne->setChecked(indexBase() == 1);
+    fromOne->setToolTip(tr("Number rows, bits and columns from 1 (off: from 0). Hex byte addresses always start at 0x0."));
+    connect(fromOne, &QAction::toggled, this, [this](bool on) {
+        setIndexBase(on ? 1 : 0);
+        m_view->refreshAll();
+        m_fieldPanel->setFields(m_fieldPanel->fields());
+        m_selectionPanel->refresh();
+        updateStatus();
+        updateInspector();
+        updatePacketPanel();
+    });
 
     view->addSeparator();
     m_lsbFirstAction = view->addAction(tr("&LSB First in Each Byte"));
@@ -1461,9 +1476,9 @@ void MainWindow::updateStatus() {
     const std::uint64_t row = cursor >= shift ? (cursor - shift) / rowBits : 0;
     const std::uint64_t col = cursor >= shift ? (cursor - shift) % rowBits : 0;
     m_statusCursor->setText(tr("Bit %1  |  Byte 0x%2  |  Row %3, bit %4")
-                                .arg(loc.toString(static_cast<qulonglong>(cursor)),
+                                .arg(loc.toString(static_cast<qulonglong>(shownIndex(cursor))),
                                      QString::fromStdString(formatByteBitHex(cursor)),
-                                     loc.toString(static_cast<qulonglong>(row)), QString::number(col)));
+                                     loc.toString(static_cast<qulonglong>(shownIndex(row))), QString::number(shownIndex(col))));
 
     const BitSelection sel = m_view->selection();
     const BitPos s = sel.start;
@@ -1777,13 +1792,13 @@ QString MainWindow::selectionDescription() const {
             return {};
         }
         return tr("<b>Selected:</b> bits %1 – %2 (%3 bits)<br>bytes %4 – %5, rows %6 – %7")
-            .arg(loc.toString(static_cast<qulonglong>(sel.start)), loc.toString(static_cast<qulonglong>(sel.end - 1)),
+            .arg(loc.toString(static_cast<qulonglong>(shownIndex(sel.start))), loc.toString(static_cast<qulonglong>(shownIndex(sel.end - 1))),
                  loc.toString(static_cast<qulonglong>(bits)), hexByte(sel.start), hexByte(sel.end - 1))
-            .arg(loc.toString(static_cast<qulonglong>(g.rowOf(sel.start))), loc.toString(static_cast<qulonglong>(g.rowOf(sel.end - 1))));
+            .arg(loc.toString(static_cast<qulonglong>(shownIndex(g.rowOf(sel.start)))), loc.toString(static_cast<qulonglong>(shownIndex(g.rowOf(sel.end - 1)))));
     }
     case SelectionMode::Rows:
         return tr("<b>Selected:</b> rows %1 – %2 (%3 rows × %4 bits = %5 bits)")
-            .arg(loc.toString(static_cast<qulonglong>(sel.firstRow)), loc.toString(static_cast<qulonglong>(sel.lastRow)),
+            .arg(loc.toString(static_cast<qulonglong>(shownIndex(sel.firstRow))), loc.toString(static_cast<qulonglong>(shownIndex(sel.lastRow))),
                  loc.toString(static_cast<qulonglong>(rows)), loc.toString(static_cast<qulonglong>(g.rowBits)),
                  loc.toString(static_cast<qulonglong>(selectedBits(sel, g, m_view->rowOrder().get()))));
     case SelectionMode::Columns: {
@@ -1791,17 +1806,17 @@ QString MainWindow::selectionDescription() const {
             return {}; // only the cursor
         }
         const QString cols = tr("bits %1 – %2 of the row (%3 bits)")
-                                 .arg(sel.column)
-                                 .arg(sel.column + sel.columnBits - 1)
+                                 .arg(shownIndex(sel.column))
+                                 .arg(shownIndex(sel.column + sel.columnBits - 1))
                                  .arg(sel.columnBits);
         if (sel.firstRow == 0 && sel.lastRow + 1 >= g.rowCount()) {
             return tr("<b>Selected:</b> whole columns, %1, in all %2 rows").arg(cols, loc.toString(static_cast<qulonglong>(rows)));
         }
         if (rows == 1) {
-            return tr("<b>Selected:</b> %1 in row %2").arg(cols, loc.toString(static_cast<qulonglong>(sel.firstRow)));
+            return tr("<b>Selected:</b> %1 in row %2").arg(cols, loc.toString(static_cast<qulonglong>(shownIndex(sel.firstRow))));
         }
         return tr("<b>Selected:</b> %1 in rows %2 – %3 (%4 rows)")
-            .arg(cols, loc.toString(static_cast<qulonglong>(sel.firstRow)), loc.toString(static_cast<qulonglong>(sel.lastRow)),
+            .arg(cols, loc.toString(static_cast<qulonglong>(shownIndex(sel.firstRow))), loc.toString(static_cast<qulonglong>(shownIndex(sel.lastRow))),
                  loc.toString(static_cast<qulonglong>(rows)));
     }
     }
@@ -2099,8 +2114,8 @@ void MainWindow::filterRows() {
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Filter Rows"));
     auto* where = new QLabel(tr("Bits %1 to %2 of every row (%3 bits), rows of %4 bits.")
-                                 .arg(column)
-                                 .arg(column + width - 1)
+                                 .arg(shownIndex(column))
+                                 .arg(shownIndex(column + width - 1))
                                  .arg(width)
                                  .arg(g.rowBits),
                              &dialog);
@@ -2160,7 +2175,7 @@ void MainWindow::filterRows() {
         return res;
     };
     const QString docTitle = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
-    const QString what = tr("bits %1-%2 %3 %4").arg(column).arg(column + width - 1).arg(keepEqual ? QStringLiteral("=") : QStringLiteral("≠"), pattern->text());
+    const QString what = tr("bits %1-%2 %3 %4").arg(shownIndex(column)).arg(shownIndex(column + width - 1)).arg(keepEqual ? QStringLiteral("=") : QStringLiteral("≠"), pattern->text());
     task->done = [this, output, docTitle, what, g](const JobResult& r, double) {
         if (r.cancelled) {
             statusBar()->showMessage(tr("Filter cancelled"), 3000);
@@ -2716,10 +2731,12 @@ void MainWindow::runTool(const ITool* tool) {
     task->control = control.get();
     task->owner = control;
     task->work = [tool, source = m_source, begin, end, frames, fields, params, control, output, columnFirst, columnBits,
+                  base = static_cast<std::uint64_t>(indexBase()),
                   name = toolName.toStdString()] {
         ToolInput input{*source, begin, end, frames, fields};
         input.columnFirst = columnFirst;
         input.columnBits = columnBits;
+        input.indexBase = base;
         BitWriter writer;
         ToolOutput out{writer, {}, {}};
         tool->run(input, params, out, *control);

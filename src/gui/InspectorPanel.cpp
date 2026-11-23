@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/InspectorPanel.h"
+#include "gui/IndexBase.h"
 
 #include "core/Inspector.h"
 #include "core/Offsets.h"
@@ -43,12 +44,12 @@ void InspectorPanel::inspect(const BitSource* source, BitPos start, std::uint64_
         m_title->setText(tr("No data"));
     } else if (selectionBits > unitBits) {
         m_title->setText(tr("<b>Selection</b> at bit %1 (byte 0x%2)")
-                             .arg(start)
+                             .arg(shownIndex(start))
                              .arg(QString::fromStdString(formatByteBitHex(start))));
         rows = inspectSelection(*source, start, selectionBits, bcd);
     } else {
         m_title->setText(tr("<b>At cursor</b>, bit %1 (byte 0x%2)<br>Select bits to inspect exactly those.")
-                             .arg(start)
+                             .arg(shownIndex(start))
                              .arg(QString::fromStdString(formatByteBitHex(start))));
         rows = inspectAt(*source, start, bcd);
     }

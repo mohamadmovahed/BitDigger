@@ -20,6 +20,7 @@ qt_add_library(bitdigger_gui STATIC
     Recipe.h Recipe.cpp
     TemplatePanel.h TemplatePanel.cpp
     SelectionPanel.h SelectionPanel.cpp
+    IndexBase.h IndexBase.cpp
 )
 target_include_directories(bitdigger_gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(bitdigger_gui PUBLIC bitdigger_core bitdigger_tools bitdigger_python Qt6::Widgets)

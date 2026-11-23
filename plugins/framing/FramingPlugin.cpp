@@ -48,9 +48,9 @@ ParamDef boolean(std::string id, std::string label, bool def, std::string tip = 
     return p;
 }
 
-std::string offsetText(BitPos pos) {
+std::string offsetText(BitPos pos, std::uint64_t base) {
     std::ostringstream s;
-    s << "bit " << pos << " (byte 0x" << std::hex << std::uppercase << (pos >> 3);
+    s << "bit " << pos + base << " (byte 0x" << std::hex << std::uppercase << (pos >> 3);
     if (pos & 7) {
         s << std::dec << " +" << (pos & 7);
     }
@@ -197,7 +197,7 @@ public:
         if (withErrors) {
             rep << ", " << withErrors << " with bit errors";
         }
-        rep << ".\nFirst at " << offsetText(hits.front().pos) << ".\n";
+        rep << ".\nFirst at " << offsetText(hits.front().pos, in.indexBase) << ".\n";
         rep << (mode == 2 ? "Longest frame: " : "Frame length: ") << rowBits + skip << " bits";
         if (!keep) {
             rep << " (" << rowBits << " without the sync word)";
@@ -516,7 +516,7 @@ public:
           << " bytes.\n\n";
         for (std::size_t i = 0; i < frames.size() && i < 20; ++i) {
             const Frame& f = frames[i];
-            r << '#' << i + 1 << "  " << offsetText(f.pos) << "  " << f.bytes.size() << " B  "
+            r << '#' << i + 1 << "  " << offsetText(f.pos, in.indexBase) << "  " << f.bytes.size() << " B  "
               << (f.fcs == 16 ? "CRC-16 ok" : f.fcs == 32 ? "CRC-32 ok" : f.fcs == 0 ? "FCS wrong" : "") << "  ";
             for (std::size_t k = 0; k < f.bytes.size() && k < 12; ++k) {
                 r << std::hex << std::uppercase << std::setw(2) << std::setfill('0') << int(f.bytes[k]) << ' ';

@@ -968,7 +968,7 @@ public:
             if (affine && matrixColumn == 0) {
                 return "1";
             }
-            return "bit " + std::to_string(first + matrixColumn - offset);
+            return "bit " + std::to_string(first + matrixColumn - offset + in.indexBase);
         };
         const std::size_t rank = elim.rank();
         const std::size_t dataRank = rank - (affine && elim.isPivot(0) ? 1 : 0);

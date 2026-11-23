@@ -2,6 +2,7 @@
 #include "gui/BitView.h"
 
 #include "gui/Theme.h"
+#include "gui/IndexBase.h"
 
 #include <QFontDatabase>
 #include <QHelpEvent>
@@ -214,6 +215,13 @@ int BitView::rulerHeight() const {
     return 2 * m_fontLineHeight + 6 + (m_columnStats ? kStatsStrip + 2 : 0); // labels + field bands (+ statistics)
 }
 
+void BitView::refreshAll() {
+    setViewportMargins(0, rulerHeight(), 0, 0);
+    updateScrollBars();
+    m_ruler->update();
+    viewport()->update();
+}
+
 void BitView::setColumnStats(std::shared_ptr<const ColumnStats> stats) {
     const bool resize = static_cast<bool>(stats) != static_cast<bool>(m_columnStats);
     m_columnStats = std::move(stats);
@@ -257,7 +265,7 @@ QString BitView::rulerToolTip(const QPoint& pos) const {
     }
     const auto c = static_cast<std::size_t>(bit);
     return tr("Bit %1: %2\nOnes: %3 %   Changes from row to row: %4 %\n(%L5 rows)")
-        .arg(bit)
+        .arg(shownIndex(static_cast<std::uint64_t>(bit)))
         .arg(QString::fromLatin1(columnKindName(m_columnKinds[c])))
         .arg(100.0 * m_columnStats->ones[c], 0, 'f', 1)
         .arg(100.0 * m_columnStats->changes[c], 0, 'f', 1)
@@ -830,9 +838,9 @@ int BitView::gutterChars() const {
         return std::max(8, digitsOf(bytes, 16)) + 2; // + ".b"
     }
     case OffsetStyle::BitDecimal:
-        return digitsOf(m_geometry.totalBits, 10);
+        return digitsOf(m_geometry.totalBits + 1, 10);
     case OffsetStyle::RowNumber:
-        return digitsOf(rowCount(), 10);
+        return digitsOf(rowCount() + 1, 10);
     }
     return 8;
 }
@@ -849,9 +857,9 @@ QString BitView::offsetText(std::uint64_t row) const {
         return QString::fromStdString(formatByteBitHex(start, digits));
     }
     case OffsetStyle::BitDecimal:
-        return QString::fromStdString(formatDecimal(start, gutterChars()));
+        return QString::fromStdString(formatDecimal(shownIndex(start), gutterChars()));
     case OffsetStyle::RowNumber:
-        return QString::fromStdString(formatDecimal(frameOfRow(row), gutterChars()));
+        return QString::fromStdString(formatDecimal(shownIndex(frameOfRow(row)), gutterChars()));
     }
     return {};
 }
@@ -1609,7 +1617,7 @@ void BitView::paintRuler(QPainter& p, const QRect& rect) {
         if (x > rect.right()) {
             break;
         }
-        p.drawText(QPointF(x, m_ascent + 2), QString::number(u * lay.unitBits));
+        p.drawText(QPointF(x, m_ascent + 2), QString::number(shownIndex(u * lay.unitBits)));
         if (m_format == DisplayFormat::Image) {
             p.drawLine(QPointF(x, m_fontLineHeight + 1), QPointF(x, m_fontLineHeight + 3));
         }

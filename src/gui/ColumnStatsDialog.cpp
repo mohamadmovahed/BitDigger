@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "gui/IndexBase.h"
 #include "gui/ColumnStatsDialog.h"
 
 #include <QDialogButtonBox>
@@ -75,7 +76,7 @@ ColumnStatsDialog::ColumnStatsDialog(std::shared_ptr<const ColumnStats> stats, Q
         } else if (s.kind == ColumnKind::Counter) {
             detail = s.lsbFirst ? tr("LSB first") : tr("MSB first");
         }
-        const QStringList cells{QString::number(s.offset), QString::number(s.length),
+        const QStringList cells{QString::number(shownIndex(s.offset)), QString::number(s.length),
                                 QString::fromLatin1(columnKindName(s.kind)), detail,
                                 tr("%1 % / %2 %").arg(100 * ones, 0, 'f', 1).arg(100 * changes, 0, 'f', 1)};
         for (int c = 0; c < cells.size(); ++c) {

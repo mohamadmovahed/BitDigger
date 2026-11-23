@@ -212,7 +212,7 @@ public:
         r << "\nWrong CRC: " << bad << '\n';
         if (!badRows.empty()) {
             r << "\nFirst rows with a wrong CRC:";
-            for (auto row : badRows) r << ' ' << row;
+            for (auto row : badRows) r << ' ' << row + in.indexBase;
             r << '\n';
         }
         out.report = r.str();

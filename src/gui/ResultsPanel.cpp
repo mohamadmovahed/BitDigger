@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "gui/IndexBase.h"
 #include "gui/ResultsPanel.h"
 
 #include "core/Offsets.h"
@@ -76,7 +77,7 @@ QVariant ResultsModel::data(const QModelIndex& index, int role) const {
     case OffsetColumn:
         return QStringLiteral("0x") + QString::fromStdString(formatByteBitHex(h.pos));
     case BitColumn:
-        return QString::number(h.pos);
+        return QString::number(shownIndex(h.pos));
     case LengthColumn:
         if (m_set->type == ResultSet::Type::Strings) {
             return h.kind == HitBcd ? tr("%1 digits").arg(h.count) : tr("%1 chars").arg(h.count);

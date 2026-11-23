@@ -506,7 +506,7 @@ public:
         for (std::size_t i = 0; i < files.size() && i < 40; ++i) {
             r << offsetText(files[i].pos) << "  " << files[i].type << "  " << files[i].size << " bytes";
             if (output == 0 && i < outOffsets.size()) r << "  (new tab: byte 0x" << std::hex << std::uppercase << outOffsets[i] << std::dec << ')';
-            if (output == 1) r << "  (new tab: row " << i << ')';
+            if (output == 1) r << "  (new tab: row " << i + in.indexBase << ')';
             r << '\n';
         }
         if (files.size() > 40) r << "... " << files.size() - 40 << " more\n";

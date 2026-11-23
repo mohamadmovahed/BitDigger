@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "gui/IndexBase.h"
 #include "gui/GotoDialog.h"
 
 #include "core/Offsets.h"
@@ -41,7 +42,13 @@ GotoDialog::GotoDialog(std::uint64_t totalBits, QWidget* parent) : QDialog(paren
 
 std::optional<BitPos> GotoDialog::position() const {
     const auto unit = m_unit->currentIndex() == 0 ? OffsetUnit::Byte : OffsetUnit::Bit;
-    const auto pos = parseOffset(m_edit->text().toStdString(), unit);
+    auto pos = parseOffset(m_edit->text().toStdString(), unit);
+    // Bit numbers count from the index base; byte offsets are addresses (from 0x0).
+    if (pos && unit == OffsetUnit::Bit) {
+        std::uint64_t zero = 0;
+        if (!fromShownIndex(*pos, zero)) return std::nullopt;
+        pos = zero;
+    }
     if (!pos || *pos >= m_totalBits) {
         return std::nullopt;
     }
@@ -57,7 +64,7 @@ void GotoDialog::validate() {
         m_hint->setText(tr("Invalid or beyond end of data."));
     } else {
         m_hint->setText(tr("Bit %1 (byte 0x%2)")
-                            .arg(*pos)
+                            .arg(shownIndex(*pos))
                             .arg(QString::fromStdString(formatByteBitHex(*pos))));
     }
 }

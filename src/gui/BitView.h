@@ -77,6 +77,8 @@ public:
     using MarkProvider = std::function<void(BitPos from, BitPos to, std::vector<Mark>& out)>;
     void setMarkProvider(MarkProvider provider);
     void refreshMarks() { viewport()->update(); }
+    /// Redraws data, gutter and ruler (e.g. after the index base changed).
+    void refreshAll();
 
     /// Shows frames in a different order (sorted view); nullptr restores file order. Changing the row width,
     /// shift or source clears the order.

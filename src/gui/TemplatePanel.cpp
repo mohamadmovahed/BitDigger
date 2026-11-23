@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "gui/IndexBase.h"
 #include "gui/TemplatePanel.h"
 
 #include <QAbstractTableModel>
@@ -123,7 +124,7 @@ public:
     QVariant data(const QModelIndex& index, int role) const override {
         if (!index.isValid()) return {};
         if (index.column() == 0) {
-            if (role == Qt::DisplayRole) return index.row();
+            if (role == Qt::DisplayRole) return static_cast<qulonglong>(shownIndex(static_cast<std::uint64_t>(index.row())));
             if (role == Qt::TextAlignmentRole) return int(Qt::AlignRight | Qt::AlignVCenter);
             return {};
         }
@@ -135,8 +136,8 @@ public:
         case Qt::ToolTipRole:
             return tr("%1: bits %2-%3 of the row (%4 bits)\n%5")
                 .arg(QString::fromStdString(f->name))
-                .arg(f->offset)
-                .arg(f->offset + f->length)
+                .arg(shownIndex(f->offset))
+                .arg(shownIndex(f->offset + f->length) - 1)
                 .arg(f->length)
                 .arg(QString::fromStdString(f->value));
         default: return {};

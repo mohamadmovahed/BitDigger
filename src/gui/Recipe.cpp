@@ -2,6 +2,7 @@
 #include "gui/Recipe.h"
 
 #include "gui/ToolRegistry.h"
+#include "gui/IndexBase.h"
 
 #include <QDir>
 #include <QFile>
@@ -114,6 +115,7 @@ RecipeResult runRecipe(const ToolRegistry& tools, const QJsonArray& steps, std::
             fields.push_back({f["name"].toString().toStdString(), f["offset"].toString().toULongLong(), f["length"].toString().toULongLong()});
         }
         ToolInput in{*current, 0, size, frames, fields};
+        in.indexBase = static_cast<std::uint64_t>(indexBase());
         if (s.contains("begin")) {
             in.begin = std::min<BitPos>(size, s["begin"].toString().toULongLong());
             in.end = std::min<BitPos>(size, s["end"].toString().toULongLong());

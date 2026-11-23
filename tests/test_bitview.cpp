@@ -11,6 +11,7 @@
 #include "gui/TemplatePanel.h"
 #include "gui/SelectRangeDialog.h"
 #include "gui/SelectionPanel.h"
+#include "gui/IndexBase.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLineEdit>
@@ -1718,6 +1719,10 @@ void typeInto(QLineEdit* e, const QString& text) {
 
 TEST_CASE("Selection panel: four tools with linked start, end and length", "[gui][selection]") {
     QSettings().setValue("selection/unit", 0);
+    setIndexBase(0); // this test counts from 0; the 1-based case is below
+    struct Restore {
+        ~Restore() { setIndexBase(1); }
+    } restore;
     BitView view;
     view.resize(800, 400);
     view.setSource(pattern(256)); // 2048 bits
@@ -1791,4 +1796,35 @@ TEST_CASE("Selection panel: four tools with linked start, end and length", "[gui
     typeInto(field("rowsLength"), "1000");
     CHECK(view.selection().lastRow == 63);
     CHECK(field("rowsLength")->text() == "4");
+}
+
+TEST_CASE("Selection panel counts from 1 by default", "[gui][selection]") {
+    setIndexBase(1);
+    QSettings().setValue("selection/unit", 0);
+    BitView view;
+    view.resize(800, 400);
+    view.setSource(pattern(256));
+    view.setFormat(DisplayFormat::Binary);
+    view.setRowBits(32);
+    SelectionPanel panel(&view);
+    QObject::connect(&view, &BitView::cursorChanged, &panel, &SelectionPanel::refresh);
+    view.show();
+    panel.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&panel));
+    auto field = [&](const char* name) { return panel.findChild<QLineEdit*>(name); };
+    view.setSelectTool(BitView::SelectTool::Stream);
+    typeInto(field("streamStart"), "1"); // the first bit
+    typeInto(field("streamLength"), "8");
+    CHECK(view.selection().start == 0);
+    CHECK(view.selection().end == 8);
+    CHECK(field("streamEnd")->text() == "8");
+    view.setSelectTool(BitView::SelectTool::Rows);
+    typeInto(field("rowsStart"), "1");
+    typeInto(field("rowsEnd"), "64"); // the last of 64 rows
+    CHECK(view.selection().firstRow == 0);
+    CHECK(view.selection().lastRow == 63);
+    CHECK(field("rowsLength")->text() == "64");
+    // 0 is not a valid index when counting from 1: nothing changes.
+    typeInto(field("rowsStart"), "0");
+    CHECK(view.selection().firstRow == 0);
 }
