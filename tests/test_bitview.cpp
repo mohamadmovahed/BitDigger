@@ -15,6 +15,12 @@
 #include "gui/Report.h"
 #include "gui/ComparePane.h"
 #include "gui/VoicePanel.h"
+#include "gui/BbFrameWindow.h"
+#include "gui/TsAnalyzerWindow.h"
+#include "DvbTestData.h"
+#include <QTabWidget>
+#include <QTreeWidget>
+#include <QTableWidget>
 #include "core/Audio.h"
 #include "gui/MainWindow.h"
 #include <QAction>
@@ -2308,4 +2314,108 @@ TEST_CASE("Voice Player decodes the selection, saves WAV and shows the playing b
     CHECK_FALSE(panel.playing());
     panel.seek(100);
     CHECK(panel.position() == 100);
+}
+
+TEST_CASE("BBFrame and transport stream windows", "[gui][dvbs2]") {
+    using namespace dvbtest;
+    // TS in CRC mode inside BBFrames, aligned by SYNCD.
+    const Bytes ts = sampleTs();
+    Bytes ups;
+    std::uint8_t prev = 0;
+    for (std::size_t i = 0; i < ts.size(); i += 188) {
+        ups.push_back(prev);
+        ups.insert(ups.end(), ts.begin() + static_cast<std::ptrdiff_t>(i + 1), ts.begin() + static_cast<std::ptrdiff_t>(i + 188));
+        prev = crc8DvbS2(ts.data() + i + 1, 187);
+    }
+    Bytes capture;
+    for (std::size_t at = 0; at < ups.size(); at += 1000) {
+        const std::size_t n = std::min<std::size_t>(1000, ups.size() - at);
+        const Bytes f = bbFrame(Bytes(ups.begin() + static_cast<std::ptrdiff_t>(at), ups.begin() + static_cast<std::ptrdiff_t>(at + n)),
+                                static_cast<unsigned>(n), 3, 188, static_cast<unsigned>((188 - at % 188) % 188 * 8));
+        capture.insert(capture.end(), f.begin(), f.end());
+    }
+    JobControl control;
+    auto bb = std::make_shared<BbAnalysis>(analyzeBbFrames(*source(capture), 0, capture.size() * 8, {}, control));
+    REQUIRE(bb->best >= 0);
+
+    BbFrameWindow w(bb, "capture");
+    w.setAttribute(Qt::WA_DeleteOnClose, false);
+    std::shared_ptr<const BitSource> analysed;
+    w.analyzeTs = [&](std::shared_ptr<const BitSource> s, const QString&) { analysed = std::move(s); };
+    BitPos jumped = 0;
+    w.jumpTo = [&](BitPos p, std::uint64_t) { jumped = p; };
+    w.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&w));
+    CHECK(w.selectedResult() == bb->best);
+    CHECK(w.tabs()->count() == 3);
+    for (QPushButton* b : w.findChildren<QPushButton*>()) {
+        if (b->text() == "Analyze Transport Stream...") {
+            CHECK(b->isEnabled());
+            b->click();
+        }
+    }
+    REQUIRE(analysed);
+    CHECK(analysed->bitSize() == ts.size() * 8);
+    auto* frames = w.findChild<QTableView*>();
+    REQUIRE(frames);
+    CHECK(frames->model()->rowCount() == static_cast<int>(bb->frames.size()));
+    emit frames->doubleClicked(frames->model()->index(1, 0));
+    CHECK(jumped == bb->frames[1].pos);
+
+    auto tsa = std::make_shared<TsAnalysis>(analyzeTransportStream(*analysed, 0, analysed->bitSize(), control));
+    TsAnalyzerWindow t(tsa, "ts");
+    t.setAttribute(Qt::WA_DeleteOnClose, false);
+    std::uint64_t jumpBits = 0;
+    t.setJumpHandler([&](BitPos, std::uint64_t bits) { jumpBits = bits; });
+    t.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&t));
+    CHECK(t.tabs()->count() == 4);
+    CHECK(t.tabs()->tabText(1) == "Services (2)");
+    auto trees = t.findChildren<QTreeWidget*>();
+    bool sawService = false, sawNit = false;
+    for (QTreeWidget* tree : trees) {
+        for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+            sawService = sawService || tree->topLevelItem(i)->text(0) == "Channel One HD";
+            sawNit = sawNit || tree->topLevelItem(i)->text(0).startsWith("NIT");
+        }
+    }
+    CHECK(sawService);
+    CHECK(sawNit);
+    const QString html = t.html();
+    CHECK(html.contains("Radio Two"));
+    CHECK(html.contains("Conax") == false); // CA is in the window, not in the short HTML table
+    QTableWidget* pids = nullptr;
+    for (QTableWidget* tw : t.findChildren<QTableWidget*>()) {
+        if (tw->columnCount() == 8) pids = tw;
+    }
+    REQUIRE(pids);
+    emit pids->cellDoubleClicked(0, 0);
+    CHECK(jumpBits == 188 * 8);
+}
+
+TEST_CASE("BBFrame Extract tool", "[gui][plugins][dvbs2]") {
+    using namespace dvbtest;
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* tool = registry.find("dvbs2.bbframes");
+    REQUIRE(tool);
+    CHECK(tool->info().category == "DVB-S2");
+    Bytes stream;
+    std::vector<Bytes> ips;
+    for (unsigned i = 0; i < 5; ++i) {
+        ips.push_back(ipv4Udp(i, 200));
+        for (const Bytes& g : gsePackets(ips.back(), i + 1, 1000, false, false)) stream.insert(stream.end(), g.begin(), g.end());
+    }
+    const Bytes capture = bbFrame(stream, static_cast<unsigned>(stream.size() + 10));
+    std::string bits;
+    for (std::uint8_t b : capture) for (int k = 7; k >= 0; --k) bits += ((b >> k) & 1) ? '1' : '0';
+    ParamValues p;
+    p.set("encap", 0);
+    p.set("output", 0);
+    p.set("ipv6", 1);
+    const auto [rows, report] = runRegistryTool(*tool, *fromBits(bits), p);
+    INFO(report);
+    CHECK(report.find("1 BBFrames") != std::string::npos);
+    CHECK(report.find("* gse-stdlen-std") != std::string::npos);
+    CHECK(rows.size() == 5 * ips[0].size() * 8);
 }

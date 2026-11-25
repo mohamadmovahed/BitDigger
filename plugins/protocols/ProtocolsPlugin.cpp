@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Protocol tools: MPEG transport stream packets, CCSDS TM transfer frames and space packets, and a file
 // carver. Built as a plugin (bitdigger_protocols) and loaded from the plugins folder.
+#include "core/DvbS2.h"
 #include "core/Search.h"
 #include "plugin_api/BitDiggerPlugin.h"
 
@@ -735,6 +736,90 @@ private:
     }
 };
 
+// ---- DVB-S2 BBFrames ----------------------------------------------------------------------------------
+
+class BbFrameTool final : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"dvbs2.bbframes", "BBFrame Extract", "DVB-S2",
+                "Finds DVB-S2 / S2X baseband frames (BBHEADER with a correct CRC-8) and extracts what their data fields "
+                "carry with one encapsulation, or the one that explains the most data: IP, byte-swapped IP, MPEG-TS "
+                "(sync byte or CRC-8 by SYNCD / from the field start) or GSE (standard or length - 2, 8-bit or 6+2-bit "
+                "fragment ID). The formats follow the Don't Look Up parsers. For the full comparison use "
+                "Tools > DVB-S2 > BBFrame Analysis."};
+    }
+    std::vector<ParamDef> params() const override {
+        std::vector<std::string> encaps{"Best (the one that explains the most data)"};
+        for (int i = 0; i < kEncapsulations; ++i) encaps.push_back(encapsulationName(static_cast<Encapsulation>(i)));
+        ParamDef pcap;
+        pcap.id = "pcap";
+        pcap.label = "Also save IP packets to PCAP (optional)";
+        pcap.type = ParamDef::Type::SaveFile;
+        pcap.choices = {"PCAP files (*.pcap);;All files (*)"};
+        return {choice("encap", "Encapsulation", encaps),
+                choice("output", "Output", {"IP packets (one per row)", "TS packets (188 bytes per row)", "GSE PDUs (one per row)",
+                                            "BBFrame data fields"}),
+                boolean("anybit", "Look for frames at every bit", false),
+                boolean("ipv6", "Also find IPv6 packets", true),
+                pcap};
+    }
+    void run(const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) const override {
+        BbOptions o;
+        o.anyBit = v.flag("anybit");
+        o.ipv6 = v.flag("ipv6");
+        const auto encap = v.integer("encap");
+        if (encap > 0) o.encapsulations = {static_cast<Encapsulation>(encap - 1)};
+        const BbAnalysis a = analyzeBbFrames(in.source, in.begin, in.end, o, control);
+        if (a.cancelled) return;
+        std::ostringstream r;
+        r << a.frames.size() << " BBFrames, " << a.data.size() << " bytes of data fields";
+        if (a.trailingCrcFrames) r << " (" << a.trailingCrcFrames << " with a CRC-32)";
+        r << "\n\n";
+        for (std::size_t i = 0; i < a.results.size(); ++i) {
+            const EncapResult& e = a.results[i];
+            r << (static_cast<int>(i) == a.best ? "* " : "  ") << std::left << std::setw(20) << encapsulationId(e.kind) << std::right
+              << " IP " << std::setw(8) << e.ip.size() << "   TS " << std::setw(8) << e.tsPackets();
+            if (isGse(e.kind)) r << "   GSE " << e.units << " (reassembled " << e.gse.reassembled << ", CRC ok " << e.gse.reassembledCrcOk << ")";
+            r << '\n';
+        }
+        if (a.best < 0) {
+            out.report = r.str() + "\nNothing was found.";
+            if (v.integer("output") != 3) return;
+        }
+        const EncapResult* e = a.best >= 0 ? &a.results[static_cast<std::size_t>(a.best)] : nullptr;
+        auto rows = [&](const std::vector<std::vector<std::uint8_t>>& pk) {
+            std::size_t w = 0;
+            for (const auto& p : pk) w = std::max(w, p.size());
+            for (const auto& p : pk) writeRow(out.bits, p, w);
+            out.rowBits = w * 8;
+        };
+        switch (v.integer("output")) {
+        case 0: if (e) rows(e->ip); out.outputName = "IP packets"; break;
+        case 1:
+            if (e) for (std::uint8_t b : e->ts) out.bits.writeBits(b, 8);
+            out.rowBits = 188 * 8;
+            out.outputName = "TS packets";
+            break;
+        case 2: if (e) rows(e->pdus); out.outputName = "GSE PDUs"; break;
+        default:
+            for (std::uint8_t b : a.data) out.bits.writeBits(b, 8);
+            out.outputName = "BBFrame data fields";
+        }
+        if (e && !v.text("pcap").empty()) {
+            const auto pcap = pcapFile(e->ip);
+            if (std::FILE* f = std::fopen(v.text("pcap").c_str(), "wb")) {
+                std::fwrite(pcap.data(), 1, pcap.size(), f);
+                std::fclose(f);
+                r << "\nWrote " << e->ip.size() << " IP packets to " << v.text("pcap") << '\n';
+            } else {
+                r << "\nCould not write " << v.text("pcap") << '\n';
+            }
+        }
+        if (e) r << "\nUsing: " << encapsulationName(e->kind) << '\n';
+        out.report = r.str();
+    }
+};
+
 } // namespace
 
 BD_PLUGIN_EXPORT int bitdigger_plugin_api_version() {
@@ -746,4 +831,5 @@ BD_PLUGIN_EXPORT void bitdigger_register_tools(ToolSink& sink) {
     sink.add(std::make_unique<CcsdsTmTool>());
     sink.add(std::make_unique<SpacePacketTool>());
     sink.add(std::make_unique<CarverTool>());
+    sink.add(std::make_unique<BbFrameTool>());
 }

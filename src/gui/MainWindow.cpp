@@ -3184,6 +3184,7 @@ void MainWindow::buildToolsMenu() {
     }
     std::map<QString, std::vector<const ITool*>> byCategory;
     byCategory[QStringLiteral("Voice")]; // the Voice Player, also without the voice plugin
+    byCategory[QStringLiteral("DVB-S2")]; // BBFrame analysis and the transport stream analyzer
     for (const auto& tool : m_tools->tools()) {
         byCategory[QString::fromStdString(tool->info().category)].push_back(tool.get());
     }
@@ -3199,6 +3200,21 @@ void MainWindow::buildToolsMenu() {
             sub->addSeparator();
             sub->addAction(m_act.at("new-tab"));
             sub->addAction(m_act.at("delete-tab"));
+        }
+        if (category == QStringLiteral("DVB-S2") || category == QStringLiteral("Protocols")) {
+            if (!m_act.count("bbframe")) {
+                m_act["bbframe"] = new QAction(tr("&BBFrame Analysis..."), this);
+                m_act["bbframe"]->setShortcut(QKeySequence(tr("Ctrl+Alt+B")));
+                m_act["bbframe"]->setToolTip(tr("Find DVB-S2 baseband frames and the IP / TS / GSE encapsulation inside them"));
+                connect(m_act["bbframe"], &QAction::triggered, this, &MainWindow::bbFrameAnalysis);
+                m_act["ts-analyzer"] = new QAction(tr("&Transport Stream Analyzer..."), this);
+                m_act["ts-analyzer"]->setShortcut(QKeySequence(tr("Ctrl+Alt+T")));
+                m_act["ts-analyzer"]->setToolTip(tr("Services, PIDs and PSI / SI tables of an MPEG transport stream"));
+                connect(m_act["ts-analyzer"], &QAction::triggered, this, &MainWindow::tsAnalyzer);
+            }
+            if (!sub->isEmpty()) sub->addSeparator();
+            if (category == QStringLiteral("DVB-S2")) sub->addAction(m_act["bbframe"]);
+            sub->addAction(m_act["ts-analyzer"]);
         }
         if (category == QStringLiteral("Voice")) {
             if (!m_act.count("voice")) {

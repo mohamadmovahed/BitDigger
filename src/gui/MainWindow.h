@@ -136,6 +136,10 @@ private:
     void addField(std::uint64_t offset, std::uint64_t length, const QString& name = {});
     void columnStatistics();
     void compareWithTab();
+    // DVB-S2 (MainWindowDvb.cpp)
+    void bbFrameAnalysis();
+    void tsAnalyzer();
+    void runTsAnalysis(std::shared_ptr<const BitSource> source, BitPos begin, BitPos end, const QString& title, bool linked);
     // Bit editing (MainWindowEdit.cpp). The first edit of a tab makes an editable copy in a new tab.
     void editInvert();
     void editSet(bool bit);

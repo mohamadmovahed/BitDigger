@@ -129,6 +129,29 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - **Compare with Tab** (Search → Compare with Tab, Ctrl+Shift+D): finds every run of differing bits against
   another open tab (optionally starting at a bit offset there); the differences are search results, so F3 /
   Shift+F3 step through them and both values are listed.
+- **DVB-S2** (Tools → DVB-S2):
+  - **BBFrame Analysis** (`Ctrl+Alt+B`): finds DVB-S2 / S2X baseband frames (10-byte BBHEADER with a correct CRC-8,
+    normal or high efficiency mode, byte aligned or at any bit) and tries every IP encapsulation known from the
+    [Don't Look Up](https://github.com/ucsdsysnet/dontlookup) study (MIT licence; the formats are implemented anew
+    here): IP straight in the data field, byte-pair-swapped IP, MPEG-TS with the 0x47 sync byte, MPEG-TS whose sync
+    byte carries the CRC-8 of the previous packet (aligned by SYNCD as in the standard and Newtec modems, or from
+    the data field start), and GSE in four variants (standard length or "length − 2", 8-bit fragment ID or 6-bit ID
+    + 2-bit counter) with fragment reassembly and CRC-32 check, ULE bridged frames and TS-Concat. Frames ending in a
+    CRC-32 are detected. A window shows summary cards, a table of how much of the data each encapsulation explains
+    (the best is starred), the stream settings (MATYPE: TS/GS, single / multiple streams and ISI, CCM / ACM,
+    ISSYI, NPD, roll-off, UPL, DFL) and every frame (double-click to select it in the data). From there: IP packets
+    or GSE PDUs to a new tab, **Save PCAP** for Wireshark, TS packets to a new tab or straight into the Transport
+    Stream Analyzer, the data fields to a new tab, and TFTP-like UDP block transfers (`00 03` + block number +
+    512 / 1024 bytes) saved as a file.
+  - **Transport Stream Analyzer** (`Ctrl+Alt+T`, also in Tools → Protocols): for 188 / 192 / 204-byte packets.
+    *Summary* cards (packets, bitrate from the PCRs, services, PIDs, TSID, network, continuity / transport /
+    CRC errors, stream time) and the tables found; *Services* with their streams (codec, PID, language, CA system,
+    now / next event); *PIDs* with what each carries, packet share bars, CC errors, scrambling, PCRs and PES stream
+    IDs; *Tables* — PAT, CAT, PMT, NIT, SDT, EIT present / following, TDT / TOT — as a tree with decoded
+    descriptors (service, network name, satellite / cable / terrestrial delivery, CA, language, teletext,
+    subtitles, AC-3 …). Double-click a PID to select its first packet; save it all as HTML.
+  - **BBFrame Extract** (tool, for recipes and Python): the same extraction with one chosen (or the best)
+    encapsulation, output as IP packets, TS packets, GSE PDUs or data fields, optionally to PCAP.
 - **Voice** (Tools → Voice):
   - **Voice Player** (`Ctrl+Shift+A`, also View → Voice Player): plays the selection, the whole data or from the
     cursor as audio. Settings: encoding (signed / unsigned linear PCM, A-law or µ-law G.711), bits per sample

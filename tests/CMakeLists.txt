@@ -23,6 +23,7 @@ add_executable(core_tests
     test_frames.cpp test_columnstats.cpp test_ecc.cpp test_packets.cpp test_analysis.cpp test_template.cpp
     test_tools.cpp
     test_coding.cpp
+    test_dvbs2.cpp
 )
 target_link_libraries(core_tests PRIVATE bitdigger_core bitdigger_tools bitdigger_coding Catch2::Catch2WithMain)
 catch_discover_tests(core_tests)
