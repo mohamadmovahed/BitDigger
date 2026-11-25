@@ -28,6 +28,11 @@ public:
     std::size_t rank() const { return m_pivots.size(); }
     bool fullRank() const { return rank() == m_columns; }
 
+    /// The kept rows in row echelon (upper triangular) form, ordered by pivot column: each row's first 1 is its
+    /// pivot, everything left of it is 0, and every pivot is further right than the one above. Only row operations
+    /// were used. Valid before reduce() (which also clears the bits above each pivot).
+    std::vector<const std::uint64_t*> echelonRows() const;
+
     /// Brings the kept rows to reduced row echelon form (call once, after the last addRow).
     void reduce();
 

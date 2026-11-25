@@ -635,43 +635,54 @@ TEST_CASE("Rank analysis finds parity, copies and constants without moving colum
     const RowGeometry g{src->bitSize(), 32, 0};
 
     ParamValues p;
-    p.set("affine", 1);
-    p.set("maxLines", 500);
+    p.set("first", 1);
+    p.set("count", 0);
     p.set("maxRows", 100000);
-    p.set("output", 1);
+    p.set("zeros", 0);
     ToolInput in{*src, 0, src->bitSize(), g, {}};
     REQUIRE(rank->validate(p, in).empty());
     BitWriter outBits;
     ToolOutput out{outBits, {}, {}};
     JobControl control;
     rank->run(in, p, out, control);
-    INFO(out.report);
-    CHECK(out.report.find("Rank of the data columns: 16 of 32") != std::string::npos);
-    CHECK(out.report.find("bit 16 = bit 0 xor bit 1 xor bit 2 xor bit 3 xor bit 4 xor bit 5 xor bit 6 xor bit 7\n") !=
-          std::string::npos);
-    CHECK(out.report.find("bit 17 = 1 xor bit 8 xor bit 9 xor bit 10 xor bit 11 xor bit 12 xor bit 13 xor bit 14 xor bit 15") !=
-          std::string::npos);
-    CHECK(out.report.find("bit 18 = bit 0\n") != std::string::npos);
-    CHECK(out.report.find("bit 23 = bit 5\n") != std::string::npos);
-    CHECK(out.report.find("bit 24 = 1   (always 1)") != std::string::npos);
-    CHECK(out.report.find("bit 25 = 0   (always 0)") != std::string::npos);
+    CHECK(out.report.empty()); // no text output, only the matrix
     CHECK(out.rowBits == 32);
-    // Reduced matrix: one row per pivot (the constant column plus 16 data columns).
-    CHECK(outBits.finish("rref")->bitSize() == 17 * 32);
+    // Rank 17: the 16 data bits and the odd-parity bit (its constant 1 is not in the span of the data).
+    CHECK(out.outputName.find("rank 17 of 32") != std::string::npos);
+    const auto m = outBits.finish("echelon");
+    REQUIRE(m->bitSize() == 400u * 32); // every input row: 17 echelon rows, then 383 zero rows
+    std::vector<int> pivots;
+    for (std::uint64_t r = 0; r < 400; ++r) {
+        int lead = -1;
+        for (int c = 0; c < 32 && lead < 0; ++c) {
+            if (readBit(*m, r * 32 + static_cast<unsigned>(c))) lead = c;
+        }
+        if (r < 17) {
+            REQUIRE(lead >= 0);
+            pivots.push_back(lead);
+        } else {
+            CHECK(lead == -1); // zero rows at the bottom
+        }
+    }
+    // Upper triangular: each pivot further right than the one above; columns kept in place.
+    for (std::size_t i = 1; i < pivots.size(); ++i) CHECK(pivots[i] > pivots[i - 1]);
+    std::vector<int> expected;
+    for (int c = 0; c < 16; ++c) expected.push_back(c);
+    expected.push_back(17);
+    CHECK(pivots == expected);
 
-    // A column block (bits 8-17) as passed from a Columns selection: only bit 17 depends on the others there.
+    // Leave out the zero rows; and a column block (bits 9-18 counted from 1 = 8-17 from 0) from a selection.
+    p.set("zeros", 1);
     ToolInput block{*src, 0, src->bitSize(), g, {}};
     block.columnFirst = 8;
     block.columnBits = 10;
+    block.indexBase = 1;
     BitWriter w2;
     ToolOutput out2{w2, {}, {}};
     JobControl c2;
-    p.set("output", 0);
     rank->run(block, p, out2, c2);
-    INFO(out2.report);
-    CHECK(out2.report.find("bits 8-17") != std::string::npos);
-    CHECK(out2.report.find("Rank of the data columns: 9 of 10") != std::string::npos);
-    CHECK(out2.report.find("bit 17 = 1 xor bit 8") != std::string::npos);
+    CHECK(out2.outputName == "Upper triangular, rank 10 of 10 columns, bits 9-18");
+    CHECK(w2.finish("b")->bitSize() == 10u * 10);
 }
 
 int main(int argc, char* argv[]) {

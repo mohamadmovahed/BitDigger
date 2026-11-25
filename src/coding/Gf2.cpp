@@ -35,6 +35,15 @@ bool Gf2Elimination::addRow(const std::uint64_t* row) {
     return false;
 }
 
+std::vector<const std::uint64_t*> Gf2Elimination::echelonRows() const {
+    std::vector<std::size_t> order(m_pivots.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return m_pivots[a] < m_pivots[b]; });
+    std::vector<const std::uint64_t*> rows;
+    for (std::size_t i : order) rows.push_back(m_rows.data() + i * m_words);
+    return rows;
+}
+
 void Gf2Elimination::reduce() {
     // Clear every pivot column in all other basis rows (back substitution), rightmost pivots first.
     std::vector<std::size_t> order(m_pivots.size());
