@@ -108,11 +108,21 @@ public:
     void setOffsetStyle(OffsetStyle style);
     OffsetStyle offsetStyle() const { return m_offsetStyle; }
 
+    /// Zooms by `steps` keeping the point under the mouse fixed (the middle of the view when the mouse is
+    /// elsewhere).
     void zoom(int steps);
+    /// Zooms by `steps` keeping the data under `anchor` (viewport coordinates) at that point.
+    void zoomAt(int steps, QPoint anchor);
+    /// Zooms so the data inside `rect` (viewport coordinates) fills the view, centred.
+    void zoomToRect(const QRect& rect);
+    /// The bit shown at a point of the viewport.
+    BitPos bitAt(const QPoint& viewportPos) const;
 
     /// What a left-button drag does: select bits, or move the view like grabbing a map (hand tool).
     /// Holding Space or dragging with the middle button always moves the view.
-    enum class Interaction { Select, Hand };
+    /// Select: drag to select. Hand: drag to move. Zoom: drag a rectangle to zoom into it, click to zoom in,
+    /// Alt+click or right-click to zoom out.
+    enum class Interaction { Select, Hand, Zoom };
     void setInteraction(Interaction mode);
     Interaction interaction() const { return m_interaction; }
 
@@ -194,7 +204,6 @@ private:
     std::uint64_t unitLength(BitPos unitStart) const;
     BitPos snapToUnit(BitPos pos) const;
     BitPos lastUnitStart() const;
-    BitPos bitAt(const QPoint& viewportPos) const;
     int gutterWidth() const;
     /// Pixel x of a character column, relative to the start of the data area.
     qreal columnX(std::uint64_t column) const { return static_cast<qreal>(column) * m_charWidth; }
@@ -278,6 +287,10 @@ private:
     BitPos m_anchor = 0;
     bool m_dragging = false;
     QPoint m_lastMousePos;
+    bool m_zoomDragging = false; ///< Zoom tool: a rectangle is being dragged
+    QPoint m_zoomStart, m_zoomEnd;
+    /// Point size (text) or pixel size (image) for a zoom level index, and the levels.
+    void setZoomLevel(int pointOrPixelSize);
     QTimer m_autoScrollTimer;
 
     Interaction m_interaction = Interaction::Select;

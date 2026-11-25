@@ -1865,3 +1865,49 @@ TEST_CASE("Ctrl+drag in the data adds selections; copy and delete use them all",
     view.setRowBits(16);
     CHECK(view.selections().size() == 1);
 }
+
+TEST_CASE("Zoom keeps the point under the mouse; the Zoom tool zooms into a dragged area", "[gui][zoom]") {
+    for (DisplayFormat format : {DisplayFormat::Binary, DisplayFormat::Image}) {
+        INFO((format == DisplayFormat::Image ? "image" : "binary"));
+        BitView view;
+        view.resize(900, 600);
+        view.setSource(pattern(64 * 1024));
+        view.setFormat(format);
+        view.setRowBits(256);
+        view.show();
+        REQUIRE(QTest::qWaitForWindowExposed(&view));
+        view.goTo(200 * 256 + 100); // scroll somewhere into the data
+        QWidget* vp = view.viewport();
+        const QPoint anchor(vp->width() / 3, vp->height() / 2); // over data in both formats
+        const BitPos before = view.bitAt(anchor);
+        view.zoomAt(2, anchor);
+        const BitPos after = view.bitAt(anchor);
+        // The same data stays under the anchor (within a cell or two: zoom steps are whole cells).
+        CHECK(std::llabs(static_cast<long long>(after / 256) - static_cast<long long>(before / 256)) <= 1);
+        CHECK(std::llabs(static_cast<long long>(after % 256) - static_cast<long long>(before % 256)) <= 4);
+        view.zoomAt(-2, anchor);
+        CHECK(std::llabs(static_cast<long long>(view.bitAt(anchor) / 256) - static_cast<long long>(before / 256)) <= 1);
+
+        // Zoom tool: drag a small area; it fills the view, centred on the same data.
+        view.setInteraction(BitView::Interaction::Zoom);
+        const QRect area(QPoint(vp->width() / 2 - 40, vp->height() / 2 - 20), QSize(80, 40));
+        const BitPos centreBefore = view.bitAt(area.center());
+        const int pixelBefore = view.pixelSize();
+        const int pointBefore = view.font().pointSize();
+        QTest::mousePress(vp, Qt::LeftButton, {}, area.topLeft());
+        QTest::mouseMove(vp, area.bottomRight());
+        QTest::mouseRelease(vp, Qt::LeftButton, {}, area.bottomRight());
+        if (format == DisplayFormat::Image) {
+            CHECK(view.pixelSize() > pixelBefore);
+        } else {
+            CHECK(view.font().pointSize() > pointBefore);
+        }
+        const BitPos centreAfter = view.bitAt(QPoint(vp->width() / 2 + 30, vp->height() / 2));
+        CHECK(std::llabs(static_cast<long long>(centreAfter / 256) - static_cast<long long>(centreBefore / 256)) <= 2);
+        // Click: zoom in one step; right-click: zoom out one step.
+        const int level = format == DisplayFormat::Image ? view.pixelSize() : view.font().pointSize();
+        QTest::mouseClick(vp, Qt::LeftButton, Qt::AltModifier, QPoint(100, 100));
+        const int out = format == DisplayFormat::Image ? view.pixelSize() : view.font().pointSize();
+        CHECK(out < level);
+    }
+}

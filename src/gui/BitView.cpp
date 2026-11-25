@@ -425,6 +425,10 @@ void BitView::rulerMouseRelease(QMouseEvent* event) {
 }
 
 void BitView::contextMenuEvent(QContextMenuEvent* event) {
+    if (m_interaction == Interaction::Zoom && event->reason() == QContextMenuEvent::Mouse) {
+        zoomAt(-1, event->pos()); // Zoom tool: right-click zooms out
+        return;
+    }
     if (m_source && rowCount() > 0 && event->pos().x() >= gutterWidth()) {
         const BitPos bit = bitAt(event->pos());
         if (bit < selectionStart() || bit >= selectionEnd()) {
@@ -537,22 +541,92 @@ void BitView::setOneIsWhite(bool white) {
 }
 
 void BitView::zoom(int steps) {
+    // Keep the point under the mouse in place; otherwise the middle of the view.
+    QPoint anchor = viewport()->mapFromGlobal(QCursor::pos());
+    if (!viewport()->rect().contains(anchor)) {
+        anchor = viewport()->rect().center();
+    }
+    zoomAt(steps, anchor);
+}
+
+namespace {
+constexpr int kPixelSizes[] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64};
+}
+
+void BitView::zoomAt(int steps, QPoint anchor) {
+    // The data point under the anchor, as fractional row and column (in cells).
+    const int gw0 = gutterWidth();
+    const double rowF = static_cast<double>(m_topRow) + static_cast<double>(anchor.y()) / m_lineHeight;
+    const double colF = (anchor.x() - gw0 - kPad + horizontalScrollBar()->value()) / m_charWidth;
+
     if (m_format == DisplayFormat::Image) {
-        // Step through comfortable pixel sizes.
-        static constexpr int kSizes[] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64};
-        const auto* it = std::lower_bound(std::begin(kSizes), std::end(kSizes), m_pixelSize);
-        long idx = std::distance(std::begin(kSizes), it) + steps;
-        idx = std::clamp<long>(idx, 0, static_cast<long>(std::size(kSizes)) - 1);
-        setPixelSize(kSizes[idx]);
+        const auto* it = std::lower_bound(std::begin(kPixelSizes), std::end(kPixelSizes), m_pixelSize);
+        long idx = std::distance(std::begin(kPixelSizes), it) + steps;
+        idx = std::clamp<long>(idx, 0, static_cast<long>(std::size(kPixelSizes)) - 1);
+        setZoomLevel(kPixelSizes[idx]);
+    } else {
+        setZoomLevel(font().pointSize() + steps);
+    }
+
+    // Put that data point back under the anchor.
+    const double top = rowF - static_cast<double>(anchor.y()) / m_lineHeight;
+    setTopRow(top > 0 ? static_cast<std::uint64_t>(std::llround(top)) : 0);
+    horizontalScrollBar()->setValue(static_cast<int>(std::lround(colF * m_charWidth - (anchor.x() - gutterWidth() - kPad))));
+    m_ruler->update();
+    viewport()->update();
+}
+
+void BitView::setZoomLevel(int size) {
+    if (m_format == DisplayFormat::Image) {
+        setPixelSize(size);
         return;
     }
     QFont f = font();
-    const int size = std::clamp(f.pointSize() + steps, kMinPointSize, kMaxPointSize);
+    size = std::clamp(size, kMinPointSize, kMaxPointSize);
     if (size != f.pointSize()) {
         f.setPointSize(size);
         setFont(f); // triggers changeEvent(FontChange)
         emit zoomChanged(size);
     }
+}
+
+void BitView::zoomToRect(const QRect& rectIn) {
+    const QRect rect = rectIn.normalized();
+    const int gw = gutterWidth();
+    const int availW = std::max(1, viewport()->width() - gw - 2 * kPad);
+    const int availH = std::max(1, viewport()->height());
+    if (rect.width() < 2 || rect.height() < 2) {
+        return;
+    }
+    // The data at the rectangle's centre, and how many cells the rectangle covers.
+    const QPoint centre = rect.center();
+    const double rowF = static_cast<double>(m_topRow) + static_cast<double>(centre.y()) / m_lineHeight;
+    const double colF = (centre.x() - gw - kPad + horizontalScrollBar()->value()) / m_charWidth;
+    const double cols = rect.width() / m_charWidth, rows = static_cast<double>(rect.height()) / m_lineHeight;
+    if (m_format == DisplayFormat::Image) {
+        // The largest pixel size at which the rectangle's cells fit.
+        int best = kPixelSizes[0];
+        for (int size : kPixelSizes) {
+            if (cols * size <= availW && rows * size <= availH) best = size;
+        }
+        setZoomLevel(best);
+    } else {
+        // Cell size grows about in proportion to the point size.
+        const double scale = std::min(availW / (cols * m_charWidth), static_cast<double>(availH) / (rows * m_lineHeight));
+        setZoomLevel(static_cast<int>(std::floor(font().pointSize() * scale)));
+        // Font metrics are not exactly proportional: step down while it does not fit.
+        while (font().pointSize() > kMinPointSize &&
+               (cols * m_charWidth > viewport()->width() - gutterWidth() - 2 * kPad || rows * m_lineHeight > availH)) {
+            setZoomLevel(font().pointSize() - 1);
+        }
+    }
+    // Centre the rectangle's data in the view.
+    const QPoint mid(gutterWidth() + kPad + (viewport()->width() - gutterWidth() - kPad) / 2, availH / 2);
+    const double top = rowF - static_cast<double>(mid.y()) / m_lineHeight;
+    setTopRow(top > 0 ? static_cast<std::uint64_t>(std::llround(top)) : 0);
+    horizontalScrollBar()->setValue(static_cast<int>(std::lround(colF * m_charWidth - (mid.x() - gutterWidth() - kPad))));
+    m_ruler->update();
+    viewport()->update();
 }
 
 void BitView::changeEvent(QEvent* event) {
@@ -1100,8 +1174,15 @@ void BitView::setInteraction(Interaction mode) {
 }
 
 void BitView::updateCursorShape() {
-    viewport()->setCursor(handActive() || m_panning ? (m_panning ? Qt::ClosedHandCursor : Qt::OpenHandCursor)
-                                                    : Qt::IBeamCursor);
+    if (handActive() || m_panning) {
+        viewport()->setCursor(m_panning ? Qt::ClosedHandCursor : Qt::OpenHandCursor);
+    } else if (m_interaction == Interaction::Zoom) {
+        // A magnifier with the hot spot in the middle of its lens.
+        static const QCursor magnifier(lineIcon(QStringLiteral("zoom-in")).pixmap(24, 24), 10, 10);
+        viewport()->setCursor(magnifier);
+    } else {
+        viewport()->setCursor(Qt::IBeamCursor);
+    }
 }
 
 void BitView::panBy(qreal dx, qreal dy) {
@@ -1156,6 +1237,11 @@ void BitView::mousePressEvent(QMouseEvent* event) {
         return;
     }
     setFocus();
+    if (m_interaction == Interaction::Zoom) {
+        m_zoomDragging = true;
+        m_zoomStart = m_zoomEnd = event->position().toPoint();
+        return;
+    }
     // Ctrl adds a new selection and keeps the current one; a plain click starts over.
     if (event->modifiers() & Qt::ControlModifier) {
         keepSelection();
@@ -1193,6 +1279,11 @@ void BitView::mouseMoveEvent(QMouseEvent* event) {
         panBy(delta.x(), delta.y());
         return;
     }
+    if (m_zoomDragging) {
+        m_zoomEnd = event->position().toPoint();
+        viewport()->update();
+        return;
+    }
     if (!m_dragging) {
         return;
     }
@@ -1209,6 +1300,19 @@ void BitView::mouseReleaseEvent(QMouseEvent* event) {
         if (recent && std::hypot(m_panVelocity.x(), m_panVelocity.y()) > 0.3) {
             m_inertiaTimer.start();
         }
+        return;
+    }
+    if (m_zoomDragging && event->button() == Qt::LeftButton) {
+        m_zoomDragging = false;
+        m_zoomEnd = event->position().toPoint();
+        const QRect r = QRect(m_zoomStart, m_zoomEnd).normalized();
+        if (r.width() < 6 && r.height() < 6) {
+            // A click: zoom in at that point (Alt+click: out).
+            zoomAt((event->modifiers() & Qt::AltModifier) ? -1 : 1, m_zoomEnd);
+        } else {
+            zoomToRect(r);
+        }
+        viewport()->update();
         return;
     }
     if (event->button() == Qt::LeftButton) {
@@ -1233,7 +1337,7 @@ void BitView::wheelEvent(QWheelEvent* event) {
     const int delta = event->angleDelta().y();
     if (event->modifiers() & Qt::ControlModifier) {
         if (delta != 0) {
-            zoom(delta > 0 ? 1 : -1);
+            zoomAt(delta > 0 ? 1 : -1, event->position().toPoint());
         }
         event->accept();
         return;
@@ -1312,6 +1416,17 @@ void BitView::paintEvent(QPaintEvent*) {
     }
     paintMarks(p);
     paintCursor(p);
+    if (m_zoomDragging) {
+        // The rectangle the Zoom tool will fill the view with.
+        p.setClipping(false);
+        const QRect r = QRect(m_zoomStart, m_zoomEnd).normalized();
+        QColor fill = palette().color(QPalette::Highlight);
+        fill.setAlpha(40);
+        p.fillRect(r, fill);
+        p.setPen(QPen(palette().color(QPalette::Highlight), 1, Qt::DashLine));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(r.adjusted(0, 0, -1, -1));
+    }
 }
 
 void BitView::paintGutterLabels(QPainter& p) {

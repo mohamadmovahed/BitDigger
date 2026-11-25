@@ -213,10 +213,14 @@ void MainWindow::createActions() {
                                       [this] { m_view->setInteraction(BitView::Interaction::Select); });
     m_act["hand"] = edit->addAction(tr("&Hand Tool (drag to move)"), QKeySequence(tr("H")), this,
                                     [this] { m_view->setInteraction(BitView::Interaction::Hand); });
-    for (const char* name : {"select", "hand"}) {
+    m_act["zoom-tool"] = edit->addAction(tr("&Zoom Tool (drag an area to zoom into it)"), QKeySequence(tr("Z")), this,
+                                         [this] { m_view->setInteraction(BitView::Interaction::Zoom); });
+    for (const char* name : {"select", "hand", "zoom-tool"}) {
         m_act[name]->setCheckable(true);
         modes->addAction(m_act[name]);
     }
+    m_act["zoom-tool"]->setToolTip(tr("Zoom tool  (Z)\nDrag an area to zoom into it, click to zoom in there, "
+                                      "Alt+click or right-click to zoom out.\nCtrl+wheel zooms at the mouse with any tool."));
     // Selection modes
     QMenu* selMenu = edit->addMenu(tr("Selection &Mode"));
     auto* selModes = new QActionGroup(this);
@@ -448,6 +452,7 @@ void MainWindow::createToolBar() {
     main->addSeparator();
     main->addAction(m_act.at("select"));
     main->addAction(m_act.at("hand"));
+    main->addAction(m_act.at("zoom-tool"));
     main->addSeparator();
     main->addAction(m_act.at("sel-linear"));
     main->addAction(m_act.at("sel-rows"));
@@ -474,9 +479,6 @@ void MainWindow::createToolBar() {
     add("field");
     add("sort");
     add("unsort");
-    main->addSeparator();
-    add("zoom-out");
-    add("zoom-in");
     m_mainToolBar = main;
     buildToolsMenu(); // now that the toolbar exists, the Python console button can go on it
     addToolBarBreak();

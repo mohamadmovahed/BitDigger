@@ -342,8 +342,18 @@ private:
             half.arcTo(QRectF(4, 4, 16, 16), 90, -180);
             half.closeSubpath();
             p.fillPath(half, color);
-        } else if (n == "zoom-in" || n == "zoom-out") {
+        } else if (n == "zoom-in" || n == "zoom-out" || n == "zoom-tool") {
             lens(10.5, 10.5, 6);
+            if (n == "zoom-tool") {
+                // Magnifier over a dashed area: drag to zoom into a rectangle.
+                QPen dash = p.pen();
+                dash.setStyle(Qt::DotLine);
+                p.save();
+                p.setPen(dash);
+                p.drawRect(QRectF(7.5, 7.5, 6, 6));
+                p.restore();
+                return;
+            }
             p.drawLine(QPointF(7.5, 10.5), QPointF(13.5, 10.5));
             if (n == "zoom-in") {
                 p.drawLine(QPointF(10.5, 7.5), QPointF(10.5, 13.5));
