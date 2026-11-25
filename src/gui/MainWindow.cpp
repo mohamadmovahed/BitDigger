@@ -18,6 +18,7 @@
 #include "gui/TemplatePanel.h"
 #include "gui/SelectionPanel.h"
 #include "gui/IndexBase.h"
+#include "gui/Report.h"
 #include "core/Analysis.h"
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
@@ -28,6 +29,7 @@
 #include "gui/ToolRegistry.h"
 
 #include <QAction>
+#include <QRegularExpression>
 #include <QMouseEvent>
 #include <QGridLayout>
 #include <tuple>
@@ -200,6 +202,9 @@ void MainWindow::createActions() {
     m_act["open"] = file->addAction(tr("&Open..."), QKeySequence::Open, this, &MainWindow::openDialog);
     m_recentMenu = file->addMenu(tr("Open &Recent"));
     m_act["save"] = file->addAction(tr("&Save Data As..."), QKeySequence::SaveAs, this, &MainWindow::saveDataAs);
+    m_act["report"] = file->addAction(tr("Export &Report..."), this, &MainWindow::exportReport);
+    m_act["report"]->setToolTip(tr("Write the findings of this tab — bookmarks and fields with their notes, search "
+                                   "results, the selection — as an HTML page or a CSV file"));
     m_act["close"] = file->addAction(tr("&Close"), QKeySequence::Close, this, &MainWindow::closeFile);
     file->addSeparator();
     file->addAction(tr("&Quit"), QKeySequence::Quit, this, &QWidget::close);
@@ -1493,6 +1498,80 @@ void MainWindow::selectionToNewTab() {
         statusBar()->showMessage(tr("Opened %1 in a new tab").arg(what), 4000);
     };
     runTask(task);
+}
+
+void MainWindow::exportReport() {
+    if (!m_source || m_current < 0) {
+        statusBar()->showMessage(tr("Open a file first"), 3000);
+        return;
+    }
+    const Document& doc = *m_docs[static_cast<std::size_t>(m_current)];
+    QSettings settings;
+    const QString suggested = QDir(settings.value("report/folder", QDir::homePath()).toString())
+                                  .filePath(QFileInfo(doc.title).completeBaseName() + QStringLiteral("-report.html"));
+    QString filter;
+    QString path = QFileDialog::getSaveFileName(this, tr("Export Report"), suggested,
+                                                tr("HTML report (*.html);;CSV table (*.csv)"), &filter);
+    if (path.isEmpty()) {
+        return;
+    }
+    const bool csv = path.endsWith(QStringLiteral(".csv"), Qt::CaseInsensitive) || filter.contains(QStringLiteral("csv"));
+    if (!csv && !path.endsWith(QStringLiteral(".html"), Qt::CaseInsensitive)) {
+        path += QStringLiteral(".html");
+    }
+    settings.setValue("report/folder", QFileInfo(path).absolutePath());
+
+    ReportData d;
+    d.title = doc.title;
+    d.filePath = doc.filePath;
+    d.totalBits = m_source->bitSize();
+    d.rowBits = m_view->rowBits();
+    d.shift = m_view->shift();
+    d.format = QString::fromLatin1(formatName(m_view->format()).data(), static_cast<qsizetype>(formatName(m_view->format()).size()));
+    d.indexBase = indexBase();
+    d.recipe = describeRecipe(doc.recipe);
+    for (const Bookmark& b : m_bookmarks->bookmarks()) {
+        d.bookmarks.push_back({b.name, b.start, b.length,
+                               QString::fromStdString(bitsText(*m_source, b.start, b.length, 96)), b.note});
+    }
+    const RowGeometry& g = m_view->geometry();
+    const std::uint64_t sampleRows = std::min<std::uint64_t>(8, g.rowCount());
+    for (const Field& f : m_fieldPanel->fields()) {
+        ReportData::FieldInfo info{f.name, f.offset, f.length,
+                                   QString::fromLatin1(fieldTypeName(f.type).data(), static_cast<qsizetype>(fieldTypeName(f.type).size())),
+                                   f.note, {}};
+        for (std::uint64_t r = 0; r < sampleRows; ++r) {
+            if (f.offset + f.length > g.bitsInRow(r)) break;
+            info.values << QString::fromStdString(formatField(*m_source, g.rowStart(r) + f.offset, f.length, f.type,
+                                                              m_view->bcdOptions(), 32));
+        }
+        d.fields.push_back(std::move(info));
+    }
+    for (const auto& set : m_results->resultSets()) {
+        if (set->base != m_baseSource) continue; // results of this document only
+        ReportData::Results r{set->title, set->description, set->store->size(), {}};
+        for (std::uint64_t i = 0; i < set->store->size() && i < 50; ++i) {
+            const Hit h = set->store->at(i);
+            r.hits.emplace_back(h.pos, set->text(h, 80));
+        }
+        d.results.push_back(std::move(r));
+    }
+    if (m_view->isRealSelection(m_view->selection())) {
+        QString text = selectionDescription();
+        text.remove(QRegularExpression(QStringLiteral("<[^>]*>")));
+        d.selection = text;
+        const BitSelection sel = m_view->selection();
+        if (sel.mode == SelectionMode::Linear) {
+            d.selectionValue = QString::fromStdString(bitsText(*m_source, sel.start, sel.end - sel.start, 512));
+        }
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QMessageBox::warning(this, tr("Export Report"), tr("Cannot write %1: %2").arg(path, file.errorString()));
+        return;
+    }
+    file.write((csv ? reportCsv(d) : reportHtml(d)).toUtf8());
+    statusBar()->showMessage(tr("Report written to %1").arg(path), 6000);
 }
 
 void MainWindow::deleteSelectionToNewTab() {

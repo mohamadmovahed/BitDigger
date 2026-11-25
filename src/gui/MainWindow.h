@@ -134,6 +134,7 @@ private:
     void compareWithTab();
     QString selectionDescription() const;
     void deleteSelectionToNewTab();
+    void exportReport();
     void findFloats();
     void filterRows();
     void sortRowsBySelection();

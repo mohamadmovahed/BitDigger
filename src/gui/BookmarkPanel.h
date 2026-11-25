@@ -18,13 +18,14 @@ struct Bookmark {
     BitPos start = 0;
     std::uint64_t length = 1;
     QColor color;
+    QString note; ///< free text, exported in reports
 };
 
 /// Bookmarks sorted by start position. The name column is editable.
 class BookmarkModel : public QAbstractTableModel {
     Q_OBJECT
 public:
-    enum Column { NameColumn, OffsetColumn, LengthColumn, ColumnCount };
+    enum Column { NameColumn, OffsetColumn, LengthColumn, NoteColumn, ColumnCount };
 
     using QAbstractTableModel::QAbstractTableModel;
 

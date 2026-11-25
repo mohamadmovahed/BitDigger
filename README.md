@@ -122,6 +122,10 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   text, compressed / encrypted parts stand out; the visible part is marked and a click jumps there.
 
   ![Entropy graph of a file with zeros, text, compressed data, a repeating pattern and random data](docs/images/entropy.png)
+- **Notes and reports**: bookmarks and fields have a **Note** column (saved in the project file). **File →
+  Export Report…** writes the findings of the tab — the file, how a derived tab was made, bookmarks with their
+  values and notes, fields with their values in the first rows and notes, search results and the selection —
+  as a self-contained **HTML page** or a **CSV** table.
 - **Compare with Tab** (Search → Compare with Tab, Ctrl+Shift+D): finds every run of differing bits against
   another open tab (optionally starting at a bit offset there); the differences are search results, so F3 /
   Shift+F3 step through them and both values are listed.

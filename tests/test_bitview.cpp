@@ -12,6 +12,7 @@
 #include "gui/SelectRangeDialog.h"
 #include "gui/SelectionPanel.h"
 #include "gui/IndexBase.h"
+#include "gui/Report.h"
 #include "gui/Theme.h"
 #include <QCheckBox>
 #include <QComboBox>
@@ -181,8 +182,14 @@ TEST_CASE("ProjectFile round-trips bookmarks and view state", "[gui][project]") 
         f.write("abc");
     }
     ProjectState state;
-    state.bookmarks.push_back({"sync", 9007199254740993ull, 32, QColor(Qt::red)});
-    state.bookmarks.push_back({"hdr", 8, 4, QColor(Qt::green)});
+    state.bookmarks.push_back({"sync", 9007199254740993ull, 32, QColor(Qt::red), "found by Sync Align"});
+    state.bookmarks.push_back({"hdr", 8, 4, QColor(Qt::green), {}});
+    Field fld;
+    fld.name = "counter";
+    fld.offset = 16;
+    fld.length = 12;
+    fld.note = "increments by 1 per frame";
+    state.fields.push_back(fld);
     state.view = QJsonObject{{"format", "BCD"}, {"rowBits", 296}};
     const QString saved = ProjectFile::save(data, state);
     CHECK(saved == ProjectFile::preferredPath(data));
@@ -194,6 +201,9 @@ TEST_CASE("ProjectFile round-trips bookmarks and view state", "[gui][project]") 
     CHECK(loaded.bookmarks[0].start == 9007199254740993ull); // beyond 2^53 safe as a string
     CHECK(loaded.bookmarks[0].length == 32);
     CHECK(loaded.bookmarks[0].color == QColor(Qt::red));
+    CHECK(loaded.bookmarks[0].note == "found by Sync Align");
+    REQUIRE(loaded.fields.size() == 1);
+    CHECK(loaded.fields[0].note == "increments by 1 per frame");
     CHECK(loaded.view.value("rowBits").toInt() == 296);
 }
 
@@ -2013,4 +2023,36 @@ TEST_CASE("The view reports the row and column under the mouse pointer", "[gui][
     // The gutter and the area right of the rows are not data.
     CHECK_FALSE(view.dataAt(QPoint(2, y), row, column, bit));
     CHECK_FALSE(view.dataAt(QPoint(view.viewport()->width() - 2, y), row, column, bit));
+}
+
+TEST_CASE("Findings report as HTML and CSV", "[gui][report]") {
+    ReportData d;
+    d.title = "capture.bin";
+    d.filePath = "/data/capture.bin";
+    d.totalBits = 8000;
+    d.rowBits = 80;
+    d.format = "Hex";
+    d.indexBase = 1;
+    d.recipe = {"1. Descrambler", "2. Sync Word Search and Align"};
+    d.bookmarks.push_back({"sync <ASM>", 16, 32, "0x1ACFFC1D", "first marker, \"good\""});
+    d.fields.push_back({"counter", 32, 8, "Unsigned", "increments, wraps at 255", {"0", "1", "2"}});
+    ReportData::Results r{"Numbers", "4 or more float", 2, {{800, "1.5, 2.5"}, {1600, "3.5, 4.5"}}};
+    d.results.push_back(r);
+    d.selection = "Selected: bits 1 – 8";
+    const QString html = reportHtml(d);
+    CHECK(html.startsWith("<!doctype html>"));
+    CHECK(html.contains("sync &lt;ASM&gt;"));                 // escaped
+    CHECK(html.contains("first marker, &quot;good&quot;"));
+    CHECK(html.contains("<td>17</td>"));                     // bit 16 shown from 1
+    CHECK(html.contains("<code>0x2</code>"));                // byte offset from 0x0
+    CHECK(html.contains("33 – 40 (8 bits)"));                // field bits from 1
+    CHECK(html.contains("0, 1, 2"));
+    CHECK(html.contains("2. Sync Word Search and Align"));
+    CHECK(html.contains("Numbers — 2 results"));
+    const QString csv = reportCsv(d);
+    const QStringList lines = csv.trimmed().split('\n');
+    REQUIRE(lines.size() == 1 + 1 + 1 + 1 + 2); // header, document, bookmark, field, 2 results
+    CHECK(lines[0] == "section,name,bit,byte,length,value,note");
+    CHECK(lines[2] == "bookmark,sync <ASM>,17,0x2,32,0x1ACFFC1D,\"first marker, \"\"good\"\"\"");
+    CHECK(lines[3].startsWith("field,counter,33,,8,Unsigned: 0 1 2,"));
 }

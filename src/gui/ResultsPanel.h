@@ -89,6 +89,8 @@ public:
 
     ResultsTab* addResultSet(std::shared_ptr<ResultSet> set);
     ResultsTab* currentTab() const;
+    /// Every result set, in tab order.
+    std::vector<std::shared_ptr<ResultSet>> resultSets() const;
     void refreshRunning();
 
     /// Search hits of the current tab in [from, to), for the view.

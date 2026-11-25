@@ -56,6 +56,11 @@ QVariant BookmarkModel::data(const QModelIndex& index, int role) const {
             return tr("%1 bits").arg(b.length);
         }
         break;
+    case NoteColumn:
+        if (role == Qt::DisplayRole || role == Qt::EditRole || role == Qt::ToolTipRole) {
+            return b.note;
+        }
+        break;
     default:
         break;
     }
@@ -63,10 +68,11 @@ QVariant BookmarkModel::data(const QModelIndex& index, int role) const {
 }
 
 bool BookmarkModel::setData(const QModelIndex& index, const QVariant& value, int role) {
-    if (!index.isValid() || index.column() != NameColumn || role != Qt::EditRole) {
+    if (!index.isValid() || (index.column() != NameColumn && index.column() != NoteColumn) || role != Qt::EditRole) {
         return false;
     }
-    m_items[static_cast<std::size_t>(index.row())].name = value.toString();
+    Bookmark& b = m_items[static_cast<std::size_t>(index.row())];
+    (index.column() == NameColumn ? b.name : b.note) = value.toString();
     emit dataChanged(index, index);
     emit bookmarksChanged();
     return true;
@@ -83,6 +89,8 @@ QVariant BookmarkModel::headerData(int section, Qt::Orientation orientation, int
         return tr("Offset");
     case LengthColumn:
         return tr("Length");
+    case NoteColumn:
+        return tr("Note");
     default:
         return {};
     }
@@ -90,7 +98,7 @@ QVariant BookmarkModel::headerData(int section, Qt::Orientation orientation, int
 
 Qt::ItemFlags BookmarkModel::flags(const QModelIndex& index) const {
     Qt::ItemFlags f = QAbstractTableModel::flags(index);
-    if (index.column() == NameColumn) {
+    if (index.column() == NameColumn || index.column() == NoteColumn) {
         f |= Qt::ItemIsEditable;
     }
     return f;

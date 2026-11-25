@@ -22,7 +22,7 @@
 namespace bd {
 
 namespace {
-enum Column { NameColumn, OffsetColumn, LengthColumn, TypeColumn, ValueColumn, ColumnCount };
+enum Column { NameColumn, OffsetColumn, LengthColumn, TypeColumn, ValueColumn, NoteColumn, ColumnCount };
 
 QString typeName(FieldType t) {
     return QString::fromLatin1(fieldTypeName(t).data(), static_cast<qsizetype>(fieldTypeName(t).size()));
@@ -42,7 +42,7 @@ public:
 
 FieldPanel::FieldPanel(QWidget* parent) : QWidget(parent) {
     m_table = new QTableWidget(0, ColumnCount, this);
-    m_table->setHorizontalHeaderLabels({tr("Name"), tr("Offset"), tr("Bits"), tr("Type"), tr("Value")});
+    m_table->setHorizontalHeaderLabels({tr("Name"), tr("Offset"), tr("Bits"), tr("Type"), tr("Value"), tr("Note")});
     m_table->verticalHeader()->hide();
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -53,6 +53,7 @@ FieldPanel::FieldPanel(QWidget* parent) : QWidget(parent) {
     m_table->setColumnWidth(OffsetColumn, cw * 7);
     m_table->setColumnWidth(LengthColumn, cw * 5);
     m_table->setColumnWidth(TypeColumn, cw * 12);
+    m_table->setColumnWidth(ValueColumn, cw * 16);
     m_table->setMinimumWidth(cw * 50);
     m_table->setItemDelegateForColumn(OffsetColumn, new BitsDelegate(m_table));
     m_table->setItemDelegateForColumn(LengthColumn, new BitsDelegate(m_table));
@@ -167,6 +168,9 @@ void FieldPanel::rebuild() {
         m_table->setItem(r, OffsetColumn, offset);
         m_table->setItem(r, LengthColumn, length);
         m_table->setItem(r, ValueColumn, value);
+        auto* note = new QTableWidgetItem(f.note);
+        note->setToolTip(f.note);
+        m_table->setItem(r, NoteColumn, note);
 
         auto* type = new QComboBox(m_table);
         for (FieldType t : kAllFieldTypes) {
@@ -207,6 +211,10 @@ void FieldPanel::onItemChanged(int row, int column) {
     case LengthColumn:
         f.length = std::max<qulonglong>(1, item->data(Qt::EditRole).toULongLong());
         break;
+    case NoteColumn:
+        f.note = item->text();
+        emit fieldsChanged();
+        return;
     default:
         return;
     }

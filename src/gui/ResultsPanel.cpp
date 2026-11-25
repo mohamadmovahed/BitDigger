@@ -414,6 +414,16 @@ ResultsTab* ResultsPanel::addResultSet(std::shared_ptr<ResultSet> set) {
     return tab;
 }
 
+std::vector<std::shared_ptr<ResultSet>> ResultsPanel::resultSets() const {
+    std::vector<std::shared_ptr<ResultSet>> sets;
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto* tab = qobject_cast<ResultsTab*>(m_tabs->widget(i))) {
+            sets.push_back(tab->resultSet());
+        }
+    }
+    return sets;
+}
+
 ResultsTab* ResultsPanel::currentTab() const {
     return qobject_cast<ResultsTab*>(m_tabs->currentWidget());
 }

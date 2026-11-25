@@ -24,6 +24,7 @@ struct Field {
     std::uint64_t length = 8;
     QColor color;
     FieldType type = FieldType::Unsigned;
+    QString note; ///< free text, exported in reports
 };
 
 /// Table of fields: name, position, type, and the value in the frame under the cursor.

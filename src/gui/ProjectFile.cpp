@@ -24,6 +24,7 @@ QJsonObject toJson(const ProjectState& state) {
             {"start", QString::number(b.start)},
             {"length", QString::number(b.length)},
             {"color", b.color.name()},
+            {"note", b.note},
         });
     }
     QJsonArray fields;
@@ -34,6 +35,7 @@ QJsonObject toJson(const ProjectState& state) {
             {"length", QString::number(f.length)},
             {"color", f.color.name()},
             {"type", QString::fromLatin1(fieldTypeName(f.type).data(), static_cast<qsizetype>(fieldTypeName(f.type).size()))},
+            {"note", f.note},
         });
     }
     return QJsonObject{{"app", "BitDigger"}, {"version", kVersion}, {"bookmarks", marks},
@@ -106,6 +108,7 @@ bool ProjectFile::load(const QString& dataFile, ProjectState& state, QString* er
         if (!b.color.isValid()) {
             b.color = Qt::darkYellow;
         }
+        b.note = o.value("note").toString();
         state.bookmarks.push_back(std::move(b));
     }
     state.fields.clear();
@@ -119,6 +122,7 @@ bool ProjectFile::load(const QString& dataFile, ProjectState& state, QString* er
         if (!field.color.isValid()) {
             field.color = Qt::darkCyan;
         }
+        field.note = o.value("note").toString();
         const QString type = o.value("type").toString();
         for (FieldType t : kAllFieldTypes) {
             if (type == QLatin1String(fieldTypeName(t).data(), static_cast<qsizetype>(fieldTypeName(t).size()))) {
