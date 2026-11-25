@@ -22,6 +22,7 @@ add_library(bitdigger_core STATIC
     PacketDecode.h PacketDecode.cpp
     Analysis.h Analysis.cpp
     Compare.h Compare.cpp
+    BitEdit.h BitEdit.cpp
     Template.h Template.cpp
 )
 target_include_directories(bitdigger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

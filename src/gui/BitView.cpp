@@ -111,10 +111,22 @@ BitView::BitView(QWidget* parent) : QAbstractScrollArea(parent) {
 // ---- configuration ------------------------------------------------------------------------------
 
 void BitView::setSource(std::shared_ptr<const BitSource> source, bool keepPosition) {
-    m_extra.clear(); // kept selections refer to the old rows
-    const bool sameSize = m_source && source && m_source->bitSize() == source->bitSize();
+    const bool sameSize = m_source && source && m_geometry.totalBits == source->bitSize(); // the same object may have changed
     m_source = std::move(source);
     if (keepPosition && sameSize) {
+        viewport()->update();
+        emit cursorChanged();
+        return;
+    }
+    m_extra.clear(); // kept selections refer to the old rows
+    if (keepPosition && m_source && m_source->bitSize() > 0) { // edited data: same place, new length
+        clearOrderSilently();
+        m_geometry.totalBits = m_source->bitSize();
+        const BitPos last = m_geometry.totalBits - 1;
+        m_cursor = snapToUnit(std::min(m_cursor, last));
+        m_anchor = snapToUnit(std::min(m_anchor, last));
+        updateScrollBars();
+        m_ruler->update();
         viewport()->update();
         emit cursorChanged();
         return;

@@ -31,7 +31,7 @@ public:
     explicit BitView(QWidget* parent = nullptr);
 
     /// Shows `source`. With keepPosition the cursor, selection and scroll position are kept
-    /// (used when switching bit order / inversion, which does not change the size).
+    /// (switching bit order / inversion, or after an edit; a changed size keeps the position too).
     void setSource(std::shared_ptr<const BitSource> source, bool keepPosition = false);
     const BitSource* source() const { return m_source.get(); }
 

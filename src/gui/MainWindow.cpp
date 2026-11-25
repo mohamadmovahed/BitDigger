@@ -234,6 +234,27 @@ void MainWindow::createActions() {
     copyAs->setTitle(tr("Copy &As"));
     edit->addMenu(copyAs);
     edit->addSeparator();
+    m_act["undo"] = edit->addAction(tr("&Undo Edit"), QKeySequence::Undo, this, &MainWindow::editUndo);
+    m_act["redo"] = edit->addAction(tr("&Redo Edit"), QKeySequence::Redo, this, &MainWindow::editRedo);
+    QMenu* bits = edit->addMenu(tr("Edit &Bits"));
+    bits->setToolTipsVisible(true);
+    m_act["edit-invert"] = bits->addAction(tr("&Invert Selected Bits"), QKeySequence(tr("Ctrl+Alt+I")), this, &MainWindow::editInvert);
+    m_act["edit-zero"] = bits->addAction(tr("Set Selected Bits to &0"), QKeySequence(tr("Ctrl+Alt+0")), this, [this] { editSet(false); });
+    m_act["edit-one"] = bits->addAction(tr("Set Selected Bits to &1"), QKeySequence(tr("Ctrl+Alt+1")), this, [this] { editSet(true); });
+    bits->addSeparator();
+    m_act["edit-write"] = bits->addAction(tr("&Write Bits..."), QKeySequence(tr("Ctrl+Alt+W")), this, [this] { editWrite(false); });
+    m_act["edit-insert"] = bits->addAction(tr("I&nsert Bits..."), QKeySequence(Qt::Key_Insert), this, [this] { editWrite(true); });
+    m_act["edit-delete"] = bits->addAction(tr("&Delete Selected Bits"), QKeySequence(QKeySequence::Delete), this, &MainWindow::editDelete);
+    for (const char* name : {"edit-invert", "edit-zero", "edit-one", "edit-write", "edit-insert", "edit-delete"}) {
+        m_act[name]->setToolTip(tr("Changes a copy of the data: the first edit of a tab opens an edited copy in a new tab, "
+                                   "and the file itself is never changed. Save it with File > Save Data As."));
+    }
+    // Insert and Delete only when the data has the focus (panels and tables use them too).
+    for (const char* name : {"edit-insert", "edit-delete"}) {
+        m_act[name]->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        m_view->addAction(m_act[name]);
+    }
+    edit->addSeparator();
     auto* modes = new QActionGroup(this);
     m_act["select"] = edit->addAction(tr("&Select Tool"), QKeySequence(tr("V")), this,
                                       [this] { m_view->setInteraction(BitView::Interaction::Select); });
@@ -778,6 +799,14 @@ void MainWindow::createDocks() {
     m_view->setMarkProvider([this](BitPos from, BitPos to, std::vector<BitView::Mark>& out) {
         m_results->provideMarks(from, to, out, m_baseSource.get());
         m_compare->provideMarks(from, to, out);
+        if (const EditableSource* e = currentEditable(); e && e->revision() > 0) {
+            const auto& runs = e->editedRanges();
+            auto it = std::lower_bound(runs.begin(), runs.end(), from,
+                                       [](const DiffRun& r, BitPos p) { return r.start + r.length <= p; });
+            for (; it != runs.end() && it->start < to; ++it) {
+                out.push_back({it->start, it->length, QColor(255, 150, 0), false});
+            }
+        }
     });
     connect(m_compare, &ComparePane::closeRequested, this, &MainWindow::closeCompare);
     connect(m_compare, &ComparePane::message, this, [this](const QString& text) { statusBar()->showMessage(text, 4000); });
@@ -969,6 +998,17 @@ void MainWindow::saveSettings() const {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    QStringList edited;
+    for (const auto& d : m_docs) {
+        if (d->editable && d->editable->revision() != d->savedRevision) edited << d->title;
+    }
+    if (!edited.isEmpty() &&
+        QMessageBox::question(this, tr("Unsaved Edits"),
+                              tr("These tabs have edits that were not saved:\n\n%1\n\nQuit anyway?").arg(edited.join('\n')),
+                              QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Discard) {
+        event->ignore();
+        return;
+    }
     saveProject();
     storeCurrentDocument();
     saveSettings();
@@ -1165,6 +1205,7 @@ void MainWindow::activateDocument(int index) {
     updatePacketPanel();
     updateTemplatePanel();
     syncSpinBoxes(); // the row count needs the document's data
+    updateEditActions();
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
@@ -1210,6 +1251,9 @@ void MainWindow::closeTabs(int keep, const std::function<bool(int)>& close) {
 
 void MainWindow::closeDocument(int index) {
     if (index < 0 || index >= static_cast<int>(m_docs.size())) {
+        return;
+    }
+    if (!confirmDiscardEdits(index)) {
         return;
     }
     if (index == m_current) {
@@ -1977,12 +2021,19 @@ void MainWindow::updateEntropy() {
     m_entropyPanel->setComputing(true);
     auto result = std::make_shared<std::vector<float>>();
     auto source = m_source;
+    if (m_entropyThread) {
+        m_entropyThread->wait(); // one reader at a time, so edits only have one to wait for
+    }
     QThread* thread = QThread::create([source, result] {
         JobControl control;
         *result = blockEntropy(*source, 0, source->bitSize(), 1024, 64 * 1024, control);
     });
+    m_entropyThread = thread;
     connect(thread, &QThread::finished, this, [this, thread, result, source, generation] {
         thread->deleteLater();
+        if (m_entropyThread == thread) {
+            m_entropyThread = nullptr;
+        }
         if (generation == m_entropyGeneration && source == m_source) {
             m_entropyPanel->setEntropy(std::move(*result), source->bitSize());
             updateEntropyRange();
@@ -3341,6 +3392,9 @@ void MainWindow::saveDataAs() {
             return;
         }
     }
+    if (EditableSource* e = currentEditable()) {
+        m_docs[static_cast<std::size_t>(m_current)]->savedRevision = e->revision();
+    }
     statusBar()->showMessage(tr("Saved %1").arg(QDir::toNativeSeparators(path)), 4000);
 }
 
@@ -3482,6 +3536,11 @@ void MainWindow::showContextMenu(const QPoint& globalPos) {
     menu.addAction(m_act.at("new-tab"));
     menu.addAction(m_act.at("delete-tab"));
     menu.addAction(m_act.at("sel-range"));
+    QMenu* editBits = menu.addMenu(tr("Edit Bits"));
+    editBits->setEnabled(data);
+    for (const char* name : {"edit-invert", "edit-zero", "edit-one", "edit-write", "edit-insert", "edit-delete"}) {
+        editBits->addAction(m_act.at(name));
+    }
     menu.addSeparator();
     menu.addAction(tr("Add Bookmark"), QKeySequence(tr("Ctrl+B")), this, &MainWindow::addBookmark)->setEnabled(data);
     menu.addAction(tr("Add Field from Selection"), QKeySequence(tr("Ctrl+D")), this, &MainWindow::addFieldFromSelection)

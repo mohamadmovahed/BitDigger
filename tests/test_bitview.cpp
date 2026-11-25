@@ -14,6 +14,9 @@
 #include "gui/IndexBase.h"
 #include "gui/Report.h"
 #include "gui/ComparePane.h"
+#include "gui/MainWindow.h"
+#include <QAction>
+#include <QTabBar>
 #include "gui/Theme.h"
 #include <QCheckBox>
 #include <QHBoxLayout>
@@ -2135,4 +2138,69 @@ TEST_CASE("Side-by-side compare scrolls together and steps through differences",
     marks.clear();
     pane->provideMarks(0, 30000, marks);
     CHECK(marks.empty());
+}
+
+TEST_CASE("Bit editing works on a copy with undo and redo", "[gui][edit]") {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("data.bin");
+    std::vector<std::uint8_t> bytes(256);
+    for (std::size_t i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<std::uint8_t>(i);
+    {
+        QFile f(path);
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<qint64>(bytes.size()));
+    }
+    MainWindow w;
+    w.resize(1200, 700);
+    w.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&w));
+    REQUIRE(w.openFile(path));
+    BitView* view = w.view();
+    auto* tabs = w.findChild<QTabBar*>("documentTabs");
+    auto action = [&](const QString& text) {
+        for (QAction* a : w.findChildren<QAction*>()) {
+            if (a->text().remove('&') == text) return a;
+        }
+        FAIL("no action " << text.toStdString());
+        return static_cast<QAction*>(nullptr);
+    };
+    const auto original = view->source();
+
+    // The first edit opens an edited copy in a new tab; the file's tab is unchanged.
+    view->selectRange(8, 8); // byte 1 = 0x01
+    action("Invert Selected Bits")->trigger();
+    REQUIRE(tabs->count() == 2);
+    CHECK(tabs->currentIndex() == 1);
+    CHECK(tabs->tabText(1).startsWith("data.bin (edited)"));
+    const BitSource* edited = view->source();
+    CHECK(edited != original);
+    CHECK(readBits(*edited, 8, 8) == 0xFE);
+    CHECK(readBits(*original, 8, 8) == 0x01);
+    CHECK(view->selectionStart() == 8);
+    CHECK(view->selectionEnd() == 16);
+
+    // Set, delete and undo / redo on the same tab.
+    view->selectRange(16, 4);
+    action("Set Selected Bits to 1")->trigger();
+    CHECK(readBits(*edited, 16, 8) == 0xF2);
+    view->selectRange(0, 8);
+    action("Delete Selected Bits")->trigger();
+    CHECK(tabs->count() == 2);
+    CHECK(edited->bitSize() == 255 * 8);
+    CHECK(readBits(*edited, 0, 16) == 0xFEF2);
+    CHECK(action("Undo Delete 8 bits")->isEnabled());
+    action("Undo Delete 8 bits")->trigger();
+    CHECK(edited->bitSize() == 256 * 8);
+    CHECK(readBits(*edited, 0, 8) == 0x00);
+    action("Undo Set 4 bits to 1")->trigger();
+    CHECK(readBits(*edited, 16, 8) == 0x02);
+    action("Redo Set 4 bits to 1")->trigger();
+    CHECK(readBits(*edited, 16, 8) == 0xF2);
+    CHECK(tabs->tabText(1).endsWith(QStringLiteral(" •")));
+
+    // Back on the file's tab nothing can be undone, and the data is as stored.
+    tabs->setCurrentIndex(0);
+    CHECK_FALSE(action("Undo Edit")->isEnabled());
+    CHECK(readBits(*view->source(), 0, 24) == 0x000102);
+    tabs->setCurrentIndex(1); // keep the edits; no question when the window goes away in this test
 }

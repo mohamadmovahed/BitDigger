@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "core/BitEdit.h"
+
 #include "core/FrameSort.h"
 #include "core/BitSource.h"
 #include "core/DisplayFormat.h"
@@ -31,6 +33,8 @@ class QToolButton;
 class QLabel;
 class QMenu;
 class QSpinBox;
+
+class QThread;
 
 namespace bd {
 
@@ -132,6 +136,24 @@ private:
     void addField(std::uint64_t offset, std::uint64_t length, const QString& name = {});
     void columnStatistics();
     void compareWithTab();
+    // Bit editing (MainWindowEdit.cpp). The first edit of a tab makes an editable copy in a new tab.
+    void editInvert();
+    void editSet(bool bit);
+    void editDelete();
+    void editWrite(bool insert);
+    void editUndo();
+    void editRedo();
+    EditableSource* currentEditable() const;
+    /// The selected bits as sorted, disjoint ranges (every selection, in file positions).
+    std::vector<DiffRun> selectedRanges() const;
+    /// Makes the edits on the current tab (on a new editable copy when it is not editable yet) as one undo step.
+    bool applyEdit(const QString& label, const std::function<std::vector<BitEdit>(const BitSource&)>& make,
+                   BitPos showAt, std::uint64_t showBits, bool keepSelection = false);
+    /// Refreshes everything after the data changed; shows [showAt, +showBits) unless the selection is kept.
+    void afterEdit(BitPos showAt, std::uint64_t showBits, bool keepSelection = false);
+    void updateEditActions();
+    /// Asks before closing a tab with edits that were not saved; false to keep it.
+    bool confirmDiscardEdits(int index);
     /// Shows another tab next to this one; both scroll together and differing bits are highlighted.
     void compareSideBySide();
     void closeCompare();
@@ -165,6 +187,8 @@ private:
         std::vector<Field> fields;
         QJsonObject view;
         QJsonArray recipe; ///< tool steps that made this document from an opened file (see Recipe.h)
+        std::shared_ptr<EditableSource> editable; ///< the same data as `base` when the tab can be edited
+        std::uint64_t savedRevision = 0;          ///< editable->revision() when last saved
     };
     void storeCurrentDocument();
     void activateDocument(int index);
@@ -250,6 +274,7 @@ private:
 
     ResultsPanel* m_results = nullptr;
     class ComparePane* m_compare = nullptr;
+    QThread* m_entropyThread = nullptr; ///< reads the data; edits wait for it
     QDockWidget* m_resultsDock = nullptr;
     std::shared_ptr<Task> m_task;
     std::vector<std::unique_ptr<Document>> m_docs;

@@ -129,6 +129,14 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - **Compare with Tab** (Search → Compare with Tab, Ctrl+Shift+D): finds every run of differing bits against
   another open tab (optionally starting at a bit offset there); the differences are search results, so F3 /
   Shift+F3 step through them and both values are listed.
+- **Edit Bits** (Edit → Edit Bits, or right-click): invert the selected bits (`Ctrl+Alt+I`), set them to 0 / 1
+  (`Ctrl+Alt+0` / `Ctrl+Alt+1`), write or insert bits typed in binary or hex (`Ctrl+Alt+W` / `Insert`: insert or
+  overwrite at the selection start, fill the selection with a repeated pattern, or replace it), and delete the
+  selected bits in place (`Delete`). Every kind of selection works, including several made with Ctrl. The file is
+  never changed: the first edit opens an editable copy in a new tab ("… (edited)", in memory, up to 512 MiB),
+  later edits change that copy, and `Ctrl+Z` / `Ctrl+Shift+Z` undo and redo them. Changed and inserted bits are
+  underlined in orange; a • on the tab means edits not saved yet (File → Save Data As saves them, and closing
+  asks first). With LSB first / Invert on, edits apply to the bits as shown.
 - **Compare Side by Side** (Search → Compare Side by Side, Ctrl+Alt+D): shows another tab to the right of this
   one, optionally skipping bits at its start. The two views scroll, zoom and move the cursor together, display
   settings (format, columns, shift, bit order, inversion) apply to both, and the differing bits are highlighted

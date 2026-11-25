@@ -114,3 +114,81 @@ TEST_CASE("Side-by-side compare helpers") {
     for (BitPos p = 0; p < s3->bitSize(); p += 7) CHECK(readBit(*s3, p) == readBit(a, p + 3));
     CHECK(sliceSource(shared, 0) == shared);
 }
+
+#include "core/BitEdit.h"
+
+TEST_CASE("Editable copy: overwrite, insert, delete, undo and redo", "[edit]") {
+    std::vector<std::uint8_t> bytes(64);
+    for (std::size_t i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<std::uint8_t>(i * 29 + 3);
+    const MemorySource original(bytes);
+    EditableSource e(original, "copy");
+    REQUIRE(e.bitSize() == 512);
+    auto same = [&](BitPos from, BitPos origFrom, std::uint64_t n) {
+        for (std::uint64_t i = 0; i < n; ++i) {
+            if (readBit(e, from + i) != readBit(original, origFrom + i)) return false;
+        }
+        return true;
+    };
+
+    // Invert bits 10..29 and 100..104 in one step.
+    const auto ranges = mergeRanges({{100, 5}, {10, 15}, {20, 10}});
+    REQUIRE(ranges == std::vector<DiffRun>{{10, 20}, {100, 5}});
+    e.apply("Invert", invertEdits(e, ranges));
+    for (BitPos p = 0; p < 512; ++p) {
+        const bool flipped = (p >= 10 && p < 30) || (p >= 100 && p < 105);
+        REQUIRE(readBit(e, p) == (readBit(original, p) != flipped));
+    }
+    CHECK(e.editedRanges() == ranges);
+    CHECK(bytes == std::vector<std::uint8_t>(original.data(), original.data() + 64)); // the original stays
+
+    // Insert 13 bits at 3 (unaligned): everything after moves.
+    Bits ins;
+    REQUIRE(parseBits("1 0110 0111 0001", ins, false));
+    REQUIRE(ins.size == 13);
+    e.apply("Insert", {{3, 0, ins, {}}});
+    CHECK(e.bitSize() == 525);
+    CHECK(Bits::read(e, 3, 13) == ins);
+    CHECK(same(0, 0, 3));
+    CHECK(same(30 + 13, 30, 70));
+    CHECK(e.editedRanges() == std::vector<DiffRun>{{3, 13}, {23, 20}, {113, 5}});
+
+    // Delete two ranges (last first).
+    e.apply("Delete", deleteEdits({{0, 2}, {200, 100}}));
+    CHECK(e.bitSize() == 423);
+    CHECK(e.deletionPoints() == std::vector<BitPos>{0, 198});
+
+    // Undo all, back to the original bits; redo all.
+    const Bits afterAll = Bits::read(e, 0, e.bitSize());
+    CHECK(e.undoLabel() == "Delete");
+    e.undo();
+    CHECK(e.bitSize() == 525);
+    e.undo();
+    e.undo();
+    CHECK_FALSE(e.canUndo());
+    CHECK(e.bitSize() == 512);
+    CHECK(same(0, 0, 512));
+    CHECK(e.editedRanges().empty());
+    CHECK(e.redoLabel() == "Invert");
+    e.redo();
+    e.redo();
+    e.redo();
+    CHECK(Bits::read(e, 0, e.bitSize()) == afterAll);
+    CHECK(e.deletionPoints() == std::vector<BitPos>{0, 198});
+
+    // A new edit clears redo; fill and overwrite past the end is clipped.
+    e.undo();
+    e.apply("Set", fillEdits({{0, 8}}, true));
+    CHECK_FALSE(e.canRedo());
+    CHECK(readBits(e, 0, 8) == 0xFF);
+    e.apply("Write", {{520, 100, Bits::filled(false, 4), {}}});
+    CHECK(e.bitSize() == 524);
+
+    // Hex parsing and repeating.
+    Bits hex;
+    REQUIRE(parseBits("0xA5_f", hex, false));
+    CHECK(hex.size == 12);
+    CHECK(hex.word(0, 12) == 0xA5F);
+    CHECK(Bits::repeated(hex, 30).word(0, 30) == ((0xA5FA5FULL << 6) | 0x29));
+    CHECK_FALSE(parseBits("012", hex, false));
+    CHECK_FALSE(parseBits("xyz", hex, true));
+}
