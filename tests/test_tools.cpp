@@ -177,3 +177,29 @@ TEST_CASE("XOR with pattern", "[tools]") {
     ToolInput in{*src, 0, 16, RowGeometry{16, 8, 0}, {}};
     CHECK_FALSE(registry()["bits.xor"].validate(bad, in).empty());
 }
+
+TEST_CASE("Flip every N-th bit, over the whole data or per row", "[tools][flip]") {
+    // 3 rows of 5 zero bits; flip every 3rd bit starting with the first.
+    const auto src = bitsSource("00000 00000 00000");
+    const RowGeometry rows{15, 5, 0};
+    // Whole data: positions 0, 3, 6, 9, 12 -> the flipped column moves from row to row.
+    CHECK(run("bits.flip", *src, params({{"n", 3}, {"first", 1}, {"count", 1}, {"scope", 0}}), rows).first ==
+          "10010" "01001" "00100");
+    // Per row: positions 0 and 3 of every row.
+    CHECK(run("bits.flip", *src, params({{"n", 3}, {"first", 1}, {"count", 1}, {"scope", 1}}), rows).first ==
+          "10010" "10010" "10010");
+    // Every 2nd bit, flipping the second of each pair (invert the odd positions).
+    CHECK(run("bits.flip", *bitsSource("11111111"), params({{"n", 2}, {"first", 2}, {"count", 1}, {"scope", 0}})).first ==
+          "10101010");
+    // Two bits of every 4.
+    CHECK(run("bits.flip", *bitsSource("00000000"), params({{"n", 4}, {"first", 2}, {"count", 2}, {"scope", 0}})).first ==
+          "01100110");
+    // Per row with a shift: bits before the first row are unchanged.
+    CHECK(run("bits.flip", *bitsSource("11" "0000" "0000"), params({{"n", 4}, {"first", 1}, {"count", 1}, {"scope", 1}}),
+              RowGeometry{10, 4, 2})
+              .first == "11" "1000" "1000");
+    // Settings that do not fit the group are refused.
+    const ITool& flip = registry()["bits.flip"];
+    const ToolInput in{*src, 0, 15, rows, {}};
+    CHECK_FALSE(flip.validate(params({{"n", 3}, {"first", 3}, {"count", 2}, {"scope", 0}}), in).empty());
+}

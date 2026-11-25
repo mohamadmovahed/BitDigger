@@ -341,6 +341,60 @@ public:
     }
 };
 
+// ---- flip every n-th bit --------------------------------------------------------------------------
+
+class FlipTool : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"bits.flip", "Flip Every N-th Bit", "Bits",
+                "Inverts every N-th bit: in each group of N bits, the bits from the chosen position on (as many as "
+                "given) are flipped. Counting runs over the whole data, or restarts at every row — this matters when "
+                "the row width is not a multiple of N."};
+    }
+    std::vector<ParamDef> params() const override {
+        return {integer("n", "Every N bits", 2, 1, 1'000'000),
+                integer("first", "Flip from bit (in each group of N)", 1, 1, 1'000'000,
+                        "1 = the first bit of each group"),
+                integer("count", "Bits to flip each time", 1, 1, 1'000'000),
+                choice("scope", "Count over",
+                       {"The whole data (one long sequence)", "Each row (counting restarts at every row)"}, 0,
+                       "Each row: the same columns are flipped in every row, whatever the row width.")};
+    }
+    std::string validate(const ParamValues& p, const ToolInput&) const override {
+        const auto n = p.integer("n", 2), first = p.integer("first", 1), count = p.integer("count", 1);
+        if (first > n) return "The bit to flip must be within the group of N bits.";
+        if (first - 1 + count > n) return "The flipped bits must fit in the group of N bits.";
+        return {};
+    }
+    void run(const ToolInput& in, const ParamValues& p, ToolOutput& out, JobControl& control) const override {
+        const auto n = static_cast<std::uint64_t>(p.integer("n", 2));
+        const auto from = static_cast<std::uint64_t>(p.integer("first", 1)) - 1;
+        const auto to = from + static_cast<std::uint64_t>(p.integer("count", 1)); // flip k in [from, to)
+        const bool perRow = p.integer("scope") == 1;
+        const RowGeometry& g = in.frames;
+        BitReader r(in.source, in.begin, in.end);
+        Progress progress(control);
+        while (!r.atEnd()) {
+            const BitPos pos = r.position();
+            bool bit = r.readBit();
+            std::uint64_t k;
+            if (perRow) {
+                if (pos < g.shift) { // before the first row: unchanged
+                    out.bits.writeBit(bit);
+                    if (!progress.step()) return;
+                    continue;
+                }
+                k = ((pos - g.shift) % g.rowBits) % n;
+            } else {
+                k = (pos - in.begin) % n;
+            }
+            if (k >= from && k < to) bit = !bit;
+            out.bits.writeBit(bit);
+            if (!progress.step()) return;
+        }
+    }
+};
+
 // ---- XOR with pattern ---------------------------------------------------------------------------
 
 class XorTool : public ITool {
@@ -398,6 +452,7 @@ void registerBuiltinTools(ToolSink& sink) {
     sink.add(std::make_unique<DecimateTool>());
     sink.add(std::make_unique<BlockInterleaveTool>());
     sink.add(std::make_unique<ReverseGroupsTool>());
+    sink.add(std::make_unique<FlipTool>());
     sink.add(std::make_unique<XorTool>());
 }
 

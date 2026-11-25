@@ -67,7 +67,9 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   **document tab** you can view, search, sort and run more tools on (File → Save Data As writes it to a file).
   Built in: Differential / NRZ-I (decode and encode), Manchester (IEEE 802.3, G.E. Thomas, differential),
   Extract Field from Frames, Keep Every N-th Unit, Block Interleave / Deinterleave, Reverse Bit Order in
-  Groups, XOR with Pattern.
+  Groups, XOR with Pattern, **Flip Every N-th Bit** (invert bit k of every group of N, optionally several bits;
+  counting over the whole data or restarting at every row — which differs when the row width is not a multiple
+  of N).
 - **Python scripting** (optional at build time): a **Python console** (`Ctrl+Shift+P`) with the current data as
   NumPy arrays (`bd.data().bits()`), the selection, fields and frame width, and `bd.open_bits(...)` to open
   results as new documents. Python functions decorated with `@bd.tool` become tools in the Tools menu with
