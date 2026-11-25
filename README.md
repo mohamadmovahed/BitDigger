@@ -129,6 +129,18 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - **Compare with Tab** (Search → Compare with Tab, Ctrl+Shift+D): finds every run of differing bits against
   another open tab (optionally starting at a bit offset there); the differences are search results, so F3 /
   Shift+F3 step through them and both values are listed.
+- **Voice** (Tools → Voice):
+  - **Voice Player** (`Ctrl+Shift+A`, also View → Voice Player): plays the selection, the whole data or from the
+    cursor as audio. Settings: encoding (signed / unsigned linear PCM, A-law or µ-law G.711), bits per sample
+    (1–32), sample slot (e.g. 12-bit samples in 16-bit words), sample rate, interleaved channels, byte order and
+    LSB-first sample bits. A column block selection plays those bits of every row one after the other — select
+    timeslot 5 of every E1 frame and press Play. Play / pause / stop, loop, volume, a seek bar and a waveform
+    (click to play from there); with *Follow in view* the bits being played are highlighted in green.
+    **Save WAV…** writes the decoded audio as a 16-bit WAV file.
+  - **G.711 Decode** and **G.711 Encode**: A-law / µ-law to 16-bit linear PCM in a new tab and back.
+  - **Save Audio as WAV File**: the same decoding as the player, straight to a file.
+
+  Playback uses Qt Multimedia; a build without it can still save WAV files.
 - **Edit Bits** (Edit → Edit Bits, or right-click): invert the selected bits (`Ctrl+Alt+I`), set them to 0 / 1
   (`Ctrl+Alt+0` / `Ctrl+Alt+1`), write or insert bits typed in binary or hex (`Ctrl+Alt+W` / `Insert`: insert or
   overwrite at the selection start, fill the selection with a repeated pattern, or replace it), and delete the
@@ -263,7 +275,7 @@ Catch2 v3 is used if installed, otherwise downloaded automatically.
 ### Linux (Ubuntu 24.04)
 
 ```sh
-sudo apt install build-essential cmake ninja-build qt6-base-dev libgl-dev catch2 python3-dev pybind11-dev python3-numpy
+sudo apt install build-essential cmake ninja-build qt6-base-dev qt6-multimedia-dev libgl-dev catch2 python3-dev pybind11-dev python3-numpy
 cmake --preset release
 cmake --build --preset release
 ctest --preset release

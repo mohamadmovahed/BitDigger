@@ -192,3 +192,100 @@ TEST_CASE("Editable copy: overwrite, insert, delete, undo and redo", "[edit]") {
     CHECK_FALSE(parseBits("012", hex, false));
     CHECK_FALSE(parseBits("xyz", hex, true));
 }
+
+#include "core/Audio.h"
+
+TEST_CASE("G.711 and PCM audio decoding", "[audio]") {
+    // Known G.711 values.
+    CHECK(alawToLinear(0xD5) == 8);
+    CHECK(alawToLinear(0x55) == -8);
+    CHECK(alawToLinear(0xAA) == 32256);
+    CHECK(alawToLinear(0x2A) == -32256);
+    CHECK(mulawToLinear(0xFF) == 0);
+    CHECK(mulawToLinear(0x80) == 32124);
+    CHECK(mulawToLinear(0x00) == -32124);
+    // Every code survives decode then encode.
+    for (int c = 0; c < 256; ++c) {
+        CHECK(linearToAlaw(alawToLinear(static_cast<std::uint8_t>(c))) == c);
+        if (c != 0x7F) CHECK(linearToMulaw(mulawToLinear(static_cast<std::uint8_t>(c))) == c); // 0x7F and 0xFF are both 0
+    }
+    // Encoding is monotonic around zero and close to the input.
+    for (int v = -32768; v < 32768; v += 97) {
+        const auto s = static_cast<std::int16_t>(v);
+        CHECK(std::abs(alawToLinear(linearToAlaw(s)) - v) <= std::max(16, std::abs(v) / 16));
+        CHECK(std::abs(mulawToLinear(linearToMulaw(s)) - v) <= std::max(16, std::abs(v) / 14));
+    }
+
+    // PCM of several widths, byte orders and bit orders round-trips through encodeSample / decodeSample.
+    for (AudioEncoding enc : {AudioEncoding::SignedPcm, AudioEncoding::UnsignedPcm}) {
+        for (unsigned bits : {8u, 12u, 16u, 24u, 32u}) {
+            for (bool le : {false, true}) {
+                for (bool rev : {false, true}) {
+                    AudioFormat f;
+                    f.encoding = enc;
+                    f.bitsPerSample = bits;
+                    f.littleEndian = le;
+                    f.reverseBits = rev;
+                    for (int v : {0, 256, -256, 32512, -32768, 12800}) {
+                        CHECK(decodeSample(encodeSample(static_cast<std::int16_t>(v), f), f) == v);
+                    }
+                }
+            }
+        }
+    }
+    AudioFormat le16;
+    le16.littleEndian = true;
+    CHECK(decodeSample(0x3412, le16) == 0x1234);
+    AudioFormat u8;
+    u8.encoding = AudioEncoding::UnsignedPcm;
+    u8.bitsPerSample = 8;
+    CHECK(decodeSample(0x80, u8) == 0);
+    CHECK(decodeSample(0x00, u8) == -32768);
+
+    // A TDM-like stream: rows of 24 bits, an A-law sample in bits 8..15 of each row.
+    BitWriter w;
+    std::vector<std::int16_t> want;
+    for (int i = 0; i < 100; ++i) {
+        const auto code = static_cast<std::uint8_t>(i * 7);
+        want.push_back(alawToLinear(code));
+        w.writeBits(0xAB, 8);
+        w.writeBits(code, 8);
+        w.writeBits(0xCD, 8);
+    }
+    const auto src = w.finish("tdm");
+    std::vector<DiffRun> ranges;
+    for (int i = 0; i < 100; ++i) ranges.push_back({static_cast<BitPos>(i * 24 + 8), 8});
+    AudioFormat alaw;
+    alaw.encoding = AudioEncoding::ALaw;
+    alaw.bitsPerSample = 8;
+    AudioData audio = decodeAudio(*src, ranges, alaw, 1'000'000);
+    CHECK(audio.samples == want);
+    CHECK(streamToDataBit(ranges, 17) == 2 * 24 + 8 + 1);
+    // Slots: 12-bit samples in 16-bit slots across ranges, two channels, limited frames.
+    AudioFormat slot;
+    slot.bitsPerSample = 4;
+    slot.slotBits = 6;
+    slot.channels = 2;
+    audio = decodeAudio(*src, {{0, 2400}}, slot, 10);
+    CHECK(audio.truncated);
+    CHECK(audio.frames() == 10);
+    CHECK(audio.samples[0] == static_cast<std::int16_t>(-6 * 4096)); // 1010 -> -6
+    CHECK(audio.samples[1] == static_cast<std::int16_t>(-4 * 4096)); // bits 6..9: 11 of 0xAB, 00 of 0x00 -> -4
+    CHECK(slot.check().empty());
+    slot.slotBits = 3;
+    CHECK_FALSE(slot.check().empty());
+
+    // WAV header and resampling.
+    AudioData tone;
+    tone.sampleRate = 8000;
+    tone.samples = {0, 1000, 2000, 3000};
+    const auto wav = wavFile(tone);
+    REQUIRE(wav.size() == 44 + 8);
+    CHECK(std::string(wav.begin(), wav.begin() + 4) == "RIFF");
+    CHECK(wav[24] == 0x40); // 8000 = 0x1F40
+    CHECK(wav[25] == 0x1F);
+    CHECK(wav[44 + 2] == 0xE8); // 1000 little-endian
+    const AudioData up = resample(tone, 16000);
+    CHECK(up.samples.size() == 8);
+    CHECK(up.samples[1] == 500);
+}

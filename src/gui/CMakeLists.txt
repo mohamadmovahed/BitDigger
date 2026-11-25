@@ -23,7 +23,18 @@ qt_add_library(bitdigger_gui STATIC
     IndexBase.h IndexBase.cpp
     Report.h Report.cpp
     ComparePane.h ComparePane.cpp
+    VoicePanel.h VoicePanel.cpp
 )
 target_include_directories(bitdigger_gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(bitdigger_gui PUBLIC bitdigger_core bitdigger_tools bitdigger_python Qt6::Widgets)
 target_compile_definitions(bitdigger_gui PRIVATE BITDIGGER_VERSION="${PROJECT_VERSION}")
+
+# Audio playback in the Voice Player (optional: without Qt Multimedia it can still save WAV files).
+find_package(Qt6 QUIET COMPONENTS Multimedia)
+if(Qt6Multimedia_FOUND)
+    target_link_libraries(bitdigger_gui PUBLIC Qt6::Multimedia)
+    target_compile_definitions(bitdigger_gui PRIVATE BITDIGGER_WITH_AUDIO)
+    message(STATUS "Voice Player: audio output with Qt Multimedia")
+else()
+    message(WARNING "Qt Multimedia not found: the Voice Player can save WAV files but not play them")
+endif()

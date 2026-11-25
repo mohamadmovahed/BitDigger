@@ -50,6 +50,7 @@ add_subdirectory(plugins/coding)
 add_subdirectory(plugins/network)
 add_subdirectory(plugins/framing)
 add_subdirectory(plugins/protocols)
+add_subdirectory(plugins/voice)
 
 if(BITDIGGER_BUILD_TESTS)
     enable_testing()

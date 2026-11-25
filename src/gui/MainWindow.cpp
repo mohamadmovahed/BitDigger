@@ -21,6 +21,7 @@
 #include "gui/Report.h"
 #include "core/Analysis.h"
 #include "gui/ComparePane.h"
+#include "gui/VoicePanel.h"
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
 #include "gui/SearchDialogs.h"
@@ -768,6 +769,45 @@ void MainWindow::createDocks() {
         }
     });
     connect(m_entropyPanel, &EntropyPanel::jumpTo, this, [this](BitPos pos) { m_view->goTo(pos); });
+
+    m_voicePanel = new VoicePanel(this);
+    m_voiceDock = new QDockWidget(tr("Voice Player"), this);
+    m_voiceDock->setObjectName("voiceDock");
+    m_voiceDock->setWidget(m_voicePanel);
+    addDockWidget(Qt::BottomDockWidgetArea, m_voiceDock);
+    tabifyDockWidget(m_resultsDock, m_voiceDock);
+    m_voiceDock->hide();
+    m_voicePanel->setRangeProvider([this](VoicePanel::Scope scope, std::shared_ptr<const BitSource>& source,
+                                          std::vector<DiffRun>& ranges) {
+        if (!m_source || m_source->bitSize() == 0) return false;
+        source = m_source;
+        const BitPos size = m_source->bitSize();
+        const BitPos cursor = std::min(m_view->cursor(), size - 1);
+        if (scope == VoicePanel::Scope::Selection) {
+            ranges = selectedRanges();
+            std::uint64_t bits = 0;
+            for (const DiffRun& r : ranges) bits += r.length;
+            if (bits > m_view->viewUnitBits()) return true;
+            statusBar()->showMessage(tr("Nothing selected: playing from the cursor"), 4000);
+            scope = VoicePanel::Scope::FromCursor;
+        }
+        ranges = scope == VoicePanel::Scope::Whole ? std::vector<DiffRun>{{0, size}} : std::vector<DiffRun>{{cursor, size - cursor}};
+        return true;
+    });
+    connect(m_voicePanel, &VoicePanel::message, this, [this](const QString& text) { statusBar()->showMessage(text, 4000); });
+    connect(m_voicePanel, &VoicePanel::playbackAt, this, [this](bool on, BitPos bit, std::uint64_t bits) {
+        m_playMarkOn = on;
+        m_playBit = bit;
+        m_playBits = bits;
+        if (on && m_source && bit < m_source->bitSize()) { // keep the played bits on screen
+            const std::uint64_t row = m_view->displayRowOf(bit);
+            const std::uint64_t visible = std::max<std::uint64_t>(1, m_view->visibleRows());
+            if (row < m_view->topRow() || row >= m_view->topRow() + visible) {
+                m_view->scrollToRow(row > visible / 4 ? row - visible / 4 : 0);
+            }
+        }
+        m_view->refreshMarks();
+    });
     connect(m_view, &BitView::topRowChanged, this, &MainWindow::updateEntropyRange);
 
     m_templatePanel = new TemplatePanel(this);
@@ -799,6 +839,9 @@ void MainWindow::createDocks() {
     m_view->setMarkProvider([this](BitPos from, BitPos to, std::vector<BitView::Mark>& out) {
         m_results->provideMarks(from, to, out, m_baseSource.get());
         m_compare->provideMarks(from, to, out);
+        if (m_playMarkOn && m_playBit < to && m_playBit + m_playBits > from) {
+            out.push_back({m_playBit, std::max<std::uint64_t>(1, m_playBits), QColor(40, 200, 90, 170), true});
+        }
         if (const EditableSource* e = currentEditable(); e && e->revision() > 0) {
             const auto& runs = e->editedRanges();
             auto it = std::lower_bound(runs.begin(), runs.end(), from,
@@ -863,6 +906,7 @@ void MainWindow::createDocks() {
             QAction* tmpl = m_templateDock->toggleViewAction();
             tmpl->setShortcut(QKeySequence(tr("Ctrl+Shift+M")));
             menu->addAction(tmpl);
+            menu->addAction(m_voiceDock->toggleViewAction());
             m_inspectorDock->toggleViewAction()->setIcon(lineIcon("inspector"));
             m_bookmarkDock->toggleViewAction()->setIcon(lineIcon("bookmark"));
             m_fieldDock->toggleViewAction()->setIcon(lineIcon("field"));
@@ -1183,6 +1227,7 @@ void MainWindow::activateDocument(int index) {
     }
     m_source = m_baseSource;
     m_view->setSource(m_source);
+    m_voicePanel->stop(); // its marks belong to the tab that was shown
     if (m_compare->active()) {
         if (d.base == m_compare->otherBase()) {
             closeCompare(); // a tab next to itself
@@ -3138,6 +3183,7 @@ void MainWindow::buildToolsMenu() {
         old->deleteLater(); // submenus are children of the menu and survive clear()
     }
     std::map<QString, std::vector<const ITool*>> byCategory;
+    byCategory[QStringLiteral("Voice")]; // the Voice Player, also without the voice plugin
     for (const auto& tool : m_tools->tools()) {
         byCategory[QString::fromStdString(tool->info().category)].push_back(tool.get());
     }
@@ -3153,6 +3199,20 @@ void MainWindow::buildToolsMenu() {
             sub->addSeparator();
             sub->addAction(m_act.at("new-tab"));
             sub->addAction(m_act.at("delete-tab"));
+        }
+        if (category == QStringLiteral("Voice")) {
+            if (!m_act.count("voice")) {
+                QAction* a = new QAction(tr("&Voice Player"), this);
+                a->setShortcut(QKeySequence(tr("Ctrl+Shift+A")));
+                a->setToolTip(tr("Play the selection as audio: linear PCM of any width, A-law or µ-law  (Ctrl+Shift+A)"));
+                connect(a, &QAction::triggered, this, [this] {
+                    m_voiceDock->show();
+                    m_voiceDock->raise();
+                });
+                m_act["voice"] = a;
+            }
+            sub->addSeparator();
+            sub->addAction(m_act["voice"]);
         }
         if (category == QStringLiteral("Frames")) {
             sub->addSeparator();

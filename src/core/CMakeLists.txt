@@ -23,6 +23,7 @@ add_library(bitdigger_core STATIC
     Analysis.h Analysis.cpp
     Compare.h Compare.cpp
     BitEdit.h BitEdit.cpp
+    Audio.h Audio.cpp
     Template.h Template.cpp
 )
 target_include_directories(bitdigger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

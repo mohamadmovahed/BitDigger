@@ -14,6 +14,8 @@
 #include "gui/IndexBase.h"
 #include "gui/Report.h"
 #include "gui/ComparePane.h"
+#include "gui/VoicePanel.h"
+#include "core/Audio.h"
 #include "gui/MainWindow.h"
 #include <QAction>
 #include <QTabBar>
@@ -34,7 +36,9 @@
 #include <QImage>
 #include <QMouseEvent>
 #include <QFile>
+#include <QFileInfo>
 #include <bit>
+#include <cmath>
 #include <random>
 #include <QSettings>
 #include <QSignalSpy>
@@ -2203,4 +2207,105 @@ TEST_CASE("Bit editing works on a copy with undo and redo", "[gui][edit]") {
     CHECK_FALSE(action("Undo Edit")->isEnabled());
     CHECK(readBits(*view->source(), 0, 24) == 0x000102);
     tabs->setCurrentIndex(1); // keep the edits; no question when the window goes away in this test
+}
+
+TEST_CASE("Voice plugin: G.711 decode, encode and WAV file", "[gui][plugins][voice]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* decode = registry.find("voice.g711.decode");
+    const ITool* encode = registry.find("voice.g711.encode");
+    const ITool* wav = registry.find("voice.wav");
+    REQUIRE(decode);
+    REQUIRE(encode);
+    REQUIRE(wav);
+    CHECK(decode->info().category == "Voice");
+
+    std::string alaw;
+    for (int c = 0; c < 256; ++c) {
+        for (int k = 7; k >= 0; --k) alaw += ((c >> k) & 1) ? '1' : '0';
+    }
+    ParamValues p;
+    p.set("law", 0);
+    const std::string pcm = runRegistryTool(*decode, *fromBits(alaw), p).first;
+    REQUIRE(pcm.size() == 256 * 16);
+    for (int c = 0; c < 256; c += 17) {
+        CHECK(static_cast<std::int16_t>(std::stoul(pcm.substr(static_cast<std::size_t>(c) * 16, 16), nullptr, 2)) ==
+              alawToLinear(static_cast<std::uint8_t>(c)));
+    }
+    // And back to the same A-law codes.
+    ParamValues e;
+    e.set("law", 0);
+    e.set("bits", 16);
+    CHECK(runRegistryTool(*encode, *fromBits(pcm), e).first == alaw);
+
+    QTemporaryDir dir;
+    ParamValues w;
+    w.setText("file", dir.filePath("a.wav").toStdString());
+    w.set("encoding", 2);
+    w.set("bits", 8);
+    w.set("channels", 1);
+    w.set("rate", 8000);
+    const auto report = runRegistryTool(*wav, *fromBits(alaw), w).second;
+    CHECK(report.find("256 frames") != std::string::npos);
+    QFile f(dir.filePath("a.wav"));
+    REQUIRE(f.open(QIODevice::ReadOnly));
+    const QByteArray bytes = f.readAll();
+    CHECK(bytes.size() == 44 + 512);
+    CHECK(bytes.left(4) == "RIFF");
+}
+
+TEST_CASE("Voice Player decodes the selection, saves WAV and shows the playing bits", "[gui][voice]") {
+    QSettings().remove("voice");
+    // µ-law in bits 8..15 of 24-bit rows (a timeslot).
+    BitWriter w;
+    for (int i = 0; i < 800; ++i) {
+        w.writeBits(0xFF, 8);
+        w.writeBits(linearToMulaw(static_cast<std::int16_t>(std::lround(8000 * std::sin(i * 0.3)))), 8);
+        w.writeBits(0x00, 8);
+    }
+    std::shared_ptr<const BitSource> src = w.finish("tdm");
+    VoicePanel panel;
+    panel.resize(600, 300);
+    std::vector<DiffRun> slot;
+    for (int i = 0; i < 800; ++i) slot.push_back({static_cast<BitPos>(i * 24 + 8), 8});
+    panel.setRangeProvider([&](VoicePanel::Scope scope, std::shared_ptr<const BitSource>& s, std::vector<DiffRun>& r) {
+        s = src;
+        r = scope == VoicePanel::Scope::Selection ? slot : std::vector<DiffRun>{{0, src->bitSize()}};
+        return true;
+    });
+    AudioFormat f;
+    f.encoding = AudioEncoding::MuLaw;
+    f.bitsPerSample = 8;
+    f.sampleRate = 8000;
+    panel.setFormat(f);
+    panel.setScope(VoicePanel::Scope::Selection);
+    REQUIRE(panel.decode());
+    REQUIRE(panel.audio().frames() == 800);
+    for (int i = 0; i < 800; i += 50) {
+        CHECK(std::abs(panel.audio().samples[static_cast<std::size_t>(i)] - 8000 * std::sin(i * 0.3)) < 400);
+    }
+    CHECK(panel.dataBitOfFrame(10) == 10 * 24 + 8);
+
+    // Other settings decode the whole rows as 16-bit little-endian stereo.
+    panel.setScope(VoicePanel::Scope::Whole);
+    f.encoding = AudioEncoding::SignedPcm;
+    f.bitsPerSample = 16;
+    f.channels = 2;
+    f.littleEndian = true;
+    panel.setFormat(f);
+    REQUIRE(panel.decode());
+    CHECK(panel.audio().channels == 2);
+    CHECK(panel.audio().frames() == 800 * 24 / 32);
+    CHECK(panel.audio().samples[0] == static_cast<std::int16_t>(0x00FF | (readBits(*src, 8, 8) << 8)) );
+
+    QTemporaryDir dir;
+    REQUIRE(panel.saveWav(dir.filePath("v.wav")));
+    CHECK(QFileInfo(dir.filePath("v.wav")).size() == 44 + 800 * 24 / 8);
+
+    // Without an audio device Play says so instead of failing; with one it plays and can stop.
+    panel.play();
+    panel.stop();
+    CHECK_FALSE(panel.playing());
+    panel.seek(100);
+    CHECK(panel.position() == 100);
 }

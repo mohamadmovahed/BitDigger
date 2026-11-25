@@ -274,6 +274,12 @@ private:
 
     ResultsPanel* m_results = nullptr;
     class ComparePane* m_compare = nullptr;
+    class VoicePanel* m_voicePanel = nullptr;
+    QDockWidget* m_voiceDock = nullptr;
+    /// Bits being played by the Voice Player (shown when "Follow in view" is on).
+    bool m_playMarkOn = false;
+    BitPos m_playBit = 0;
+    std::uint64_t m_playBits = 0;
     QThread* m_entropyThread = nullptr; ///< reads the data; edits wait for it
     QDockWidget* m_resultsDock = nullptr;
     std::shared_ptr<Task> m_task;
