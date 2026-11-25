@@ -131,6 +131,8 @@ public:
 
     /// Moves the cursor to `pos` (snapped to its unit) and scrolls it into view.
     void goTo(BitPos pos, bool extendSelection = false);
+    /// Scrolls so that a display row is the first on screen (the cursor stays).
+    void scrollToRow(std::uint64_t row) { setTopRow(row); }
 
     BitPos cursor() const { return m_cursor; }
 
@@ -197,6 +199,8 @@ signals:
     void pointerMoved(bool over, quint64 row, quint64 column, quint64 bit);
     /// The first visible row changed (scrolling).
     void topRowChanged();
+    /// Format, row width, shift, zoom or another display setting changed.
+    void viewSettingsChanged();
 
 protected:
     void paintEvent(QPaintEvent* event) override;

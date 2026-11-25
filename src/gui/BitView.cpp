@@ -146,6 +146,7 @@ template <typename Change> void BitView::relayout(Change&& change) {
     m_ruler->update();
     viewport()->update();
     emit cursorChanged();
+    emit viewSettingsChanged();
 }
 
 void BitView::setFormat(DisplayFormat format) {
@@ -540,6 +541,7 @@ void BitView::setPixelSize(int size) {
 void BitView::setOneIsWhite(bool white) {
     m_oneIsWhite = white;
     viewport()->update();
+    emit viewSettingsChanged();
 }
 
 void BitView::zoom(int steps) {
@@ -589,6 +591,7 @@ void BitView::setZoomLevel(int size) {
         f.setPointSize(size);
         setFont(f); // triggers changeEvent(FontChange)
         emit zoomChanged(size);
+        emit viewSettingsChanged();
     }
 }
 

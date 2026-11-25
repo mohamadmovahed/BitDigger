@@ -20,6 +20,7 @@
 #include "gui/IndexBase.h"
 #include "gui/Report.h"
 #include "core/Analysis.h"
+#include "gui/ComparePane.h"
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
 #include "gui/SearchDialogs.h"
@@ -29,6 +30,7 @@
 #include "gui/ToolRegistry.h"
 
 #include <QAction>
+#include <QSplitter>
 #include <QRegularExpression>
 #include <QMouseEvent>
 #include <QGridLayout>
@@ -141,7 +143,16 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     centralLayout->setContentsMargins(0, 0, 0, 0);
     centralLayout->setSpacing(0);
     centralLayout->addWidget(m_docTabs);
-    centralLayout->addWidget(m_view, 1);
+    m_compare = new ComparePane(m_view, this);
+    m_compare->hide();
+    auto* split = new QSplitter(Qt::Horizontal, central);
+    split->setObjectName("compareSplitter");
+    split->setChildrenCollapsible(false);
+    split->addWidget(m_view);
+    split->addWidget(m_compare);
+    centralLayout->addWidget(m_compare->bar());
+    m_compare->bar()->hide();
+    centralLayout->addWidget(split, 1);
     setCentralWidget(central);
     setAcceptDrops(true);
     connect(m_docTabs, &QTabBar::currentChanged, this, [this](int index) {
@@ -303,6 +314,15 @@ void MainWindow::createActions() {
     m_act["floats"]->setToolTip(tr("Find runs of consecutive float / double numbers inside a value range"));
     m_act["diff"] = search->addAction(tr("&Compare with Tab..."), QKeySequence(tr("Ctrl+Shift+D")), this,
                                       &MainWindow::compareWithTab);
+    m_act["side-by-side"] = search->addAction(tr("Compare &Side by Side..."), QKeySequence(tr("Ctrl+Alt+D")), this,
+                                              &MainWindow::compareSideBySide);
+    m_act["next-diff"] = search->addAction(tr("Next &Difference"), QKeySequence(Qt::Key_F8), this, [this] { m_compare->nextDifference(); });
+    m_act["previous-diff"] = search->addAction(tr("Previous Di&fference"), QKeySequence(Qt::SHIFT | Qt::Key_F8), this,
+                                               [this] { m_compare->previousDifference(); });
+    m_act["close-compare"] = search->addAction(tr("C&lose Side-by-Side Compare"), this, &MainWindow::closeCompare);
+    for (const char* name : {"next-diff", "previous-diff", "close-compare"}) {
+        m_act[name]->setEnabled(false);
+    }
     m_act["diff"]->setToolTip(tr("Find the bits that differ from another open tab; F3 jumps to the next difference"));
     search->addSeparator();
     m_act["next"] = search->addAction(tr("&Next Result"), QKeySequence(Qt::Key_F3), this, [this] { jumpToResult(1); });
@@ -757,7 +777,10 @@ void MainWindow::createDocks() {
     });
     m_view->setMarkProvider([this](BitPos from, BitPos to, std::vector<BitView::Mark>& out) {
         m_results->provideMarks(from, to, out, m_baseSource.get());
+        m_compare->provideMarks(from, to, out);
     });
+    connect(m_compare, &ComparePane::closeRequested, this, &MainWindow::closeCompare);
+    connect(m_compare, &ComparePane::message, this, [this](const QString& text) { statusBar()->showMessage(text, 4000); });
     connect(m_results, &ResultsPanel::marksChanged, m_view, &BitView::refreshMarks);
     connect(m_results, &ResultsPanel::hitActivated, this, [this](BitPos pos, std::uint64_t bits) {
         // Results belong to the document that was searched: switch to it first.
@@ -1120,6 +1143,13 @@ void MainWindow::activateDocument(int index) {
     }
     m_source = m_baseSource;
     m_view->setSource(m_source);
+    if (m_compare->active()) {
+        if (d.base == m_compare->otherBase()) {
+            closeCompare(); // a tab next to itself
+        } else {
+            m_compare->setPrimarySource(m_source, m_transform);
+        }
+    }
     m_restoringProject = true;
     m_bookmarks->setBookmarks(d.bookmarks);
     m_fieldPanel->setFields(d.fields);
@@ -1184,6 +1214,9 @@ void MainWindow::closeDocument(int index) {
     }
     if (index == m_current) {
         saveProject();
+    }
+    if (m_compare->active() && (index == m_current || m_docs[static_cast<std::size_t>(index)]->base == m_compare->otherBase())) {
+        closeCompare();
     }
     m_docs.erase(m_docs.begin() + index);
     {
@@ -1772,6 +1805,7 @@ void MainWindow::setTransform(BitTransform transform) {
     if (m_baseSource) {
         m_source = applyTransform(m_baseSource, m_transform);
         m_view->setSource(m_source, true);
+        m_compare->setPrimarySource(m_source, m_transform);
     }
     QStringList active;
     if (transform.lsbFirst) {
@@ -1967,17 +2001,9 @@ void MainWindow::updateEntropyRange() {
     m_entropyPanel->setVisibleRange(std::min(start, m_source->bitSize()), end);
 }
 
-void MainWindow::compareWithTab() {
-    if (!m_source || m_source->bitSize() == 0 || m_docs.size() < 2) {
-        statusBar()->showMessage(tr("Open a second tab to compare with"), 3000);
-        return;
-    }
-    if (jobRunning()) {
-        statusBar()->showMessage(tr("Another task is running; cancel it first"), 3000);
-        return;
-    }
+bool MainWindow::chooseOtherTab(const QString& title, const QString& okText, const QString& note, int& index, BitPos& skip) {
     QDialog dialog(this);
-    dialog.setWindowTitle(tr("Compare with Tab"));
+    dialog.setWindowTitle(title);
     auto* combo = new QComboBox(&dialog);
     std::vector<int> indexes;
     for (int i = 0; i < static_cast<int>(m_docs.size()); ++i) {
@@ -1988,28 +2014,52 @@ void MainWindow::compareWithTab() {
     }
     auto* offset = new QSpinBox(&dialog);
     offset->setRange(0, INT_MAX);
-    offset->setToolTip(tr("Compare bit 0 of this tab with this bit of the other tab"));
+    offset->setGroupSeparatorShown(true);
+    offset->setToolTip(tr("The other tab is read from after this many bits, so the first bit of this tab meets bit "
+                          "N + %1 of the other one").arg(indexBase()));
     auto* form = new QFormLayout;
     form->addRow(tr("Compare with:"), combo);
-    form->addRow(tr("Start in the other tab at bit:"), offset);
-    auto* note = new QLabel(tr("This tab is compared as displayed (bit order / inversion applied); the other tab as stored."), &dialog);
-    note->setWordWrap(true);
+    form->addRow(tr("Skip at the start of the other tab:"), offset);
+    offset->setSuffix(tr(" bits"));
+    auto* noteLabel = new QLabel(note, &dialog);
+    noteLabel->setWordWrap(true);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(tr("Compare"));
+    buttons->button(QDialogButtonBox::Ok)->setText(okText);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     auto* layout = new QVBoxLayout(&dialog);
     layout->addLayout(form);
-    layout->addWidget(note);
+    layout->addWidget(noteLabel);
     layout->addWidget(buttons);
     if (dialog.exec() != QDialog::Accepted || combo->currentIndex() < 0) {
+        return false;
+    }
+    index = indexes[static_cast<std::size_t>(combo->currentIndex())];
+    skip = static_cast<BitPos>(offset->value());
+    return true;
+}
+
+void MainWindow::compareWithTab() {
+    if (!m_source || m_source->bitSize() == 0 || m_docs.size() < 2) {
+        statusBar()->showMessage(tr("Open a second tab to compare with"), 3000);
         return;
     }
-    const Document& other = *m_docs[static_cast<std::size_t>(indexes[static_cast<std::size_t>(combo->currentIndex())])];
+    if (jobRunning()) {
+        statusBar()->showMessage(tr("Another task is running; cancel it first"), 3000);
+        return;
+    }
+    int index = -1;
+    BitPos skip = 0;
+    if (!chooseOtherTab(tr("Compare with Tab"), tr("Compare"),
+                        tr("This tab is compared as displayed (bit order / inversion applied); the other tab as stored."), index,
+                        skip)) {
+        return;
+    }
+    const Document& other = *m_docs[static_cast<std::size_t>(index)];
     auto set = std::make_shared<ResultSet>();
     set->type = ResultSet::Type::Diff;
     set->other = other.base;
-    set->otherOffset = static_cast<BitPos>(offset->value());
+    set->otherOffset = skip;
     set->title = tr("Diff: %1").arg(other.title);
     set->description = tr("Bits that differ from %1").arg(other.title);
     const auto otherSource = other.base;
@@ -2017,6 +2067,43 @@ void MainWindow::compareWithTab() {
     startJob(set, [set, otherSource, off](JobControl& control) {
         return diffSources(*set->source, *otherSource, off, *set->store, 10'000'000, control);
     });
+}
+
+void MainWindow::compareSideBySide() {
+    if (!m_source || m_source->bitSize() == 0 || m_docs.size() < 2) {
+        statusBar()->showMessage(tr("Open a second tab to compare with"), 3000);
+        return;
+    }
+    int index = -1;
+    BitPos skip = 0;
+    if (!chooseOtherTab(tr("Compare Side by Side"), tr("Show Side by Side"),
+                        tr("The other tab is shown on the right. Both scroll, zoom and move together, and the bits that "
+                           "differ are highlighted. Bit order and inversion apply to both."),
+                        index, skip)) {
+        return;
+    }
+    const Document& other = *m_docs[static_cast<std::size_t>(index)];
+    if (skip >= other.base->bitSize()) {
+        statusBar()->showMessage(tr("The other tab has only %L1 bits").arg(other.base->bitSize()), 4000);
+        return;
+    }
+    m_compare->start(m_source, other.base, skip, m_transform, other.title);
+    for (const char* name : {"next-diff", "previous-diff", "close-compare"}) {
+        m_act[name]->setEnabled(true);
+    }
+    statusBar()->showMessage(m_compare->differences() == 0 && m_source->bitSize() == other.base->bitSize() - skip
+                                 ? tr("The two tabs are identical")
+                                 : tr("F8 / Shift+F8 jump to the next / previous difference"),
+                             5000);
+}
+
+void MainWindow::closeCompare() {
+    m_compare->stop();
+    for (const char* name : {"next-diff", "previous-diff", "close-compare"}) {
+        m_act[name]->setEnabled(false);
+    }
+    m_view->refreshMarks();
+    m_view->setFocus();
 }
 
 void MainWindow::updatePacketPanel() {

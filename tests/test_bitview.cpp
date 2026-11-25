@@ -13,8 +13,10 @@
 #include "gui/SelectionPanel.h"
 #include "gui/IndexBase.h"
 #include "gui/Report.h"
+#include "gui/ComparePane.h"
 #include "gui/Theme.h"
 #include <QCheckBox>
+#include <QHBoxLayout>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QTableView>
@@ -2055,4 +2057,82 @@ TEST_CASE("Findings report as HTML and CSV", "[gui][report]") {
     CHECK(lines[0] == "section,name,bit,byte,length,value,note");
     CHECK(lines[2] == "bookmark,sync <ASM>,17,0x2,32,0x1ACFFC1D,\"first marker, \"\"good\"\"\"");
     CHECK(lines[3].startsWith("field,counter,33,,8,Unsigned: 0 1 2,"));
+}
+
+TEST_CASE("Side-by-side compare scrolls together and steps through differences", "[gui][compare]") {
+    // b = a with bits 4000..4009 and 20000 flipped, read from byte 2 on (skip 16 bits).
+    std::vector<std::uint8_t> bytesA(8192), bytesB(8194);
+    for (std::size_t i = 0; i < bytesA.size(); ++i) bytesA[i] = static_cast<std::uint8_t>(i * 13 + 7);
+    std::copy(bytesA.begin(), bytesA.end(), bytesB.begin() + 2);
+    auto flip = [&](BitPos p) { bytesB[2 + p / 8] ^= static_cast<std::uint8_t>(0x80u >> (p % 8)); };
+    for (BitPos p = 4000; p < 4010; ++p) flip(p);
+    flip(20000);
+    auto a = std::make_shared<MemorySource>(bytesA);
+    auto b = std::make_shared<MemorySource>(bytesB);
+
+    QWidget host;
+    host.resize(1200, 500);
+    auto* layout = new QHBoxLayout(&host);
+    auto* view = new BitView(&host);
+    auto* pane = new ComparePane(view, &host);
+    layout->addWidget(view);
+    layout->addWidget(pane);
+    view->setSource(a);
+    view->setRowBits(64);
+    host.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&host));
+
+    pane->start(a, b, 16, {}, "other");
+    REQUIRE(pane->active());
+    CHECK(pane->differences() == 11);
+    CHECK(pane->view()->rowBits() == 64);
+    CHECK(pane->view()->source()->bitSize() == a->bitSize());
+
+    // Display settings and scrolling follow the main view, and the other way round.
+    view->setRowBits(100);
+    CHECK(pane->view()->rowBits() == 100);
+    view->setFormat(DisplayFormat::Hex);
+    CHECK(pane->view()->format() == DisplayFormat::Hex);
+    view->setFormat(DisplayFormat::Binary);
+    view->scrollToRow(50);
+    CHECK(pane->view()->topRow() == 50);
+    pane->view()->scrollToRow(70);
+    CHECK(view->topRow() == 70);
+    view->zoom(2);
+    CHECK(pane->view()->font().pointSize() == view->font().pointSize());
+
+    // Marks on both sides.
+    std::vector<BitView::Mark> marks;
+    pane->provideMarks(3900, 4100, marks);
+    REQUIRE(marks.size() == 1);
+    CHECK(marks[0].start == 4000);
+    CHECK(marks[0].length == 10);
+
+    // Next / previous difference select whole runs, and the right side follows.
+    view->goTo(0);
+    REQUIRE(pane->nextDifference());
+    CHECK(view->selectionStart() == 4000);
+    CHECK(view->selectionEnd() == 4010);
+    CHECK(pane->view()->selectionStart() == 4000);
+    REQUIRE(pane->nextDifference());
+    CHECK(view->selectionStart() == 20000);
+    CHECK(view->selectionEnd() == 20001);
+    CHECK_FALSE(pane->nextDifference());
+    REQUIRE(pane->previousDifference());
+    CHECK(view->selectionStart() == 4000);
+    CHECK_FALSE(pane->previousDifference());
+
+    // Bit order applies to both: the same differences remain.
+    pane->setPrimarySource(applyTransform(a, {true, false}), {true, false});
+    CHECK(pane->differences() == 11);
+
+    // Clicking in the right view moves the main cursor.
+    pane->view()->goTo(12345);
+    CHECK(view->cursor() == 12345);
+
+    pane->stop();
+    CHECK_FALSE(pane->active());
+    marks.clear();
+    pane->provideMarks(0, 30000, marks);
+    CHECK(marks.empty());
 }

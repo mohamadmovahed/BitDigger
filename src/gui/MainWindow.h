@@ -132,6 +132,11 @@ private:
     void addField(std::uint64_t offset, std::uint64_t length, const QString& name = {});
     void columnStatistics();
     void compareWithTab();
+    /// Shows another tab next to this one; both scroll together and differing bits are highlighted.
+    void compareSideBySide();
+    void closeCompare();
+    /// Asks for another tab and a number of its bits to skip; false when cancelled.
+    bool chooseOtherTab(const QString& title, const QString& okText, const QString& note, int& index, BitPos& skip);
     QString selectionDescription() const;
     void deleteSelectionToNewTab();
     void exportReport();
@@ -244,6 +249,7 @@ private:
     bool m_restoringProject = false;
 
     ResultsPanel* m_results = nullptr;
+    class ComparePane* m_compare = nullptr;
     QDockWidget* m_resultsDock = nullptr;
     std::shared_ptr<Task> m_task;
     std::vector<std::unique_ptr<Document>> m_docs;

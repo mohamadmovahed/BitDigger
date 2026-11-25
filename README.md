@@ -129,6 +129,11 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - **Compare with Tab** (Search → Compare with Tab, Ctrl+Shift+D): finds every run of differing bits against
   another open tab (optionally starting at a bit offset there); the differences are search results, so F3 /
   Shift+F3 step through them and both values are listed.
+- **Compare Side by Side** (Search → Compare Side by Side, Ctrl+Alt+D): shows another tab to the right of this
+  one, optionally skipping bits at its start. The two views scroll, zoom and move the cursor together, display
+  settings (format, columns, shift, bit order, inversion) apply to both, and the differing bits are highlighted
+  in both. The bar above them counts the differing bits; F8 / Shift+F8 (or Next / Previous) select the next /
+  previous run of differences. Close it with the ✕ in the bar.
 - **Bit-Pattern Histogram** (Tools → Analysis): counts every n-bit value (1–16 bits, non-overlapping or sliding,
   optionally per row) and reports entropy, a chi-square test against uniform random data and a runs test.
 - **Recipes** (Tools → Recipes): every tab made by a tool remembers the chain of tools and settings that made it.

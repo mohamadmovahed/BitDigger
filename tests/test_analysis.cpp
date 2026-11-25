@@ -62,3 +62,55 @@ TEST_CASE("Diff finds runs of differing bits across chunks", "[analysis]") {
     REQUIRE(s2.size() == 1);
     CHECK(s2.at(0).flags == HitOnlyHere);
 }
+
+#include "core/Compare.h"
+
+TEST_CASE("Side-by-side compare helpers") {
+    using namespace bd;
+    // 200 bytes of a pattern; b differs at bits 5, 100..169 and is 8 bits shorter.
+    std::vector<std::uint8_t> bytesA(200);
+    for (std::size_t i = 0; i < bytesA.size(); ++i) bytesA[i] = static_cast<std::uint8_t>(i * 37 + 11);
+    std::vector<std::uint8_t> bytesB(bytesA.begin(), bytesA.end() - 1);
+    auto flip = [&](BitPos p) { bytesB[p / 8] ^= static_cast<std::uint8_t>(0x80u >> (p % 8)); };
+    flip(5);
+    for (BitPos p = 100; p < 170; ++p) flip(p);
+    const MemorySource a(bytesA), b(bytesB);
+
+    std::vector<DiffRun> runs;
+    differenceRuns(a, b, 0, a.bitSize(), runs);
+    REQUIRE(runs == std::vector<DiffRun>{{5, 1}, {100, 70}, {1592, 8}});
+    runs.clear();
+    differenceRuns(a, b, 120, 130, runs); // clipped to the range
+    CHECK(runs == std::vector<DiffRun>{{120, 10}});
+    runs.clear();
+    differenceRuns(a, b, 6, 100, runs);
+    CHECK(runs.empty());
+
+    CHECK(nextDifference(a, b, 0) == BitPos{5});
+    CHECK(nextDifference(a, b, 6) == BitPos{100});
+    CHECK(nextDifference(a, b, 170) == BitPos{1592});
+    CHECK_FALSE(nextDifference(a, b, 1600).has_value());
+    CHECK(previousDifference(a, b, 1600) == BitPos{1599});
+    CHECK(previousDifference(a, b, 1592) == BitPos{169});
+    CHECK(previousDifference(a, b, 100) == BitPos{5});
+    CHECK_FALSE(previousDifference(a, b, 5).has_value());
+    CHECK(differenceRunStart(a, b, 169) == 100);
+    CHECK(differenceRunStart(a, b, 100) == 100);
+    CHECK(differenceRunStart(a, b, 5) == 5);
+    CHECK(differenceRunEnd(a, b, 100) == 170);
+    CHECK(differenceRunEnd(a, b, 120) == 170);
+    CHECK(differenceRunEnd(a, b, 50) == 50);
+    CHECK(differenceRunEnd(a, b, 1595) == 1600);
+    CHECK(countDifferences(a, b) == 1 + 70 + 8);
+    CHECK(countDifferences(a, a) == 0);
+
+    // Slices: byte-aligned shares the data, other offsets copy it.
+    auto shared = std::make_shared<MemorySource>(bytesA);
+    auto s16 = sliceSource(shared, 16);
+    CHECK(s16->bitSize() == a.bitSize() - 16);
+    CHECK(s16->data() == shared->data() + 2);
+    auto s3 = sliceSource(shared, 3);
+    REQUIRE(s3->bitSize() == a.bitSize() - 3);
+    for (BitPos p = 0; p < s3->bitSize(); p += 7) CHECK(readBit(*s3, p) == readBit(a, p + 3));
+    CHECK(sliceSource(shared, 0) == shared);
+}
