@@ -215,7 +215,9 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   keeps its length. `Ctrl+L` jumps to the panel. The Inspector shows the selected range.
   **Multiple selections:** hold Ctrl while dragging (in the data, on the ruler or the gutter) to add a selection
   instead of replacing it; a plain click starts over. Copy, Copy to New Tab, Delete to New Tab, Add Field and
-  Sort Rows use all of them.
+  Sort Rows use all of them. **Clear Selection** (toolbar, Edit menu, `Esc`) drops every selection and leaves
+  only the cursor. Choosing a selection tool while the Hand or Zoom tool is active switches back to the Select
+  pointer.
 - **Copy to New Tab** (`Ctrl+Shift+N`, Tools → Bits, right-click): opens the selected bits as a new document; a
   column block keeps its shape (its width becomes the new row width). All copy formats follow the selection mode.
 - **Delete Selection to New Tab** (`Ctrl+Shift+Del`, Tools → Bits, right-click): a new tab with the data without
@@ -229,7 +231,8 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - Recent files, drag and drop.
 - **Zoom** toward the mouse: `Ctrl`+wheel and `Ctrl+=` / `Ctrl+-` keep the bits under the mouse pointer in place.
   The **Zoom tool** (toolbar magnifier, `Z`): drag a rectangle and that area fills the view; click to zoom in at
-  a point, Alt+click or right-click to zoom out.
+  a point, Alt+click or right-click to zoom out. In Image view, zoomed to 6 pixels per bit or more, lines mark
+  where every byte of the file starts (View → Show Byte Boundaries When Zoomed In).
 
 ## Building
 

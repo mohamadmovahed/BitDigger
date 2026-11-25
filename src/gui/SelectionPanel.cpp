@@ -209,6 +209,21 @@ void SelectionPanel::refresh() {
     const QLocale loc;
     const BitSelection sel = m_view->selection();
     const std::uint64_t rowBits = m_view->rowBits();
+    // Cleared (only the cursor) while a row / column tool is active: nothing to show.
+    if ((tool != BitView::SelectTool::Stream && sel.mode == SelectionMode::Linear) ||
+        (tool == BitView::SelectTool::Stream && !m_view->isRealSelection(sel))) {
+        // The limits start at the cursor, so typing a length (or end) selects from there.
+        const BitPos c = m_view->cursor();
+        const RowGeometry& g = m_view->geometry();
+        const std::uint64_t k = streamScale();
+        setRange(m_stream, c / k, c / k);
+        const std::uint64_t row = g.rowOf(c);
+        setRange(m_rows, row, row);
+        const std::uint64_t col = c >= g.shift ? (c - g.shift) % g.rowBits : 0;
+        setRange(m_columns, col, col);
+        m_summary->setText(tr("No selection: the limits start at the cursor."));
+        return;
+    }
     switch (sel.mode) {
     case SelectionMode::Linear: {
         const std::uint64_t k = streamScale();

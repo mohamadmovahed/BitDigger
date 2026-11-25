@@ -473,6 +473,7 @@ void BitView::setMarkProvider(MarkProvider provider) {
 }
 
 void BitView::selectRange(BitPos start, std::uint64_t length) {
+    m_cleared = false;
     if (rowCount() == 0) {
         return;
     }
@@ -752,6 +753,12 @@ BitSelection BitView::selection() const {
     if (rowCount() == 0) {
         return sel;
     }
+    if (m_cleared) { // only the cursor
+        sel.mode = SelectionMode::Linear;
+        sel.start = m_cursor;
+        sel.end = m_cursor + unitLength(m_cursor);
+        return sel;
+    }
     if (m_selectionMode == SelectionMode::Linear) {
         sel.start = std::min(m_cursor, m_anchor);
         const BitPos last = std::max(m_cursor, m_anchor);
@@ -801,6 +808,54 @@ void BitView::keepSelection() {
     }
 }
 
+void BitView::clearSelection() {
+    m_extra.clear();
+    m_anchor = m_cursor;
+    m_cleared = true;
+    viewport()->update();
+    m_ruler->update();
+    emit cursorChanged();
+}
+
+void BitView::setByteBoundaries(int minPixel) {
+    m_byteBoundaryPixel = std::max(0, minPixel);
+    viewport()->update();
+}
+
+void BitView::paintByteBoundaries(QPainter& p, std::uint64_t firstCol, std::uint64_t lastCol) {
+    const unsigned ub = viewUnitBits();
+    if (m_byteBoundaryPixel == 0 || m_pixelSize < m_byteBoundaryPixel || ub >= 8 || !m_source) {
+        return;
+    }
+    const RowLayout lay = layout();
+    const std::uint64_t units = lay.unitsPerRow();
+    if (firstCol >= units) {
+        return;
+    }
+    const std::uint64_t uB = std::min(lastCol, units - 1);
+    const qreal xData = gutterWidth() + kPad - horizontalScrollBar()->value();
+    // Visible on black and white pixels alike: the accent colour, wider at large zoom.
+    QColor color = accentColor();
+    color.setAlpha(210);
+    p.setPen(QPen(color, m_pixelSize >= 16 ? 2 : 1));
+    const std::uint64_t last = std::min(m_topRow + visibleRows() + 1, rowCount());
+    for (std::uint64_t row = m_topRow; row < last; ++row) {
+        const BitPos rs = rowStartOf(row);
+        const std::uint64_t bits = rowBitsOf(row);
+        const qreal y0 = static_cast<qreal>(row - m_topRow) * m_lineHeight;
+        for (std::uint64_t u = firstCol; u <= uB && u * ub < bits; ++u) {
+            const BitPos b = rs + u * ub;
+            // A byte starts in this pixel: mark its left edge (pixels of several bits: where the byte starts).
+            const std::uint64_t into = b % 8;
+            if (into != 0 && into + ub <= 8) {
+                continue;
+            }
+            const qreal x = xData + columnX(u) + (into == 0 ? 0.0 : static_cast<qreal>(8 - into) / ub * m_charWidth);
+            p.drawLine(QPointF(x, y0), QPointF(x, y0 + m_lineHeight - 0.5));
+        }
+    }
+}
+
 void BitView::clearExtraSelections() {
     if (m_extra.empty()) {
         return;
@@ -841,6 +896,7 @@ void BitView::setSelectTool(SelectTool tool) {
     }
     m_selectionMode = mode;
     m_wholeColumns = whole;
+    m_cleared = false;
     viewport()->update();
     m_ruler->update();
     emit selectionModeChanged(mode);
@@ -848,6 +904,7 @@ void BitView::setSelectTool(SelectTool tool) {
 }
 
 void BitView::selectWholeColumns(std::uint64_t column, std::uint64_t bits) {
+    m_cleared = false;
     if (rowCount() == 0 || bits == 0) {
         return;
     }
@@ -869,6 +926,7 @@ void BitView::selectWholeColumns(std::uint64_t column, std::uint64_t bits) {
 }
 
 void BitView::selectRows(std::uint64_t firstRow, std::uint64_t lastRow) {
+    m_cleared = false;
     if (rowCount() == 0) {
         return;
     }
@@ -886,6 +944,7 @@ void BitView::selectRows(std::uint64_t firstRow, std::uint64_t lastRow) {
 
 void BitView::selectColumns(std::uint64_t firstRow, std::uint64_t lastRow, std::uint64_t column, std::uint64_t bits,
                             bool scroll) {
+    m_cleared = false;
     if (rowCount() == 0 || bits == 0) {
         return;
     }
@@ -1074,6 +1133,7 @@ void BitView::goTo(BitPos pos, bool extendSelection) {
 }
 
 void BitView::moveCursor(BitPos pos, bool extend) {
+    m_cleared = false;
     m_cursor = pos;
     if (!extend) {
         m_anchor = pos;
@@ -1408,6 +1468,7 @@ void BitView::paintEvent(QPaintEvent*) {
         // Neutral blue-gray where there are no bits, so empty space never looks like 0 or 1 bits.
         p.fillRect(QRect(gw, 0, avail, area.height()), imageBackground());
         paintImageRows(p, firstCol, lastCol);
+        paintByteBoundaries(p, firstCol, lastCol);
         paintFields(p, true);
         paintSelection(p, true);
     } else {

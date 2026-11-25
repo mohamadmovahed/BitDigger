@@ -12,6 +12,7 @@
 #include "gui/SelectRangeDialog.h"
 #include "gui/SelectionPanel.h"
 #include "gui/IndexBase.h"
+#include "gui/Theme.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLineEdit>
@@ -1910,4 +1911,66 @@ TEST_CASE("Zoom keeps the point under the mouse; the Zoom tool zooms into a drag
         const int out = format == DisplayFormat::Image ? view.pixelSize() : view.font().pointSize();
         CHECK(out < level);
     }
+}
+
+TEST_CASE("Clear Selection leaves only the cursor, with any tool", "[gui][selection]") {
+    BitView view;
+    view.resize(800, 300);
+    view.setSource(pattern(64));
+    view.setFormat(DisplayFormat::Binary);
+    view.setRowBits(32);
+    SelectionPanel panel(&view);
+    QObject::connect(&view, &BitView::cursorChanged, &panel, &SelectionPanel::refresh);
+    view.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&view));
+    view.selectRows(2, 4);
+    view.keepSelection();
+    view.selectRows(6, 6);
+    REQUIRE(view.selections().size() == 2);
+    view.clearSelection();
+    CHECK(view.selections().size() == 1);
+    CHECK_FALSE(view.isRealSelection(view.selection()));
+    CHECK(view.selectTool() == BitView::SelectTool::Rows); // the tool stays
+    CHECK(panel.findChild<QLineEdit*>("rowsStart")->text().toULongLong() == shownIndex(view.geometry().rowOf(view.cursor())));
+    // Selecting again works as before.
+    view.selectRows(1, 3);
+    CHECK(view.selection().mode == SelectionMode::Rows);
+    CHECK(view.selection().lastRow == 3);
+    // Whole columns too.
+    view.selectWholeColumns(8, 8);
+    view.clearSelection();
+    CHECK_FALSE(view.isRealSelection(view.selection()));
+}
+
+TEST_CASE("Byte boundaries show in Image view when zoomed in", "[gui][zoom]") {
+    BitView view;
+    view.resize(600, 300);
+    view.setSource(std::make_shared<MemorySource>(std::vector<std::uint8_t>(4096, 0x00), "zeros"));
+    view.setFormat(DisplayFormat::Image);
+    view.setRowBits(64);
+    view.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&view));
+    const QColor accent = accentColor();
+    auto accentPixels = [&] {
+        const QImage img = view.viewport()->grab().toImage();
+        int n = 0;
+        for (int y = 0; y < img.height(); y += 2) {
+            for (int x = 0; x < img.width(); ++x) {
+                const QColor c = img.pixelColor(x, y);
+                if (std::abs(c.red() - accent.red()) < 40 && std::abs(c.green() - accent.green()) < 40 &&
+                    std::abs(c.blue() - accent.blue()) < 40) {
+                    ++n;
+                }
+            }
+        }
+        return n;
+    };
+    view.setByteBoundaries(6);
+    view.setPixelSize(2);
+    const int small = accentPixels();
+    view.setPixelSize(12);
+    const int big = accentPixels();
+    CHECK(big > small + 100); // lines at every byte start
+    view.setByteBoundaries(0);
+    CHECK(accentPixels() < big / 4);
 }

@@ -146,6 +146,13 @@ public:
     std::vector<BitSelection> selections() const;
     std::size_t extraSelectionCount() const { return m_extra.size(); }
     void clearExtraSelections();
+    /// Drops every selection (also the ones kept with Ctrl): only the cursor remains. The next click or cursor
+    /// move selects again with the current tool.
+    void clearSelection();
+    /// Lines at the start of every byte of the file in Image view when the pixels are at least `minPixel`
+    /// screen pixels wide (0 = never).
+    void setByteBoundaries(int minPixel);
+    int byteBoundaries() const { return m_byteBoundaryPixel; }
     /// Keeps the current selection (as Ctrl does) so the next one is added to it.
     void keepSelection();
     /// False for a cursor-only Stream selection (one unit).
@@ -308,6 +315,9 @@ private:
     std::shared_ptr<const FrameOrder> m_order;
     SelectionMode m_selectionMode = SelectionMode::Linear;
     bool m_wholeColumns = false; ///< Columns tool: the block covers every row
+    bool m_cleared = false;      ///< Clear Selection: only the cursor, whatever the tool
+    int m_byteBoundaryPixel = 6; ///< draw byte boundaries from this pixel size on (0 = off)
+    void paintByteBoundaries(QPainter& p, std::uint64_t firstCol, std::uint64_t lastCol);
     std::vector<BitSelection> m_extra; ///< selections kept with Ctrl
     std::vector<FieldMark> m_fields;
     enum class RulerDrag { None, Create, Resize, Select };

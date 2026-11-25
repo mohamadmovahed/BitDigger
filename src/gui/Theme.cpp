@@ -411,6 +411,13 @@ private:
             p.setPen(QPen(color, 0.8));
             p.drawLine(QPointF(4, 9.5), QPointF(20, 9.5));
             p.drawLine(QPointF(4, 14.5), QPointF(20, 14.5));
+        } else if (n == "clear-selection") {
+            // A selection box with a cross: clear the selection.
+            QColor fill = color;
+            fill.setAlpha(90);
+            p.fillRect(QRectF(4, 7, 13, 10), fill);
+            p.drawLine(QPointF(14, 11), QPointF(21, 18));
+            p.drawLine(QPointF(21, 11), QPointF(14, 18));
         } else if (n == "sel-range") {
             p.drawPolyline(QPolygonF({{8, 4}, {5, 4}, {5, 20}, {8, 20}}));
             p.drawPolyline(QPolygonF({{16, 4}, {19, 4}, {19, 20}, {16, 20}}));

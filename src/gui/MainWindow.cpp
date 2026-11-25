@@ -236,6 +236,9 @@ void MainWindow::createActions() {
     for (const auto& [name, tool, label, tip] : selItems) {
         QAction* a = selMenu->addAction(label, QKeySequence(QString::number(key++)), this, [this, tool = tool] {
             m_view->setSelectTool(tool);
+            // Choosing how to select means selecting: leave the Hand or Zoom tool.
+            m_view->setInteraction(BitView::Interaction::Select);
+            m_act.at("select")->setChecked(true);
             if (m_selectionDock) {
                 m_selectionDock->show();
             }
@@ -259,6 +262,9 @@ void MainWindow::createActions() {
         m_selectionPanel->focusFirst();
     });
     m_act["sel-range"]->setToolTip(tr("Type the start, end and length of the selection in the Selection panel  (Ctrl+L)"));
+    m_act["clear-selection"] = edit->addAction(tr("C&lear Selection"), QKeySequence(Qt::Key_Escape), this,
+                                               [this] { m_view->clearSelection(); });
+    m_act["clear-selection"]->setToolTip(tr("Clear the selection, including the ones kept with Ctrl  (Esc)"));
     m_act["select"]->setChecked(true);
     m_act["select"]->setToolTip(tr("Select tool: drag to select bits  (V)"));
     m_act["hand"]->setToolTip(tr("Hand tool: drag to move the view  (H)\nTip: hold Space or drag with the middle button "
@@ -386,6 +392,15 @@ void MainWindow::createActions() {
         updatePacketPanel();
     });
 
+    QAction* bytes = view->addAction(tr("Show &Byte Boundaries When Zoomed In"));
+    bytes->setCheckable(true);
+    bytes->setChecked(QSettings().value("view/byteBoundaries", true).toBool());
+    bytes->setToolTip(tr("Image view: lines where every byte of the file starts, from 6-pixel zoom on"));
+    m_view->setByteBoundaries(bytes->isChecked() ? 6 : 0);
+    connect(bytes, &QAction::toggled, this, [this](bool on) {
+        QSettings().setValue("view/byteBoundaries", on);
+        m_view->setByteBoundaries(on ? 6 : 0);
+    });
     view->addSeparator();
     m_lsbFirstAction = view->addAction(tr("&LSB First in Each Byte"));
     m_lsbFirstAction->setCheckable(true);
@@ -459,6 +474,7 @@ void MainWindow::createToolBar() {
     main->addAction(m_act.at("sel-columns"));
     main->addAction(m_act.at("sel-box"));
     add("sel-range");
+    add("clear-selection");
     main->addSeparator();
     // Copy with a dropdown of formats
     auto* copyButton = new QToolButton(main);
