@@ -28,6 +28,7 @@
 #include "gui/ToolRegistry.h"
 
 #include <QAction>
+#include <QMouseEvent>
 #include <QGridLayout>
 #include <tuple>
 #include <QRadioButton>
@@ -127,6 +128,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     m_view = new BitView(this);
     m_docTabs = new QTabBar(this);
+    m_docTabs->setObjectName("documentTabs");
     m_docTabs->setTabsClosable(true);
     m_docTabs->setDocumentMode(true);
     m_docTabs->setExpanding(false);
@@ -148,6 +150,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         }
     });
     connect(m_docTabs, &QTabBar::tabCloseRequested, this, &MainWindow::closeDocument);
+    m_docTabs->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_docTabs, &QTabBar::customContextMenuRequested, this, [this](const QPoint& pos) {
+        const int index = m_docTabs->tabAt(pos);
+        if (index >= 0) {
+            showTabMenu(index, m_docTabs->mapToGlobal(pos));
+        }
+    });
+    m_docTabs->installEventFilter(this); // middle-click closes a tab
 
     m_tools = std::make_unique<ToolRegistry>();
     m_tools->loadPlugins(ToolRegistry::defaultPluginFolders());
@@ -1122,6 +1132,47 @@ void MainWindow::activateDocument(int index) {
     syncSpinBoxes(); // the row count needs the document's data
 }
 
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == m_docTabs && event->type() == QEvent::MouseButtonRelease) {
+        auto* e = static_cast<QMouseEvent*>(event);
+        if (e->button() == Qt::MiddleButton) {
+            const int index = m_docTabs->tabAt(e->position().toPoint());
+            if (index >= 0) {
+                closeDocument(index);
+                return true;
+            }
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::showTabMenu(int index, const QPoint& globalPos) {
+    const int count = static_cast<int>(m_docs.size());
+    QMenu menu(this);
+    menu.addAction(tr("&Close"), this, [this, index] { closeDocument(index); });
+    menu.addAction(tr("Close &Others"), this, [this, index] { closeTabs(index, [index](int i) { return i != index; }); })
+        ->setEnabled(count > 1);
+    menu.addAction(tr("Close Tabs to the &Right"), this, [this, index] { closeTabs(index, [index](int i) { return i > index; }); })
+        ->setEnabled(index < count - 1);
+    menu.addAction(tr("Close Tabs to the &Left"), this, [this, index] { closeTabs(index, [index](int i) { return i < index; }); })
+        ->setEnabled(index > 0);
+    menu.addSeparator();
+    menu.addAction(tr("Close &All"), this, [this] { closeTabs(-1, [](int) { return true; }); });
+    menu.exec(globalPos);
+}
+
+void MainWindow::closeTabs(int keep, const std::function<bool(int)>& close) {
+    // Show the kept tab first when the current one is going away, so no other document is shown on the way.
+    if (keep >= 0 && keep != m_current && close(m_current)) {
+        m_docTabs->setCurrentIndex(keep);
+    }
+    for (int i = static_cast<int>(m_docs.size()) - 1; i >= 0; --i) { // from the end: indexes stay valid
+        if (close(i)) {
+            closeDocument(i);
+        }
+    }
+}
+
 void MainWindow::closeDocument(int index) {
     if (index < 0 || index >= static_cast<int>(m_docs.size())) {
         return;
@@ -1364,13 +1415,13 @@ void MainWindow::selectionToNewTab() {
     QString what;
     switch (sel.mode) {
     case SelectionMode::Linear:
-        what = tr("bits %L1–%L2").arg(sel.start).arg(sel.end - 1);
+        what = tr("bits %L1–%L2").arg(shownIndex(sel.start)).arg(shownIndex(sel.end - 1));
         break;
     case SelectionMode::Rows:
-        what = tr("rows %L1–%L2").arg(sel.firstRow).arg(sel.lastRow);
+        what = tr("rows %L1–%L2").arg(shownIndex(sel.firstRow)).arg(shownIndex(sel.lastRow));
         break;
     case SelectionMode::Columns:
-        what = tr("rows %L1–%L2, bits %L3–%L4").arg(sel.firstRow).arg(sel.lastRow).arg(sel.column).arg(sel.column + sel.columnBits - 1);
+        what = tr("rows %L1–%L2, bits %L3–%L4").arg(shownIndex(sel.firstRow)).arg(shownIndex(sel.lastRow)).arg(shownIndex(sel.column)).arg(shownIndex(sel.column + sel.columnBits - 1));
         break;
     }
     if (sels.size() > 1) {
@@ -1465,15 +1516,15 @@ void MainWindow::deleteSelectionToNewTab() {
     bool narrower = false;
     switch (sel.mode) {
     case SelectionMode::Linear:
-        what = tr("bits %L1–%L2").arg(sel.start).arg(sel.end - 1);
+        what = tr("bits %L1–%L2").arg(shownIndex(sel.start)).arg(shownIndex(sel.end - 1));
         break;
     case SelectionMode::Rows:
-        what = tr("rows %L1–%L2").arg(sel.firstRow).arg(sel.lastRow);
+        what = tr("rows %L1–%L2").arg(shownIndex(sel.firstRow)).arg(shownIndex(sel.lastRow));
         break;
     case SelectionMode::Columns:
         narrower = sel.firstRow == 0 && sel.lastRow + 1 >= geometry.rowCount();
-        what = narrower ? tr("bits %L1–%L2 of every row").arg(sel.column).arg(sel.column + sel.columnBits - 1)
-                        : tr("rows %L1–%L2, bits %L3–%L4").arg(sel.firstRow).arg(sel.lastRow).arg(sel.column).arg(sel.column + sel.columnBits - 1);
+        what = narrower ? tr("bits %L1–%L2 of every row").arg(shownIndex(sel.column)).arg(shownIndex(sel.column + sel.columnBits - 1))
+                        : tr("rows %L1–%L2, bits %L3–%L4").arg(shownIndex(sel.firstRow)).arg(shownIndex(sel.lastRow)).arg(shownIndex(sel.column)).arg(shownIndex(sel.column + sel.columnBits - 1));
         break;
     }
     // Several selections: narrower rows when all of them are whole columns (their union is removed).

@@ -231,7 +231,8 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   Base64, the cursor offset, or the view as an image.
 - **Hand tool** (`H`, toolbar): drag to move the view like a map, with a short glide on release. `V` returns to
   the select tool; holding `Space` or dragging with the middle mouse button moves the view with any tool.
-- Recent files, drag and drop.
+- Recent files, drag and drop. Right-click a tab to close it, the other tabs, the tabs to its right or left, or
+  all tabs; middle-click closes a tab.
 - **Zoom** toward the mouse: `Ctrl`+wheel and `Ctrl+=` / `Ctrl+-` keep the bits under the mouse pointer in place.
   The **Zoom tool** (toolbar magnifier, `Z`): drag a rectangle and that area fills the view; click to zoom in at
   a point, Alt+click or right-click to zoom out. In Image view, zoomed to 6 pixels per bit or more, lines mark

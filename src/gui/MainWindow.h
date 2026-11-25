@@ -62,6 +62,7 @@ protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     struct FormatSettings {
@@ -163,6 +164,10 @@ private:
     void activateDocument(int index);
     int addDocument(std::unique_ptr<Document> doc);
     void closeDocument(int index);
+    /// Right-click menu of a tab: close it, the others, those to the right / left, or all.
+    void showTabMenu(int index, const QPoint& globalPos);
+    /// Closes the tabs whose index `close(i)` is true; `keep` is shown afterwards (when it stays open).
+    void closeTabs(int keep, const std::function<bool(int)>& close);
     void addDerivedDocument(std::shared_ptr<const BitSource> bits, const QString& title, const QString& origin,
                             const QJsonArray& recipe = {});
     void saveRecipeOfTab();
