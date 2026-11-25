@@ -222,7 +222,10 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   column block keeps its shape (its width becomes the new row width). All copy formats follow the selection mode.
 - **Delete Selection to New Tab** (`Ctrl+Shift+Del`, Tools → Bits, right-click): a new tab with the data without
   the selected bits, rows or columns (deleting whole columns makes the rows narrower). The file is not changed.
-- Click the gutter to select a row; the status bar shows the selection size and value.
+- Click the gutter to select a row; the status bar shows the selection size and value, and the row, column and
+  bit under the mouse pointer as it moves over the data.
+- **Columns** (toolbar): the number of bits in each row (the frame width); next to it, what that is in the
+  current format and the total number of rows.
 - Go to offset (`Ctrl+G`): decimal, hex (`0x400`, `400h`) and byte.bit (`0x400.3`).
 - **Copy** (`Ctrl+C`, toolbar button with a dropdown, right-click menu): as shown, binary, hex bytes, C array,
   Base64, the cursor offset, or the view as an image.

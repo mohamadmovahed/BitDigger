@@ -117,6 +117,9 @@ public:
     void zoomToRect(const QRect& rect);
     /// The bit shown at a point of the viewport.
     BitPos bitAt(const QPoint& viewportPos) const;
+    /// The displayed row, the bit inside the row and the bit of the data under a point; false when the point
+    /// is not over data (gutter, past the end of a row or below the last row).
+    bool dataAt(const QPoint& viewportPos, std::uint64_t& row, std::uint64_t& column, BitPos& bit) const;
 
     /// What a left-button drag does: select bits, or move the view like grabbing a map (hand tool).
     /// Holding Space or dragging with the middle button always moves the view.
@@ -190,6 +193,8 @@ signals:
     void fieldResized(int index, std::uint64_t offset, std::uint64_t length);
     void fieldClicked(int index);
     void contextMenuRequested(const QPoint& globalPos);
+    /// The mouse pointer moved over data (`over`), or left it.
+    void pointerMoved(bool over, quint64 row, quint64 column, quint64 bit);
     /// The first visible row changed (scrolling).
     void topRowChanged();
 
@@ -204,6 +209,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
+    bool viewportEvent(QEvent* event) override;
     void changeEvent(QEvent* event) override;
 
 private:

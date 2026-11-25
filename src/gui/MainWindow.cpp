@@ -514,11 +514,12 @@ void MainWindow::createToolBar() {
             [this](int i) { applyFormat(static_cast<DisplayFormat>(m_formatCombo->itemData(i).toInt())); });
 
     tb->addSeparator();
-    tb->addWidget(new QLabel(tr(" Row: "), tb));
+    tb->addWidget(new QLabel(tr(" Columns: "), tb));
     m_rowSpin = new QSpinBox(tb);
     m_rowSpin->setRange(1, kMaxRowBits);
     m_rowSpin->setSuffix(tr(" bits"));
-    m_rowSpin->setToolTip(tr("Row (frame) width in bits — any value. Ctrl+[ / Ctrl+] to adjust."));
+    m_rowSpin->setToolTip(tr("Columns: the number of bits in each row (frame width) — any value. "
+                             "Ctrl+[ / Ctrl+] to adjust."));
     m_rowSpin->setKeyboardTracking(false);
     tb->addWidget(m_rowSpin);
     m_rowUnitsLabel = new QLabel(tb);
@@ -677,6 +678,7 @@ void MainWindow::createDocks() {
     connect(m_view, &BitView::cursorChanged, this, &MainWindow::updateFieldValues);
     connect(m_view, &BitView::cursorChanged, this, &MainWindow::updatePacketPanel);
     connect(m_view, &BitView::rowOrderChanged, this, [this] {
+        syncSpinBoxes(); // a sort with unique keys shows fewer rows
         const bool sorted = m_view->rowOrder() != nullptr;
         m_sortStatus->setVisible(sorted);
         m_unsortButton->setVisible(sorted);
@@ -812,11 +814,25 @@ void MainWindow::createDocks() {
 
 void MainWindow::createStatusBar() {
     m_statusCursor = new QLabel(this);
+    m_statusPointer = new QLabel(this);
+    m_statusPointer->setToolTip(tr("The row and column (bit in the row) under the mouse pointer"));
     m_statusSelection = new QLabel(this);
     m_statusValue = new QLabel(this);
     m_statusSize = new QLabel(this);
     m_statusValue->setTextInteractionFlags(Qt::TextSelectableByMouse);
     statusBar()->addWidget(m_statusCursor);
+    statusBar()->addWidget(m_statusPointer);
+    connect(m_view, &BitView::pointerMoved, this, [this](bool over, quint64 row, quint64 column, quint64 bit) {
+        if (!over) {
+            m_statusPointer->clear();
+            return;
+        }
+        const QLocale loc;
+        m_statusPointer->setText(tr("Pointer: row %1, column %2  (bit %3)")
+                                     .arg(loc.toString(static_cast<qulonglong>(shownIndex(row))),
+                                          loc.toString(static_cast<qulonglong>(shownIndex(column))),
+                                          loc.toString(static_cast<qulonglong>(shownIndex(bit)))));
+    });
     statusBar()->addWidget(m_statusSelection);
     statusBar()->addWidget(m_statusValue, 1);
     statusBar()->addPermanentWidget(m_statusSize);
@@ -960,6 +976,9 @@ void MainWindow::syncSpinBoxes() {
     if (ub > 1 && bits % ub) {
         text += tr(" (last %1 bits)").arg(bits % ub);
     }
+    // Total rows of the data at this width and shift (a sorted view may show fewer).
+    const std::uint64_t rows = m_view->rowOrder() ? m_view->rowOrder()->rowCount() : m_view->geometry().rowCount();
+    text += tr(",  %1 rows").arg(QLocale().toString(static_cast<qulonglong>(rows)));
     m_rowUnitsLabel->setText(text);
 }
 
@@ -984,6 +1003,7 @@ void MainWindow::onShiftChanged(int bits) {
     }
     m_view->setShift(static_cast<std::uint64_t>(bits));
     updateTemplatePanel();
+    syncSpinBoxes(); // the row count depends on the shift
 }
 
 void MainWindow::adjustRowBits(int delta) {
@@ -1099,6 +1119,7 @@ void MainWindow::activateDocument(int index) {
     updateEntropy();
     updatePacketPanel();
     updateTemplatePanel();
+    syncSpinBoxes(); // the row count needs the document's data
 }
 
 void MainWindow::closeDocument(int index) {

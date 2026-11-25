@@ -1974,3 +1974,32 @@ TEST_CASE("Byte boundaries show in Image view when zoomed in", "[gui][zoom]") {
     view.setByteBoundaries(0);
     CHECK(accentPixels() < big / 4);
 }
+
+TEST_CASE("The view reports the row and column under the mouse pointer", "[gui][pointer]") {
+    BitView view;
+    view.resize(800, 300);
+    view.setSource(pattern(64)); // 512 bits
+    view.setFormat(DisplayFormat::Binary);
+    view.setRowBits(32);
+    view.setGroupBits(0);
+    view.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&view));
+    QSignalSpy moved(&view, &BitView::pointerMoved);
+    // Find a point over row 2: scan right from the gutter until a data cell is hit.
+    const int y = view.viewport()->height() > 0 ? static_cast<int>(2.5 * QFontMetrics(view.font()).height()) : 0;
+    std::uint64_t row = 0, column = 0;
+    BitPos bit = 0;
+    int x = 0;
+    while (x < view.viewport()->width() && !view.dataAt(QPoint(x, y), row, column, bit)) ++x;
+    REQUIRE(x < view.viewport()->width());
+    CHECK(row == 2);
+    CHECK(column == 0);
+    CHECK(bit == 64);
+    QTest::mouseMove(view.viewport(), QPoint(x + 1, y));
+    REQUIRE(moved.size() >= 1);
+    CHECK(moved.last().at(0).toBool());
+    CHECK(moved.last().at(1).toULongLong() == 2);
+    // The gutter and the area right of the rows are not data.
+    CHECK_FALSE(view.dataAt(QPoint(2, y), row, column, bit));
+    CHECK_FALSE(view.dataAt(QPoint(view.viewport()->width() - 2, y), row, column, bit));
+}

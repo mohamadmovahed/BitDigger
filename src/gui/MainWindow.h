@@ -266,6 +266,7 @@ private:
     QMenu* m_recentMenu = nullptr;
 
     QLabel* m_statusCursor = nullptr;
+    QLabel* m_statusPointer = nullptr;
     QLabel* m_statusSelection = nullptr;
     QLabel* m_statusValue = nullptr;
     QLabel* m_statusSize = nullptr;

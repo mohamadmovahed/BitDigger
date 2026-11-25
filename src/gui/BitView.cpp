@@ -80,6 +80,7 @@ private:
 
 BitView::BitView(QWidget* parent) : QAbstractScrollArea(parent) {
     m_ruler = new BitViewRuler(this); // created first: font changes below update it
+    viewport()->setMouseTracking(true); // report the data under the pointer (status bar)
 
     QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     mono.setStyleHint(QFont::Monospace);
@@ -1047,6 +1048,38 @@ BitPos BitView::bitAt(const QPoint& p) const {
     return rowStartOf(static_cast<std::uint64_t>(row)) + swapUnit(shown, units) * ub;
 }
 
+bool BitView::dataAt(const QPoint& p, std::uint64_t& row, std::uint64_t& column, BitPos& bit) const {
+    const std::uint64_t rows = rowCount();
+    if (!m_source || rows == 0 || p.y() < 0 || p.x() < gutterWidth()) {
+        return false;
+    }
+    row = m_topRow + static_cast<std::uint64_t>(p.y() / m_lineHeight);
+    if (row >= rows) {
+        return false;
+    }
+    const int xRel = p.x() - gutterWidth() - kPad + horizontalScrollBar()->value();
+    if (xRel < 0) {
+        return false;
+    }
+    const std::uint64_t col = static_cast<std::uint64_t>(xRel / m_charWidth);
+    const std::uint64_t units = unitsInRow(row);
+    const std::uint64_t unit = layout().unitAtColumn(col);
+    if (unit >= units || layout().columnOfUnit(unit) != col) {
+        return false; // past the end of the row, or a gap between groups
+    }
+    const unsigned ub = viewUnitBits();
+    column = swapUnit(unit, units) * ub;
+    bit = rowStartOf(row) + column;
+    return true;
+}
+
+bool BitView::viewportEvent(QEvent* event) {
+    if (event->type() == QEvent::Leave) {
+        emit pointerMoved(false, 0, 0, 0);
+    }
+    return QAbstractScrollArea::viewportEvent(event);
+}
+
 // ---- scrolling ----------------------------------------------------------------------------------
 
 void BitView::updateScrollBars() {
@@ -1329,6 +1362,12 @@ void BitView::mousePressEvent(QMouseEvent* event) {
 }
 
 void BitView::mouseMoveEvent(QMouseEvent* event) {
+    {
+        std::uint64_t row = 0, column = 0;
+        BitPos bit = 0;
+        const bool over = dataAt(event->position().toPoint(), row, column, bit);
+        emit pointerMoved(over, row, column, bit);
+    }
     if (m_panning) {
         const QPointF delta = event->position() - m_panLast;
         const qint64 dt = std::max<qint64>(1, static_cast<qint64>(event->timestamp()) - m_panLastTime);
