@@ -26,6 +26,7 @@ add_library(bitdigger_core STATIC
     Audio.h Audio.cpp
     DvbS2.h DvbS2.cpp
     TsAnalysis.h TsAnalysis.cpp
+    Autocorrelation.h Autocorrelation.cpp
     Template.h Template.cpp
 )
 target_include_directories(bitdigger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

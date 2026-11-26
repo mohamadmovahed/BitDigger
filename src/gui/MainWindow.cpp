@@ -3185,6 +3185,7 @@ void MainWindow::buildToolsMenu() {
     std::map<QString, std::vector<const ITool*>> byCategory;
     byCategory[QStringLiteral("Voice")]; // the Voice Player, also without the voice plugin
     byCategory[QStringLiteral("DVB-S2")]; // BBFrame analysis and the transport stream analyzer
+    byCategory[QStringLiteral("Framing")]; // Autocorrelation, also without the framing plugin
     for (const auto& tool : m_tools->tools()) {
         byCategory[QString::fromStdString(tool->info().category)].push_back(tool.get());
     }
@@ -3229,6 +3230,16 @@ void MainWindow::buildToolsMenu() {
             }
             sub->addSeparator();
             sub->addAction(m_act["voice"]);
+        }
+        if (category == QStringLiteral("Framing")) {
+            if (!m_act.count("autocorr")) {
+                m_act["autocorr"] = new QAction(tr("&Autocorrelation..."), this);
+                m_act["autocorr"]->setShortcut(QKeySequence(tr("Ctrl+Alt+R")));
+                m_act["autocorr"]->setToolTip(tr("Correlation of the bits (as -1 / +1) with themselves at every lag: finds frame periods"));
+                connect(m_act["autocorr"], &QAction::triggered, this, &MainWindow::autocorrelationTool);
+            }
+            if (!sub->isEmpty()) sub->addSeparator();
+            sub->addAction(m_act["autocorr"]);
         }
         if (category == QStringLiteral("Frames")) {
             sub->addSeparator();

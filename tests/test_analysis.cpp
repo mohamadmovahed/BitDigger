@@ -289,3 +289,61 @@ TEST_CASE("G.711 and PCM audio decoding", "[audio]") {
     CHECK(up.samples.size() == 8);
     CHECK(up.samples[1] == 500);
 }
+
+#include "core/Autocorrelation.h"
+
+TEST_CASE("Autocorrelation of bits as -1 / +1", "[autocorr]") {
+    // A random 100-bit frame repeated: peaks at multiples of 100, near zero elsewhere.
+    std::mt19937 rng(7);
+    std::vector<int> frame(100);
+    for (int& b : frame) b = static_cast<int>(rng() & 1);
+    BitWriter w;
+    for (int rep = 0; rep < 300; ++rep) for (int b : frame) w.writeBit(b != 0);
+    const auto src = w.finish("p");
+    const PackedBits bits = packBits(*src, {{0, src->bitSize()}}, ~std::uint64_t{0});
+    REQUIRE(bits.size == 30000);
+    for (std::uint64_t i = 0; i < 30000; i += 997) CHECK(bits.at(i) == readBit(*src, i));
+    JobControl c;
+    const auto r = autocorrelation(bits, 350, c, 3);
+    REQUIRE(r.size() == 351);
+    CHECK(r[0] == 1.0);
+    CHECK(r[100] == 1.0);
+    CHECK(r[300] == 1.0);
+    for (int k = 1; k < 100; ++k) CHECK(std::abs(r[static_cast<std::size_t>(k)]) < 0.45);
+    // Against the direct sum, for odd lags too.
+    for (std::uint64_t k : {1ull, 63ull, 64ull, 65ull, 127ull, 333ull}) {
+        double sum = 0;
+        for (std::uint64_t i = 0; i + k < bits.size; ++i) sum += (bits.at(i) ? 1 : -1) * (bits.at(i + k) ? 1 : -1);
+        CHECK(std::abs(r[k] - sum / static_cast<double>(bits.size - k)) < 1e-12);
+    }
+    // All ones: +1 at every lag (bias-free form: a constant still correlates fully). Alternating: -1 / +1.
+    BitWriter alt;
+    for (int i = 0; i < 1000; ++i) alt.writeBit(i & 1);
+    const auto a = alt.finish("a");
+    const auto ra = autocorrelation(packBits(*a, {{0, 1000}}, 1000), 4, c);
+    CHECK(ra[1] == -1.0);
+    CHECK(ra[2] == 1.0);
+    // Removing the mean: 75 % ones random data sits near 0.25 without it, near 0 with it; checked by the direct sum.
+    std::mt19937 rng2(11);
+    BitWriter biased;
+    for (int i = 0; i < 20000; ++i) biased.writeBit(rng2() % 4 != 0);
+    const auto bsrc = biased.finish("b");
+    const PackedBits bb = packBits(*bsrc, {{0, 20000}}, 20000);
+    const auto plain = autocorrelation(bb, 50, c);
+    const auto centred = autocorrelation(bb, 50, c, 2, true);
+    CHECK(std::abs(plain[37] - 0.25) < 0.05);
+    CHECK(std::abs(centred[37]) < 0.05);
+    CHECK(std::abs(centred[0] - 1.0) < 1e-9);
+    double m = 0;
+    for (std::uint64_t i = 0; i < bb.size; ++i) m += bb.at(i) ? 1 : -1;
+    m /= static_cast<double>(bb.size);
+    for (std::uint64_t k : {1ull, 37ull, 50ull}) {
+        double sum = 0;
+        for (std::uint64_t i = 0; i + k < bb.size; ++i) sum += ((bb.at(i) ? 1 : -1) - m) * ((bb.at(i + k) ? 1 : -1) - m);
+        CHECK(std::abs(centred[k] - sum / (static_cast<double>(bb.size - k) * (1 - m * m))) < 1e-9);
+    }
+    // Ranges are joined; maxBits cuts.
+    const PackedBits part = packBits(*src, {{5, 10}, {200, 7}}, 12);
+    CHECK(part.size == 12);
+    CHECK(part.at(10) == readBit(*src, 200));
+}

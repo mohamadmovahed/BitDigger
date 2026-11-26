@@ -1,6 +1,6 @@
 qt_add_library(bitdigger_gui STATIC
     BitView.h BitView.cpp
-    MainWindow.h MainWindow.cpp MainWindowEdit.cpp MainWindowDvb.cpp
+    MainWindow.h MainWindow.cpp MainWindowEdit.cpp MainWindowDvb.cpp MainWindowAutocorr.cpp
     GotoDialog.h GotoDialog.cpp
     InspectorPanel.h InspectorPanel.cpp
     BookmarkPanel.h BookmarkPanel.cpp
@@ -26,6 +26,7 @@ qt_add_library(bitdigger_gui STATIC
     VoicePanel.h VoicePanel.cpp
     AnalysisWidgets.h AnalysisWidgets.cpp
     TsAnalyzerWindow.h TsAnalyzerWindow.cpp
+    AutocorrelationWindow.h AutocorrelationWindow.cpp
     BbFrameWindow.h BbFrameWindow.cpp
 )
 target_include_directories(bitdigger_gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

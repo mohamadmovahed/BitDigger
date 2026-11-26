@@ -138,6 +138,7 @@ private:
     void compareWithTab();
     // DVB-S2 (MainWindowDvb.cpp)
     void bbFrameAnalysis();
+    void autocorrelationTool(); ///< MainWindowAutocorr.cpp
     void tsAnalyzer();
     void runTsAnalysis(std::shared_ptr<const BitSource> source, BitPos begin, BitPos end, const QString& title, bool linked);
     // Bit editing (MainWindowEdit.cpp). The first edit of a tab makes an editable copy in a new tab.

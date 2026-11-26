@@ -15,12 +15,14 @@
 #include "gui/Report.h"
 #include "gui/ComparePane.h"
 #include "gui/VoicePanel.h"
+#include "gui/AutocorrelationWindow.h"
 #include "gui/BbFrameWindow.h"
 #include "gui/TsAnalyzerWindow.h"
 #include "DvbTestData.h"
 #include <QTabWidget>
 #include <QTreeWidget>
 #include <QTableWidget>
+#include <QToolButton>
 #include "core/Audio.h"
 #include "gui/MainWindow.h"
 #include <QAction>
@@ -2418,4 +2420,59 @@ TEST_CASE("BBFrame Extract tool", "[gui][plugins][dvbs2]") {
     CHECK(report.find("1 BBFrames") != std::string::npos);
     CHECK(report.find("* gse-stdlen-std") != std::string::npos);
     CHECK(rows.size() == 5 * ips[0].size() * 8);
+}
+
+TEST_CASE("Autocorrelation window: drag zoom and find maximum", "[gui][autocorr]") {
+    // Correlation with peaks at 100, 200, 300 (falling) over small noise.
+    auto v = std::make_shared<std::vector<double>>(1001, 0.0);
+    std::mt19937 rng(3);
+    for (std::size_t k = 1; k < v->size(); ++k) (*v)[k] = (static_cast<double>(rng() % 100) - 50) / 1000.0;
+    (*v)[0] = 1;
+    (*v)[100] = 0.9;
+    (*v)[200] = 0.7;
+    (*v)[300] = 0.5;
+    (*v)[250] = 0.2;
+    AutocorrelationWindow w(v, 50000, "test");
+    w.setAttribute(Qt::WA_DeleteOnClose, false);
+    QSignalSpy width(&w, &AutocorrelationWindow::rowWidthRequested);
+    w.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&w));
+    CorrelationPlot* plot = w.plot();
+    CHECK(plot->viewFirst() == 0);
+    CHECK(plot->viewLast() == 1000);
+    const auto peaks = AutocorrelationWindow::peaks(*v, 3);
+    REQUIRE(peaks.size() == 3);
+    CHECK(peaks[0].first == 100);
+    CHECK(peaks[1].first == 200);
+
+    auto xOf = [&](double lag) {
+        const QRectF r = plot->plotRect();
+        return static_cast<int>(std::lround(r.left() + (lag - plot->viewFirst()) / (plot->viewLast() - plot->viewFirst()) * r.width()));
+    };
+    const int y = static_cast<int>(plot->plotRect().center().y());
+    auto drag = [&](double fromLag, double toLag) {
+        QTest::mousePress(plot, Qt::LeftButton, {}, QPoint(xOf(fromLag), y));
+        QTest::mouseMove(plot, QPoint((xOf(fromLag) + xOf(toLag)) / 2, y));
+        QTest::mouseMove(plot, QPoint(xOf(toLag), y));
+        QTest::mouseRelease(plot, Qt::LeftButton, {}, QPoint(xOf(toLag), y));
+    };
+    // Zoom: drag over lags 150..350.
+    drag(150, 350);
+    CHECK(std::abs(plot->viewFirst() - 150) < 3);
+    CHECK(std::abs(plot->viewLast() - 350) < 3);
+    // Find Maximum over 220..340: the peak at 300 (200 is outside).
+    w.findChild<QToolButton*>("maxTool")->click();
+    drag(220, 340);
+    CHECK(plot->markedLag() == 300);
+    // Use it as the row width.
+    for (QToolButton* b : w.findChildren<QToolButton*>()) {
+        if (b->text().startsWith("Use 300")) b->click();
+    }
+    REQUIRE(width.count() == 1);
+    CHECK(width.at(0).at(0).toULongLong() == 300);
+    // Over a range that includes lag 0, lag 0 is ignored.
+    CHECK(plot->findMaximum(0, 1000) == 100);
+    // Show all.
+    QTest::mouseDClick(plot, Qt::LeftButton, {}, QPoint(xOf(200), y));
+    CHECK(plot->viewLast() == 1000);
 }
