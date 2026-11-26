@@ -817,6 +817,19 @@ bool BitView::isRealSelection(const BitSelection& sel) const {
     return sel.mode != SelectionMode::Linear || sel.end - sel.start > unitLength(sel.start);
 }
 
+bool BitView::hasUserSelection() const {
+    if (!m_extra.empty()) return true;
+    if (m_cleared || !m_source) return false;
+    const BitSelection s = selection();
+    switch (s.mode) {
+    case SelectionMode::Linear: return s.end - s.start > unitLength(s.start);
+    case SelectionMode::Rows: return s.lastRow > s.firstRow || snapToUnit(m_anchor) != snapToUnit(m_cursor);
+    case SelectionMode::Columns:
+        return s.columnBits > viewUnitBits() || (!m_wholeColumns && s.lastRow > s.firstRow);
+    }
+    return false;
+}
+
 void BitView::keepSelection() {
     const BitSelection sel = selection();
     if (isRealSelection(sel)) {

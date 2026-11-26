@@ -162,6 +162,9 @@ public:
     void keepSelection();
     /// False for a cursor-only Stream selection (one unit).
     bool isRealSelection(const BitSelection& sel) const;
+    /// The user selected something: more than the cursor. With the Row and Column tools the cursor alone is shown
+    /// as its row / column, which is not a selection.
+    bool hasUserSelection() const;
     void selectRows(std::uint64_t firstRow, std::uint64_t lastRow);
     /// `scroll`: bring the first row into view when it is not visible.
     void selectColumns(std::uint64_t firstRow, std::uint64_t lastRow, std::uint64_t column, std::uint64_t bits,

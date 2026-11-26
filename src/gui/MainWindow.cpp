@@ -787,7 +787,7 @@ void MainWindow::createDocks() {
             ranges = selectedRanges();
             std::uint64_t bits = 0;
             for (const DiffRun& r : ranges) bits += r.length;
-            if (bits > m_view->viewUnitBits()) return true;
+            if (m_view->hasUserSelection() && bits > m_view->viewUnitBits()) return true;
             statusBar()->showMessage(tr("Nothing selected: playing from the cursor"), 4000);
             scope = VoicePanel::Scope::FromCursor;
         }
@@ -2443,7 +2443,7 @@ SearchScope scopeOf(const BitView* view) {
     SearchScope scope;
     const BitPos s = view->selectionStart();
     const BitPos e = view->selectionEnd();
-    if (e - s > view->viewUnitBits()) { // more than the cursor unit selected
+    if (view->hasUserSelection() && e - s > view->viewUnitBits()) { // more than the cursor
         scope.selectionStart = s;
         scope.selectionEnd = e;
     }
@@ -3329,7 +3329,8 @@ void MainWindow::runTool(const ITool* tool) {
     // Rows / Columns selections (in file order) cover whole rows; a Columns block also passes its bits.
     SearchScope scope = scopeOf(m_view);
     std::uint64_t columnFirst = 0, columnBits = 0;
-    if (const BitSelection sel = m_view->selection(); sel.mode != SelectionMode::Linear && !m_view->rowOrder()) {
+    if (const BitSelection sel = m_view->selection(); sel.mode != SelectionMode::Linear && !m_view->rowOrder() &&
+                                                     m_view->hasUserSelection()) {
         const RowGeometry& g = m_view->geometry();
         scope.selectionStart = g.rowStart(sel.firstRow);
         scope.selectionEnd = g.rowStart(sel.lastRow) + g.bitsInRow(sel.lastRow);
@@ -3342,8 +3343,7 @@ void MainWindow::runTool(const ITool* tool) {
     // The selected bits (up to 1024) fill Pattern parameters such as a sync word. The cursor alone (one display
     // unit) is not a selection.
     QString selectedBits;
-    const bool realSelection = m_view->selection().mode != SelectionMode::Linear ||
-                               m_view->selectionEnd() - m_view->selectionStart() > m_view->viewUnitBits();
+    const bool realSelection = m_view->hasUserSelection();
     if (const auto sel = realSelection ? selectedBitsSource(1024) : nullptr; sel && sel->bitSize() > 0) {
         for (BitPos i = 0; i < sel->bitSize(); ++i) {
             selectedBits += readBit(*sel, i) ? QLatin1Char('1') : QLatin1Char('0');

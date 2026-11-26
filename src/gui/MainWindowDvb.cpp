@@ -66,7 +66,7 @@ void MainWindow::bbFrameAnalysis() {
         statusBar()->showMessage(tr("Another task is running; cancel it first"), 3000);
         return;
     }
-    const bool hasSelection = m_view->selectionEnd() - m_view->selectionStart() > m_view->viewUnitBits();
+    const bool hasSelection = m_view->hasUserSelection();
     bool selectionOnly = false, anyBit = false, ipv6 = true;
     if (!askScope(this, tr("BBFrame Analysis"),
                   tr("Finds DVB-S2 / S2X baseband frames (a 10-byte BBHEADER with a correct CRC-8) and tries every IP "
@@ -122,7 +122,7 @@ void MainWindow::tsAnalyzer() {
         statusBar()->showMessage(tr("Another task is running; cancel it first"), 3000);
         return;
     }
-    const bool hasSelection = m_view->selectionEnd() - m_view->selectionStart() > 188 * 8;
+    const bool hasSelection = m_view->hasUserSelection() && m_view->selectionEnd() - m_view->selectionStart() > 188 * 8;
     bool selectionOnly = false;
     if (hasSelection && !askScope(this, tr("Transport Stream Analyzer"),
                                   tr("Decodes the MPEG transport stream: services, PIDs and the PSI / SI tables."), true, selectionOnly,

@@ -205,7 +205,7 @@ void MainWindow::editWrite(bool insert) {
     if (!m_source || m_source->bitSize() == 0) return;
     const auto ranges = selectedRanges();
     const BitPos at = ranges.empty() ? m_view->cursor() : ranges.front().start;
-    const bool hasSelection = m_view->selectionEnd() - m_view->selectionStart() > m_view->viewUnitBits() || ranges.size() > 1;
+    const bool hasSelection = m_view->hasUserSelection();
 
     QDialog dialog(this);
     dialog.setWindowTitle(insert ? tr("Insert Bits") : tr("Write Bits"));

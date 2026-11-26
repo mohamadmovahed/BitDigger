@@ -2476,3 +2476,31 @@ TEST_CASE("Autocorrelation window: drag zoom and find maximum", "[gui][autocorr]
     QTest::mouseDClick(plot, Qt::LeftButton, {}, QPoint(xOf(200), y));
     CHECK(plot->viewLast() == 1000);
 }
+
+TEST_CASE("The cursor alone is not a selection, whatever the tool", "[gui][selection]") {
+    BitView view;
+    view.resize(800, 400);
+    view.setSource(pattern(4096));
+    view.setRowBits(128);
+    view.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&view));
+    for (auto tool : {BitView::SelectTool::Stream, BitView::SelectTool::Rows, BitView::SelectTool::Columns, BitView::SelectTool::Box}) {
+        INFO("tool " << static_cast<int>(tool));
+        view.setSelectTool(tool);
+        view.goTo(5000);
+        CHECK_FALSE(view.hasUserSelection());
+        view.setRowBits(1504); // the row width does not change that
+        CHECK_FALSE(view.hasUserSelection());
+        view.setRowBits(128);
+    }
+    // Real selections.
+    view.setSelectTool(BitView::SelectTool::Stream);
+    view.selectRange(100, 50);
+    CHECK(view.hasUserSelection());
+    view.selectRows(2, 5);
+    CHECK(view.hasUserSelection());
+    view.selectWholeColumns(8, 16);
+    CHECK(view.hasUserSelection());
+    view.clearSelection();
+    CHECK_FALSE(view.hasUserSelection());
+}

@@ -31,7 +31,7 @@ void MainWindow::autocorrelationTool() {
     const std::vector<DiffRun> selected = selectedRanges();
     std::uint64_t selectedBits = 0;
     for (const DiffRun& r : selected) selectedBits += r.length;
-    const bool hasSelection = selectedBits > m_view->viewUnitBits();
+    const bool hasSelection = m_view->hasUserSelection() && selectedBits > m_view->viewUnitBits();
 
     QDialog d(this);
     d.setWindowTitle(tr("Autocorrelation"));
