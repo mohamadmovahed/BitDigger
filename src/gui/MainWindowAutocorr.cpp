@@ -53,7 +53,8 @@ void MainWindow::autocorrelationTool() {
     };
     updateLag();
     QObject::connect(scope, &QComboBox::currentIndexChanged, &d, updateLag);
-    lag->setToolTip(tr("Lags 0 to this are computed. The time grows with data size × lags."));
+    lag->setToolTip(tr("Lags 0 to this are computed. Small lags are compared directly (64 bits at a time); large ones "
+                       "use FFT, whose time grows only slowly with the lag."));
     auto* centre = new QCheckBox(tr("Remove the mean (for data with more ones than zeros, or the reverse)"), &d);
     centre->setObjectName("removeMean");
     centre->setToolTip(tr("Centres the ±1 values on their mean before correlating, so unbalanced data gives a baseline near 0 "
@@ -104,7 +105,10 @@ void MainWindow::autocorrelationTool() {
             statusBar()->showMessage(tr("Rows are %L1 bits wide").arg(bits), 3000);
         });
         w->show();
-        statusBar()->showMessage(tr("Autocorrelation of %L1 bits, %L2 lags, in %3 s").arg(*bitCount).arg(values->size()).arg(seconds, 0, 'f', 1), 5000);
+        const bool fft = chooseAutocorrMethod(*bitCount, values->size() - 1) == AutocorrMethod::Fft;
+        w->setWindowTitle(w->windowTitle() + (fft ? tr(" (FFT)") : tr(" (direct)")));
+        statusBar()->showMessage(tr("Autocorrelation of %L1 bits, %L2 lags, in %3 s (%4)")
+                                     .arg(*bitCount).arg(values->size()).arg(seconds, 0, 'f', 1).arg(fft ? tr("by FFT") : tr("directly")), 5000);
     };
     runTask(task);
 }

@@ -132,7 +132,8 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - **Autocorrelation** (Tools → Framing, `Ctrl+Alt+R`): correlates the selection (any kind; column blocks join the
   selected bits of each row) or the whole data with itself at every lag up to a chosen one. Bits are taken as
   −1 / +1 (r(k) = Σ x(i)·x(i+k) / (N − k)); *Remove the mean* also centres them, so data with more ones than zeros
-  gets a baseline near 0 instead of the mean squared. Fast (64 bits at a time, all cores). The window plots the
+  gets a baseline near 0 instead of the mean squared. Fast on all cores: small lags compare 64 bits at a
+  time; from about 4,000 lags on it uses FFT block by block (overlap-save), with the same exact results. The window plots the
   result: **Zoom** tool (drag a range or a rectangle; wheel at the pointer; middle button pans; right-click or
   double-click shows all) and **Find Maximum** tool (drag over lags to mark the largest value and its lag; a click
   marks the nearest peak; lag 0 is ignored), a list of the strongest peaks, and **Use as Row Width** to set the

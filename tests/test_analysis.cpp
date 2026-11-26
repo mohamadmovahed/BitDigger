@@ -342,6 +342,20 @@ TEST_CASE("Autocorrelation of bits as -1 / +1", "[autocorr]") {
         for (std::uint64_t i = 0; i + k < bb.size; ++i) sum += ((bb.at(i) ? 1 : -1) - m) * ((bb.at(i + k) ? 1 : -1) - m);
         CHECK(std::abs(centred[k] - sum / (static_cast<double>(bb.size - k) * (1 - m * m))) < 1e-9);
     }
+    // FFT and direct give the same values (also near the end, lag close to N, and with the mean removed).
+    for (std::uint64_t lag : {5ull, 700ull, 5000ull, 19999ull}) {
+        INFO("max lag " << lag);
+        const auto d = autocorrelation(bb, lag, c, 3, false, AutocorrMethod::Direct);
+        const auto f = autocorrelation(bb, lag, c, 3, false, AutocorrMethod::Fft);
+        REQUIRE(d.size() == f.size());
+        for (std::size_t k = 0; k < d.size(); ++k) REQUIRE(d[k] == f[k]); // exact: the sums are rounded to integers
+        const auto dm = autocorrelation(bb, lag, c, 2, true, AutocorrMethod::Direct);
+        const auto fm = autocorrelation(bb, lag, c, 2, true, AutocorrMethod::Fft);
+        for (std::size_t k = 0; k < dm.size(); ++k) REQUIRE(dm[k] == fm[k]);
+    }
+    CHECK(autocorrelation(bits, 350, c, 4, false, AutocorrMethod::Fft) == r);
+    CHECK(chooseAutocorrMethod(1'000'000, 8) == AutocorrMethod::Direct);
+    CHECK(chooseAutocorrMethod(1'000'000, 100'000) == AutocorrMethod::Fft);
     // Ranges are joined; maxBits cuts.
     const PackedBits part = packBits(*src, {{5, 10}, {200, 7}}, 12);
     CHECK(part.size == 12);

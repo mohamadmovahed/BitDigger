@@ -25,7 +25,11 @@ PackedBits packBits(const BitSource& src, const std::vector<DiffRun>& ranges, st
 /// progress is counted in lags.
 /// With `removeMean`, x is centred on its mean m first (data with more ones than zeros otherwise sits at m^2):
 /// r(k) = sum (x(i) - m)(x(i+k) - m) / ((N - k)(1 - m^2)).
+/// Two ways to the same exact sums: Direct compares 64 bits at a time (cost N x L / 64, best for small lags);
+/// Fft correlates blocks by FFT (cost about N log L, best for large lags); Auto picks the faster.
+enum class AutocorrMethod { Auto, Direct, Fft };
+AutocorrMethod chooseAutocorrMethod(std::uint64_t bits, std::uint64_t maxLag);
 std::vector<double> autocorrelation(const PackedBits& bits, std::uint64_t maxLag, JobControl& control, unsigned threads = 0,
-                                    bool removeMean = false);
+                                    bool removeMean = false, AutocorrMethod method = AutocorrMethod::Auto);
 
 } // namespace bd
