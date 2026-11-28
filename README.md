@@ -85,11 +85,17 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   - **Convolutional Encode** and **Viterbi Decode**: rate 1/2–1/8 codes in octal notation, puncturing, inverted
     outputs, presets (NASA/CCSDS K=7, IEEE 802.11, DVB-S 2/3–7/8, GSM, 3GPP K=9, LTE); hard or 8-bit soft input;
     automatic alignment; the report estimates the channel error rate. About 7 Mbit/s for K=7 on one core.
-- **Rank Analysis (Gaussian Elimination)** (Tools → Analysis): every row is a row of a binary matrix; the new
-  tab shows its **upper triangular (row echelon) form over GF(2)** made with row operations only — columns
-  never move. Each echelon row starts with its pivot, further right than the row above; the rows that became
-  all zero follow (or are left out). The tab name gives the rank. Columns without a pivot are XOR
-  combinations of the pivot columns to their left. Works on whole rows or a selected column block.
+- **Rank Analysis (Gaussian Elimination)** (Tools → Analysis): every row is a row of a binary matrix over GF(2);
+  columns never move. Two forms:
+  - **Column elimination** (default): from left to right, each column has the earlier independent columns XORed
+    into it, so a column that is a combination of earlier ones (a parity or copied bit, a constant) becomes **all
+    zeros**. The pivot rows move to the top, so the k-th independent column has its 1 on row k with **only zeros
+    above the diagonal**; the other rows follow (or are left out). The tab name gives the rank and the number
+    of zero columns.
+  - **Row elimination**: the upper triangular (row echelon) form with row operations; the rows that became zero
+    follow.
+
+  Works on whole rows or a selected column block.
 - **IPv4 Packet Search** (Tools → Network): finds IPv4 packets whose header is valid (version 4, header length
   5–15 words, consistent total length, reserved flag 0, TTL > 0) and whose **header checksum is correct**, at byte
   boundaries or at any bit. The packets open in a new tab, one per row, zero-padded at the end to the length of the

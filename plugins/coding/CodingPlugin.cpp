@@ -7,6 +7,7 @@
 #include "plugin_api/BitDiggerPlugin.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <iomanip>
 #include <sstream>
@@ -866,19 +867,24 @@ class RankTool : public ITool {
 public:
     ToolInfo info() const override {
         return {"analysis.rank", "Rank Analysis (Gaussian Elimination)", "Analysis",
-                "Treats every row as a row of a binary matrix and brings it to upper triangular (row echelon) form "
-                "over GF(2) with row operations only: columns never move. The new tab shows the echelon rows (each "
-                "starts with its pivot, further right than the row above), then the rows that became all zero. "
-                "Columns without a pivot are XOR combinations of the pivot columns to their left. Select a Columns "
-                "block to use only those bits."};
+                "Treats every row as a row of a binary matrix and eliminates over GF(2). Column elimination (default): "
+                "from left to right, each column has the earlier independent columns XORed into it, so a column that "
+                "is a combination of earlier columns (a parity or copied bit) becomes all zeros; the pivot rows are "
+                "moved to the top, so independent column k has its 1 on row k and only zeros above it (lower "
+                "triangular). Row elimination: the classic row echelon form (upper triangular) with row operations. "
+                "Columns never move. Select a Columns block to use only those bits."};
     }
     std::vector<ParamDef> params() const override {
-        return {integer("first", "First column (bit in the row)", 1, 1, 1 << 20,
+        return {choice("form", "Form",
+                       {"Column elimination: dependent columns become zero, pivots on the diagonal, zeros above",
+                        "Row elimination: row echelon form, zeros below the pivots"}),
+                integer("first", "First column (bit in the row)", 1, 1, 1 << 20,
                         "Counts from 1. Ignored when a Columns block is selected"),
                 integer("count", "Number of columns (0 = to the end of the row)", 0, 0, 65536,
                         "Ignored when a Columns block is selected"),
                 integer("maxRows", "Use at most this many rows", 100000, 1, 100000000),
-                choice("zeros", "Rows that become zero", {"Show them after the echelon rows", "Leave them out"})};
+                choice("zeros", "Other rows", {"Show them after the pivot rows", "Leave them out"},
+                       0, "Column elimination: the rows that hold no pivot. Row elimination: the rows that became zero.")};
     }
     std::string validate(const ParamValues& p, const ToolInput& in) const override {
         const std::uint64_t first = in.columnBits ? in.columnFirst : static_cast<std::uint64_t>(p.integer("first", 1)) - 1;
@@ -899,14 +905,97 @@ public:
         if (count == 0 || first + count > g.rowBits) {
             count = g.rowBits - first;
         }
-        const std::size_t columns = static_cast<std::size_t>(count);
-        Gf2Elimination elim(columns);
-
         std::uint64_t frame = g.rowOf(in.begin);
         if (g.rowStart(frame) < in.begin) {
             ++frame;
         }
         const auto maxRows = static_cast<std::uint64_t>(p.integer("maxRows"));
+        const std::string bitsText = ", bits " + std::to_string(first + in.indexBase) + "-" + std::to_string(first + count - 1 + in.indexBase);
+        if (p.integer("form") == 0) {
+            columnElimination(in, frame, first, count, maxRows, p.integer("zeros") == 0, bitsText, out, control);
+        } else {
+            rowElimination(in, frame, first, count, maxRows, p.integer("zeros") == 0, bitsText, out, control);
+        }
+    }
+
+private:
+    /// Column operations: column j ^= column p for every earlier independent column p with a 1 at p's pivot row.
+    static void columnElimination(const ToolInput& in, std::uint64_t frame, std::uint64_t first, std::uint64_t count,
+                                  std::uint64_t maxRows, bool otherRows, const std::string& bitsText, ToolOutput& out,
+                                  JobControl& control) {
+        const RowGeometry& g = in.frames;
+        std::uint64_t rows = 0;
+        while (rows < maxRows && g.rowStart(frame + rows) + first + count <= in.end) ++rows;
+        if (rows == 0) {
+            out.report = "No complete rows in the input.";
+            return;
+        }
+        // The matrix by columns: column c is a bit set over the rows.
+        const std::size_t words = static_cast<std::size_t>((rows + 63) / 64);
+        std::vector<std::vector<std::uint64_t>> col(static_cast<std::size_t>(count), std::vector<std::uint64_t>(words, 0));
+        control.setTotal(rows + count);
+        for (std::uint64_t r = 0; r < rows; ++r) {
+            const BitPos start = g.rowStart(frame + r) + first;
+            for (std::uint64_t c = 0; c < count; c += 64) {
+                const auto n = static_cast<unsigned>(std::min<std::uint64_t>(64, count - c));
+                const std::uint64_t v = readBits(in.source, start + c, n);
+                for (unsigned k = 0; k < n; ++k) {
+                    if ((v >> (n - 1 - k)) & 1u) col[static_cast<std::size_t>(c + k)][r >> 6] |= std::uint64_t{1} << (r & 63);
+                }
+            }
+            if ((r & 0xFFF) == 0xFFF) {
+                control.advance(0x1000);
+                if (control.cancelled()) return;
+            }
+        }
+        control.advance(rows & 0xFFF);
+        auto bit = [](const std::vector<std::uint64_t>& v, std::uint64_t r) { return (v[r >> 6] >> (r & 63)) & 1u; };
+        std::vector<std::uint64_t> pivotRow;  // of each independent column, in column order
+        std::vector<std::size_t> pivotCol;
+        std::vector<bool> isPivotRow(rows, false);
+        for (std::size_t j = 0; j < col.size(); ++j) {
+            auto& cj = col[j];
+            // Earlier pivot columns are already zero at the pivot rows before theirs, so one pass in order clears
+            // every earlier pivot row of column j.
+            for (std::size_t k = 0; k < pivotRow.size(); ++k) {
+                if (bit(cj, pivotRow[k])) {
+                    const auto& cp = col[pivotCol[k]];
+                    for (std::size_t w = 0; w < words; ++w) cj[w] ^= cp[w];
+                }
+            }
+            for (std::size_t w = 0; w < words; ++w) {
+                if (cj[w]) {
+                    const std::uint64_t r = w * 64 + static_cast<unsigned>(std::countr_zero(cj[w])); // first 1: not a pivot row yet
+                    pivotRow.push_back(r);
+                    pivotCol.push_back(j);
+                    isPivotRow[r] = true;
+                    break;
+                }
+            }
+            control.advance(1);
+            if (control.cancelled()) return;
+        }
+        // Pivot rows first (in column order), then the other rows in their order.
+        auto writeRow = [&](std::uint64_t r) {
+            for (std::size_t c = 0; c < col.size(); ++c) out.bits.writeBit(bit(col[c], r) != 0);
+        };
+        for (std::uint64_t r : pivotRow) writeRow(r);
+        if (otherRows) {
+            for (std::uint64_t r = 0; r < rows; ++r) {
+                if (!isPivotRow[r]) writeRow(r);
+            }
+        }
+        out.rowBits = count;
+        out.outputName = "Column elimination, rank " + std::to_string(pivotRow.size()) + " of " + std::to_string(count) +
+                         " columns (" + std::to_string(count - pivotRow.size()) + " zero)" + bitsText;
+    }
+
+    static void rowElimination(const ToolInput& in, std::uint64_t frame, std::uint64_t first, std::uint64_t count,
+                               std::uint64_t maxRows, bool zeroRows, const std::string& bitsText, ToolOutput& out,
+                               JobControl& control) {
+        const RowGeometry& g = in.frames;
+        const std::size_t columns = static_cast<std::size_t>(count);
+        Gf2Elimination elim(columns);
         control.setTotal(std::min<std::uint64_t>(maxRows, g.rowCount() > frame ? g.rowCount() - frame : 0));
         std::vector<std::uint64_t> row(elim.words());
         std::uint64_t rows = 0;
@@ -943,7 +1032,7 @@ public:
                 out.bits.writeBit((r[c / 64] >> (c % 64)) & 1u);
             }
         }
-        if (p.integer("zeros") == 0) {
+        if (zeroRows) {
             for (std::uint64_t k = echelon.size(); k < rows; ++k) {
                 for (std::size_t c = 0; c < columns; c += 64) {
                     out.bits.writeBits(0, static_cast<unsigned>(std::min<std::size_t>(64, columns - c)));
@@ -951,9 +1040,7 @@ public:
             }
         }
         out.rowBits = count;
-        out.outputName = "Upper triangular, rank " + std::to_string(elim.rank()) + " of " + std::to_string(count) +
-                         " columns, bits " + std::to_string(first + in.indexBase) + "-" +
-                         std::to_string(first + count - 1 + in.indexBase);
+        out.outputName = "Upper triangular, rank " + std::to_string(elim.rank()) + " of " + std::to_string(count) + " columns" + bitsText;
     }
 };
 } // namespace

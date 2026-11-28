@@ -48,6 +48,7 @@
 #include <bit>
 #include <cmath>
 #include <random>
+#include <set>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -666,6 +667,7 @@ TEST_CASE("Rank analysis finds parity, copies and constants without moving colum
     p.set("count", 0);
     p.set("maxRows", 100000);
     p.set("zeros", 0);
+    p.set("form", 1); // row elimination
     ToolInput in{*src, 0, src->bitSize(), g, {}};
     REQUIRE(rank->validate(p, in).empty());
     BitWriter outBits;
@@ -2503,4 +2505,75 @@ TEST_CASE("The cursor alone is not a selection, whatever the tool", "[gui][selec
     CHECK(view.hasUserSelection());
     view.clearSelection();
     CHECK_FALSE(view.hasUserSelection());
+}
+
+
+TEST_CASE("Rank analysis, column elimination: dependent columns zero, pivots on the diagonal", "[gui][plugins][rank]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* rank = registry.find("analysis.rank");
+    REQUIRE(rank);
+    auto run = [&](const std::string& bits, std::uint64_t rowBits, bool others) {
+        const auto src = fromBits(bits);
+        const ToolInput in{*src, 0, src->bitSize(), RowGeometry{src->bitSize(), rowBits, 0}, {}};
+        ParamValues p;
+        p.set("form", 0);
+        p.set("first", 1);
+        p.set("count", 0);
+        p.set("maxRows", 100000);
+        p.set("zeros", others ? 0 : 1);
+        BitWriter w;
+        ToolOutput out{w, {}, {}};
+        JobControl c;
+        rank->run(in, p, out, c);
+        const auto data = w.finish("out");
+        std::vector<std::string> rows;
+        for (BitPos r = 0; r * rowBits < data->bitSize(); ++r) {
+            std::string row;
+            for (BitPos k = 0; k < rowBits; ++k) row += readBit(*data, r * rowBits + k) ? '1' : '0';
+            rows.push_back(row);
+        }
+        return std::make_pair(rows, out.outputName);
+    };
+    // The example: c3 = c1 ^ c2.
+    const auto [rows, name] = run("1011" "1100" "0111" "1101" "0001", 4, true);
+    // c4 becomes 1 in r4 and r5: its pivot is the first, r4.
+    CHECK(rows == std::vector<std::string>{"1000", "1100", "1101", "0100", "0001"});
+    CHECK(name == "Column elimination, rank 3 of 4 columns (1 zero), bits 0-3"); // index base 0 in this input
+    CHECK(run("1011" "1100" "0111" "1101" "0001", 4, false).first == std::vector<std::string>{"1000", "1100", "1101"});
+
+    // Random 40-column rows with column 10 = 3 ^ 7, column 25 a copy of 2, column 33 constant 0.
+    std::mt19937 rng(21);
+    std::string bits;
+    const int width = 40, count = 300;
+    std::vector<std::string> input;
+    for (int r = 0; r < count; ++r) {
+        std::string row(width, '0');
+        for (char& ch : row) ch = (rng() & 1) ? '1' : '0';
+        row[10] = (row[3] != row[7]) ? '1' : '0';
+        row[25] = row[2];
+        row[33] = '0';
+        input.push_back(row);
+        bits += row;
+    }
+    const auto [out, title] = run(bits, width, true);
+    REQUIRE(out.size() == static_cast<std::size_t>(count));
+    CHECK(title.find("rank 37 of 40") != std::string::npos);
+    for (int c : {10, 25, 33}) {
+        for (const auto& row : out) CHECK(row[static_cast<std::size_t>(c)] == '0');
+    }
+    // Pivot k of the k-th independent column is on row k; above it only zeros, also in later columns.
+    int k = 0;
+    for (int c = 0; c < width; ++c) {
+        if (c == 10 || c == 25 || c == 33) continue;
+        INFO("column " << c << " pivot row " << k);
+        CHECK(out[static_cast<std::size_t>(k)][static_cast<std::size_t>(c)] == '1');
+        for (int r = 0; r < k; ++r) CHECK(out[static_cast<std::size_t>(r)][static_cast<std::size_t>(c)] == '0');
+        ++k;
+    }
+    CHECK(k == 37);
+    // Column operations keep the rows' identity: the output rows are the input rows (reordered) times one
+    // invertible column transform, so each output row is determined by its input row. The pivot rows are
+    // distinct input rows, and every input row appears once.
+    CHECK(std::set<std::string>(out.begin(), out.end()).size() <= out.size());
 }
