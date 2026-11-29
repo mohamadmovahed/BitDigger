@@ -851,6 +851,44 @@ void BitView::setByteBoundaries(int minPixel) {
     viewport()->update();
 }
 
+void BitView::setBitGrid(int minPixel) {
+    m_bitGridPixel = std::max(0, minPixel);
+    viewport()->update();
+}
+
+void BitView::paintBitGrid(QPainter& p, std::uint64_t firstCol, std::uint64_t lastCol) {
+    if (m_bitGridPixel == 0 || m_pixelSize < m_bitGridPixel || !m_source) {
+        return;
+    }
+    const RowLayout lay = layout();
+    const std::uint64_t units = lay.unitsPerRow();
+    if (firstCol >= units) {
+        return;
+    }
+    const std::uint64_t uB = std::min(lastCol, units - 1);
+    const unsigned ub = viewUnitBits();
+    const qreal xData = gutterWidth() + kPad - horizontalScrollBar()->value();
+    // Thin and neutral (seen on black and on white pixels), lighter than the byte lines.
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, false);
+    p.setPen(QPen(QColor(128, 128, 128, 120), 1));
+    const std::uint64_t last = std::min(m_topRow + visibleRows() + 1, rowCount());
+    for (std::uint64_t row = m_topRow; row < last; ++row) {
+        const std::uint64_t bits = rowBitsOf(row);
+        const std::uint64_t rowUnits = std::min<std::uint64_t>(uB + 1, (bits + ub - 1) / ub);
+        if (rowUnits <= firstCol) continue;
+        const qreal y0 = static_cast<qreal>(row - m_topRow) * m_lineHeight;
+        const qreal xL = xData + columnX(firstCol), xR = xData + columnX(rowUnits);
+        // Vertical lines between pixels, the horizontal line under the row.
+        for (std::uint64_t u = firstCol + 1; u < rowUnits; ++u) {
+            const qreal x = xData + columnX(u);
+            p.drawLine(QPointF(x, y0), QPointF(x, y0 + m_lineHeight - 1));
+        }
+        p.drawLine(QPointF(xL, y0 + m_lineHeight - 1), QPointF(xR - 1, y0 + m_lineHeight - 1));
+    }
+    p.restore();
+}
+
 void BitView::paintByteBoundaries(QPainter& p, std::uint64_t firstCol, std::uint64_t lastCol) {
     const unsigned ub = viewUnitBits();
     if (m_byteBoundaryPixel == 0 || m_pixelSize < m_byteBoundaryPixel || ub >= 8 || !m_source) {
@@ -866,7 +904,9 @@ void BitView::paintByteBoundaries(QPainter& p, std::uint64_t firstCol, std::uint
     // Visible on black and white pixels alike: the accent colour, wider at large zoom.
     QColor color = accentColor();
     color.setAlpha(210);
-    p.setPen(QPen(color, m_pixelSize >= 16 ? 2 : 1));
+    // Thicker than the bit grid lines when those are shown.
+    const bool grid = m_bitGridPixel != 0 && m_pixelSize >= m_bitGridPixel;
+    p.setPen(QPen(color, m_pixelSize >= 20 ? 3 : (grid || m_pixelSize >= 16) ? 2 : 1));
     const std::uint64_t last = std::min(m_topRow + visibleRows() + 1, rowCount());
     for (std::uint64_t row = m_topRow; row < last; ++row) {
         const BitPos rs = rowStartOf(row);
@@ -1535,6 +1575,7 @@ void BitView::paintEvent(QPaintEvent*) {
         // Neutral blue-gray where there are no bits, so empty space never looks like 0 or 1 bits.
         p.fillRect(QRect(gw, 0, avail, area.height()), imageBackground());
         paintImageRows(p, firstCol, lastCol);
+        paintBitGrid(p, firstCol, lastCol);
         paintByteBoundaries(p, firstCol, lastCol);
         paintFields(p, true);
         paintSelection(p, true);

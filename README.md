@@ -233,12 +233,15 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   Results panel with the decoded values; F3 steps through them.
 
   ![Runs of float values found in telemetry rows](docs/images/floats.png)
-- **Sort Rows by Selected Columns** (Tools → Frames, Ctrl+Alt+S): the selected column ranges (up to 3, in
+- **Bit grid** (View → Show Bit Grid When Zoomed In): in the Image view from 8-pixel zoom, thin lines between
+  the bits and the rows; the byte boundary lines are drawn thicker.
+- **Sort Rows** (toolbar, Tools → Frames, Ctrl+Alt+S): the selected column ranges (up to 3, in
   the order selected) are the sort keys, each with its most significant bit on the left or the right and
   ascending or descending; the rows show sorted in the tab or open sorted in a new tab.
-- **Filter Rows by Selected Bits** (Tools → Frames, Ctrl+Shift+K): select some bits inside a row (or a Columns
-  block), and the rows whose bits at that position equal — or differ from — the selected pattern open in a new
-  tab. The pattern can be edited, with x / ? as don't-care bits.
+- **Filter Rows** (toolbar, Tools → Frames, Ctrl+Shift+K): select some bits inside a row (or a Columns block),
+  and the rows whose bits at that position equal — or differ from — the selected pattern open in a new tab. The
+  pattern can be edited, with x / ? as don't-care bits, and **Allowed bit errors** lets rows match with up to that
+  many differing bits.
 - **Sync Word Search and Align** (Tools → Framing): finds a sync word (unique word) with optional bit errors and
   the inverted word (BPSK phase ambiguity: those frames are inverted back), then cuts the data into frames starting
   at each sync word, one per row. Select the sync word in the data before opening the tool and it becomes the

@@ -201,6 +201,18 @@ TEST_CASE("Filter rows by the bits at a column", "[frames][filter]") {
     // Don't-care bits: xx1x matches 0xA (1010) and 0x3 (0011), not 0x5 (0101).
     BitWriter dc;
     CHECK(filterRows(*src, g, 4, {0, 0, 1, 0}, {0, 0, 1, 0}, true, dc, c).first == 4);
+    // Allowed bit errors: 1011 is 1 bit from 1010 and 0011, 3 bits from 0101.
+    BitWriter e0, e1, e3, n1;
+    CHECK(filterRows(*src, g, 4, {1, 0, 1, 1}, {1, 1, 1, 1}, true, e0, c, 0).first == 0);
+    CHECK(filterRows(*src, g, 4, {1, 0, 1, 1}, {1, 1, 1, 1}, true, e1, c, 1).first == 4);
+    CHECK(rowsOf(*e1.finish("e1")) == std::vector<unsigned>{0x0AC0, 0x2AC2, 0x3AC3, 0x53C5});
+    CHECK(filterRows(*src, g, 4, {1, 0, 1, 1}, {1, 1, 1, 1}, true, e3, c, 3).first == 6);
+    CHECK(filterRows(*src, g, 4, {1, 0, 1, 1}, {1, 1, 1, 1}, false, n1, c, 1).first == 2); // the 0x5 rows
+    // Don't-care bits do not count as errors.
+    BitWriter dce;
+    CHECK(filterRows(*src, g, 4, {0, 0, 0, 0}, {1, 0, 0, 1}, true, dce, c, 1).first == 6); // 0xx0: 1 error at most
+    BitWriter dc0;
+    CHECK(filterRows(*src, g, 4, {0, 0, 0, 0}, {1, 0, 0, 1}, true, dc0, c, 0).first == 0); // every type has a 1 at the ends
 }
 
 TEST_CASE("Delete a selection: bits, rows, columns", "[frames][delete]") {

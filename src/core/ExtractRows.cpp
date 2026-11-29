@@ -2,6 +2,7 @@
 #include "core/ExtractRows.h"
 
 #include <algorithm>
+#include <bit>
 
 namespace bd {
 
@@ -58,7 +59,7 @@ std::uint64_t extractRows(const BitSource& src, const ResultStore& results, cons
 std::pair<std::uint64_t, std::uint64_t> filterRows(const BitSource& src, const RowGeometry& g, std::uint64_t column,
                                                    const std::vector<std::uint8_t>& value,
                                                    const std::vector<std::uint8_t>& care, bool keepEqual, BitWriter& out,
-                                                   JobControl& control) {
+                                                   JobControl& control, unsigned maxErrors) {
     struct Piece {
         std::uint64_t offset;
         unsigned bits;
@@ -84,9 +85,11 @@ std::pair<std::uint64_t, std::uint64_t> filterRows(const BitSource& src, const R
         }
         const BitPos start = g.rowStart(r);
         bool same = column + value.size() <= g.rowBits;
+        unsigned errors = 0;
         for (const Piece& p : pieces) {
             if (!same) break;
-            same = (readBits(src, start + p.offset, p.bits) & p.mask) == p.value;
+            errors += static_cast<unsigned>(std::popcount((readBits(src, start + p.offset, p.bits) & p.mask) ^ p.value));
+            same = errors <= maxErrors;
         }
         if (same != keepEqual) continue;
         for (std::uint64_t i = 0; i < g.rowBits; i += 64) {

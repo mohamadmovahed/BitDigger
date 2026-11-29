@@ -21,10 +21,11 @@ std::uint64_t extractRows(const BitSource& src, const ResultStore& results, cons
                           RowExtraction mode, BitWriter& out, JobControl& control);
 
 /// Writes every complete row whose bits [column, column + value.size()) match `value` where `care` is 1
-/// (keepEqual) or do not match (!keepEqual). Returns {rows written, rows checked}.
+/// (keepEqual) or do not match (!keepEqual). A row matches with at most `maxErrors` differing bits.
+/// Returns {rows written, rows checked}.
 std::pair<std::uint64_t, std::uint64_t> filterRows(const BitSource& src, const RowGeometry& rows, std::uint64_t column,
                                                    const std::vector<std::uint8_t>& value,
                                                    const std::vector<std::uint8_t>& care, bool keepEqual, BitWriter& out,
-                                                   JobControl& control);
+                                                   JobControl& control, unsigned maxErrors = 0);
 
 } // namespace bd

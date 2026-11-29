@@ -314,6 +314,8 @@ private:
             if (n == "unsort") {
                 p.drawLine(QPointF(3, 21), QPointF(21, 3));
             }
+        } else if (n == "filter") { // funnel
+            p.drawPolygon(QPolygonF({{4, 5}, {20, 5}, {14, 12.5}, {14, 19}, {10, 21}, {10, 12.5}}));
         } else if (n == "inspector") {
             p.drawEllipse(QPointF(12, 12), 8.5, 8.5);
             p.drawLine(QPointF(12, 11), QPointF(12, 16.5));

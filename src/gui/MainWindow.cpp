@@ -382,14 +382,15 @@ void MainWindow::createActions() {
     frames->setToolTipsVisible(true);
 
     // Row tools shown in Tools > Frames (see buildToolsMenu); actions of the window so their shortcuts work.
-    m_act["filter"] = new QAction(tr("&Filter Rows by Selected Bits..."), this);
+    m_act["filter"] = new QAction(lineIcon("filter"), tr("&Filter Rows..."), this);
     m_act["filter"]->setShortcut(QKeySequence(tr("Ctrl+Shift+K")));
-    m_act["filter"]->setToolTip(tr("Select bits inside a row, then keep the rows whose bits at that position equal "
-                                   "(or differ from) the selection  (Ctrl+Shift+K)"));
+    m_act["filter"]->setToolTip(tr("Filter rows: select bits inside a row, then keep the rows whose bits at that "
+                                   "position equal (or differ from) the selection, with some bit errors allowed  "
+                                   "(Ctrl+Shift+K)"));
     connect(m_act["filter"], &QAction::triggered, this, &MainWindow::filterRows);
-    m_act["sort-rows"] = new QAction(tr("&Sort Rows by Selected Columns..."), this);
+    m_act["sort-rows"] = new QAction(lineIcon("sort"), tr("&Sort Rows..."), this);
     m_act["sort-rows"]->setShortcut(QKeySequence(tr("Ctrl+Alt+S")));
-    m_act["sort-rows"]->setToolTip(tr("Sort the rows by the selected columns (up to 3, Ctrl adds selections); each "
+    m_act["sort-rows"]->setToolTip(tr("Sort rows by the selected columns (up to 3, Ctrl adds selections); each "
                                       "with its MSB on the left or right  (Ctrl+Alt+S)"));
     connect(m_act["sort-rows"], &QAction::triggered, this, &MainWindow::sortRowsBySelection);
     addAction(m_act["filter"]);
@@ -458,6 +459,15 @@ void MainWindow::createActions() {
         QSettings().setValue("view/byteBoundaries", on);
         m_view->setByteBoundaries(on ? 6 : 0);
     });
+    QAction* grid = view->addAction(tr("Show Bit &Grid When Zoomed In"));
+    grid->setCheckable(true);
+    grid->setChecked(QSettings().value("view/bitGrid", true).toBool());
+    grid->setToolTip(tr("Image view: thin lines between the bits and the rows, from 8-pixel zoom on"));
+    m_view->setBitGrid(grid->isChecked() ? 8 : 0);
+    connect(grid, &QAction::toggled, this, [this](bool on) {
+        QSettings().setValue("view/bitGrid", on);
+        m_view->setBitGrid(on ? 8 : 0);
+    });
     view->addSeparator();
     m_lsbFirstAction = view->addAction(tr("&LSB First in Each Byte"));
     m_lsbFirstAction->setCheckable(true);
@@ -498,7 +508,7 @@ void MainWindow::createActions() {
     help->addAction(tr("&About BitDigger"), this, &MainWindow::about);
 
     for (auto& [name, action] : m_act) {
-        action->setIcon(lineIcon(name));
+        action->setIcon(lineIcon(name == "sort-rows" ? QStringLiteral("sort") : QString(name)));
     }
     m_lsbFirstAction->setIcon(lineIcon("lsb"));
     m_invertAction->setIcon(lineIcon("invert"));
@@ -550,7 +560,8 @@ void MainWindow::createToolBar() {
     main->addSeparator();
     add("bookmark");
     add("field");
-    add("sort");
+    main->addAction(m_act.at("sort-rows")); // by the selected columns
+    main->addAction(m_act.at("filter"));
     add("unsort");
     m_mainToolBar = main;
     buildToolsMenu(); // now that the toolbar exists, the Python console button can go on it
@@ -2566,6 +2577,12 @@ void MainWindow::filterRows() {
     auto* equal = new QRadioButton(tr("Keep rows where these bits equal the pattern"), &dialog);
     auto* differ = new QRadioButton(tr("Keep rows where they differ from the pattern"), &dialog);
     (QSettings().value("filterRows/differ", false).toBool() ? differ : equal)->setChecked(true);
+    auto* errors = new QSpinBox(&dialog);
+    errors->setObjectName("allowedErrors");
+    errors->setRange(0, static_cast<int>(width));
+    errors->setValue(std::min(QSettings().value("filterRows/errors", 0).toInt(), static_cast<int>(width)));
+    errors->setToolTip(tr("A row still matches the pattern when at most this many of its bits differ (don't-care bits "
+                          "do not count)"));
     auto* error = new QLabel(&dialog);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("Filter"));
@@ -2584,6 +2601,7 @@ void MainWindow::filterRows() {
     layout->addWidget(where);
     auto* form = new QFormLayout;
     form->addRow(tr("Pattern:"), pattern);
+    form->addRow(tr("Allowed bit errors:"), errors);
     layout->addLayout(form);
     layout->addWidget(equal);
     layout->addWidget(differ);
@@ -2594,6 +2612,8 @@ void MainWindow::filterRows() {
         return;
     }
     QSettings().setValue("filterRows/differ", differ->isChecked());
+    QSettings().setValue("filterRows/errors", errors->value());
+    const auto maxErrors = static_cast<unsigned>(errors->value());
     std::vector<std::uint8_t> value, care;
     parseToolPattern(pattern->text().toStdString(), value, care);
     const bool keepEqual = equal->isChecked();
@@ -2607,16 +2627,17 @@ void MainWindow::filterRows() {
     task->label = tr("Filtering rows");
     task->control = control.get();
     task->owner = control;
-    task->work = [source = m_source, g, column, value, care, keepEqual, control, output] {
+    task->work = [source = m_source, g, column, value, care, keepEqual, maxErrors, control, output] {
         BitWriter writer;
-        std::tie(output->kept, output->rows) = bd::filterRows(*source, g, column, value, care, keepEqual, writer, *control);
+        std::tie(output->kept, output->rows) = bd::filterRows(*source, g, column, value, care, keepEqual, writer, *control, maxErrors);
         JobResult res;
         res.cancelled = control->cancelled();
         if (!res.cancelled && writer.bitCount() > 0) output->bits = writer.finish("filtered");
         return res;
     };
     const QString docTitle = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
-    const QString what = tr("bits %1-%2 %3 %4").arg(shownIndex(column)).arg(shownIndex(column + width - 1)).arg(keepEqual ? QStringLiteral("=") : QStringLiteral("≠"), pattern->text());
+    QString what = tr("bits %1-%2 %3 %4").arg(shownIndex(column)).arg(shownIndex(column + width - 1)).arg(keepEqual ? QStringLiteral("=") : QStringLiteral("≠"), pattern->text());
+    if (maxErrors) what += tr(" (≤ %n bit error(s))", nullptr, static_cast<int>(maxErrors)).replace(QStringLiteral("error(s)"), maxErrors == 1 ? QStringLiteral("error") : QStringLiteral("errors"));
     task->done = [this, output, docTitle, what, g](const JobResult& r, double) {
         if (r.cancelled) {
             statusBar()->showMessage(tr("Filter cancelled"), 3000);
@@ -3107,7 +3128,7 @@ void MainWindow::sortRowsBySelection() {
         return;
     }
     QDialog dialog(this);
-    dialog.setWindowTitle(tr("Sort Rows by Selected Columns"));
+    dialog.setWindowTitle(tr("Sort Rows"));
     auto* grid = new QGridLayout;
     grid->addWidget(new QLabel(tr("<b>Key</b>"), &dialog), 0, 0);
     grid->addWidget(new QLabel(tr("<b>Bits</b>"), &dialog), 0, 1);
