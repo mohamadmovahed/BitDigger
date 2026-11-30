@@ -78,8 +78,9 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   (Tools → Python → Open Scripts Folder) and `BITDIGGER_SCRIPT_PATH`.
 - **Channel coding** (Tools → Channel Coding, the `bitdigger_coding` plugin):
   - **Descrambler / Scrambler**: additive (synchronous) and self-synchronizing LFSR scramblers with presets
-    (IEEE 802.11, DVB, CCSDS, SONET/SDH, PRBS7–31, V.34/V.32, 64b/66b) or any polynomial and seed; optional restart
-    at every row.
+    (IEEE 802.11, DVB, CCSDS, SONET/SDH, PRBS7–31, V.34/V.32, 64b/66b) or any polynomial; optional restart
+    at every row. Enter a polynomial as `x^15 + x^14 + 1` or just its tap exponents, `15 14 0`. Only additive
+    scramblers take a seed; self-synchronizing ones fill their register from the data.
   - **Find Scrambler Polynomial**: Berlekamp–Massey on scrambled idle data or a PRBS gives the polynomial and the
     seed to descramble from the first bit.
   - **Convolutional Encode** and **Viterbi Decode**: rate 1/2–1/8 codes in octal notation, puncturing, inverted

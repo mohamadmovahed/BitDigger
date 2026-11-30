@@ -31,8 +31,50 @@ std::optional<Polynomial> parsePolynomial(std::string_view text, std::string* er
         }
     }
     if (s.empty()) {
-        setError(error, "Enter a polynomial such as x^7 + x^4 + 1");
+        setError(error, "Enter a polynomial such as x^7 + x^4 + 1 or taps such as 7 4 0");
         return std::nullopt;
+    }
+    // Tap list form: exponents separated by spaces or commas, e.g. "15 14 0" = x^15 + x^14 + 1.
+    if (s.find('x') == std::string::npos && s.find('+') == std::string::npos) {
+        Polynomial taps;
+        std::string number;
+        bool any = false;
+        auto flush = [&]() -> bool {
+            if (number.empty()) return true;
+            if (number.size() > 3) return false;
+            const auto e = static_cast<unsigned>(std::stoul(number));
+            number.clear();
+            any = true;
+            if (e == 0) return true; // the constant term (always present)
+            if (e > 64) return false;
+            taps.taps.push_back(e);
+            return true;
+        };
+        for (char c : text) {
+            if (std::isdigit(static_cast<unsigned char>(c))) {
+                number += c;
+            } else if (std::isspace(static_cast<unsigned char>(c)) || c == ',' || c == ';' || c == '[' || c == ']' ||
+                       c == '(' || c == ')' || c == '{' || c == '}') {
+                if (!flush()) {
+                    setError(error, "Tap exponents must be between 0 and 64");
+                    return std::nullopt;
+                }
+            } else {
+                setError(error, std::string("Unexpected character '") + c + "' (use x^n terms or tap numbers like 15 14 0)");
+                return std::nullopt;
+            }
+        }
+        if (!flush()) {
+            setError(error, "Tap exponents must be between 0 and 64");
+            return std::nullopt;
+        }
+        std::sort(taps.taps.begin(), taps.taps.end());
+        taps.taps.erase(std::unique(taps.taps.begin(), taps.taps.end()), taps.taps.end());
+        if (!any || taps.taps.empty()) {
+            setError(error, "Enter at least one nonzero tap, e.g. 15 14 0");
+            return std::nullopt;
+        }
+        return taps;
     }
     Polynomial p;
     bool constant = false;

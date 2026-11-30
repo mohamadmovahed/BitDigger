@@ -27,6 +27,12 @@ TEST_CASE("Polynomial parsing and formatting", "[coding][lfsr]") {
     CHECK(formatPolynomial(*p) == "x^7 + x^4 + 1");
     CHECK(parsePolynomial("1+x14+x^15")->taps == std::vector<unsigned>{14, 15});
     CHECK(parsePolynomial("x + 1")->taps == std::vector<unsigned>{1});
+    CHECK(parsePolynomial("15 14 0")->taps == std::vector<unsigned>{14, 15});
+    CHECK(parsePolynomial("15,14,0")->taps == parsePolynomial("x^15 + x^14 + 1")->taps);
+    CHECK(parsePolynomial("[7 4 0]")->taps == std::vector<unsigned>{4, 7});
+    CHECK_FALSE(parsePolynomial("0"));
+    CHECK_FALSE(parsePolynomial("15 99 0"));
+    CHECK_FALSE(parsePolynomial("15 a 0"));
     std::string err;
     CHECK_FALSE(parsePolynomial("x^7 + x^4", &err)); // no constant term
     CHECK_FALSE(parsePolynomial("y^3+1", &err));

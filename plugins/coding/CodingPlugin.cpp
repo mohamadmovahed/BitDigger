@@ -129,6 +129,10 @@ std::optional<ScramblerSetup> scramblerSetup(const ParamValues& p, std::string* 
     if (!poly) {
         return std::nullopt;
     }
+    if (type == Scrambler::Type::Multiplicative) {
+        // Self-synchronizing: the register fills from the data itself, so no initial value is needed.
+        return ScramblerSetup{*poly, type, std::vector<std::uint8_t>(poly->degree(), 0)};
+    }
     auto seed = parseSeed(seedText, poly->degree(), error);
     if (!seed) {
         return std::nullopt;
@@ -152,9 +156,11 @@ public:
         return {choice("preset", "Standard", names, 0, "A standard sets the polynomial, type and seed"),
                 choice("mode", "Mode", {"Descramble", "Scramble"}),
                 choice("type", "Type (custom)", {"Additive (synchronous)", "Multiplicative (self-synchronizing)"}),
-                text("polynomial", "Polynomial (custom)", "x^7 + x^4 + 1", "e.g. x^7 + x^4 + 1 or 1 + x^14 + x^15"),
-                text("seed", "Seed (custom)", "1111111",
-                     "Initial register, one bit per stage, most recent first (binary or 0x hex). Empty = all zeros."),
+                text("polynomial", "Polynomial (custom)", "x^7 + x^4 + 1",
+                     "x^15 + x^14 + 1, or just the tap exponents: 15 14 0"),
+                text("seed", "Seed (custom, additive only)", "1111111",
+                     "Initial register of an additive scrambler, one bit per stage, most recent first (binary or 0x "
+                     "hex). Empty = all zeros. Not used by self-synchronizing (multiplicative) scramblers."),
                 boolean("perFrame", "Restart at every row (frame)", false,
                         "Reload the seed at the start of each row, e.g. when every packet is scrambled separately")};
     }
@@ -263,7 +269,7 @@ public:
         pattern.tooltip = "Up to 64 bits. Empty: rank by structure (entropy).";
         return {pattern,
                 text("extra", "More polynomials to try (optional)", "",
-                     "Comma separated, e.g. x^17 + x^14 + 1, x^20 + x^3 + 1. Tried in all modes with an all-ones seed."),
+                     "Comma separated, e.g. x^17 + x^14 + 1, 20 3 0 (tap exponents). Tried in all modes with an all-ones seed."),
                 integer("sample", "Bits to test per candidate (kbit)", 512, 16, 100000),
                 boolean("rows", "Also try additive scramblers restarted at every row", true)};
     }

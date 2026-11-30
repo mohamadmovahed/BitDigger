@@ -2976,3 +2976,36 @@ TEST_CASE("Set Packet Lengths from Field, then clear them", "[gui][lengths]") {
     QTest::qWait(20);
     CHECK_FALSE(view->hasRowLengths());
 }
+
+TEST_CASE("Self-synchronizing descrambler takes taps and needs no seed", "[gui][plugins][scrambler]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* scrambler = registry.find("coding.scrambler");
+    REQUIRE(scrambler);
+    std::mt19937 rng(7);
+    std::string data;
+    for (int i = 0; i < 4000; ++i) data += (rng() & 1) ? '1' : '0';
+    ParamValues s;
+    s.set("preset", 0);
+    s.set("mode", 1);
+    s.set("type", 1);
+    s.setText("polynomial", "15 14 0");
+    s.setText("seed", "not a seed"); // ignored for multiplicative
+    s.set("perFrame", 0);
+    const auto source = fromBits(data);
+    CHECK(scrambler->validate(s, ToolInput{*source, 0, source->bitSize(), RowGeometry{source->bitSize(), 8, 0}, {}}).empty());
+    const auto [scrambled, report] = runRegistryTool(*scrambler, *source, s);
+    INFO(report);
+    CHECK(report.find("x^15 + x^14 + 1") != std::string::npos);
+    CHECK(scrambled != data);
+    ParamValues d = s;
+    d.set("mode", 0);
+    d.setText("polynomial", "x^15 + x^14 + 1");
+    d.setText("seed", "");
+    CHECK(runRegistryTool(*scrambler, *fromBits(scrambled), d).first == data);
+
+    // An additive scrambler still checks its seed.
+    ParamValues a = s;
+    a.set("type", 0);
+    CHECK_FALSE(scrambler->validate(a, ToolInput{*source, 0, source->bitSize(), RowGeometry{source->bitSize(), 8, 0}, {}}).empty());
+}
