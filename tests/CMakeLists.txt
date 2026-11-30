@@ -47,3 +47,10 @@ if(BITDIGGER_WITH_PYTHON)
     target_compile_definitions(python_module_tests PRIVATE BITDIGGER_MODULE_DIR="${CMAKE_BINARY_DIR}/src/app")
     catch_discover_tests(python_module_tests DISCOVERY_MODE PRE_TEST)
 endif()
+
+# AI agent access: tools, MCP protocol and the bitdigger-mcp bridge against a running server.
+add_executable(agent_tests test_agent.cpp)
+target_link_libraries(agent_tests PRIVATE bitdigger_agent bitdigger_tools Catch2::Catch2)
+target_compile_definitions(agent_tests PRIVATE BITDIGGER_MCP_BRIDGE="$<TARGET_FILE:bitdigger_mcp>")
+add_dependencies(agent_tests bitdigger_mcp)
+catch_discover_tests(agent_tests)

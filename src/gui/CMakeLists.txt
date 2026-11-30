@@ -1,7 +1,8 @@
 qt_add_library(bitdigger_gui STATIC
     BitView.h BitView.cpp
-    MainWindow.h MainWindow.cpp MainWindowEdit.cpp MainWindowDvb.cpp MainWindowAutocorr.cpp MainWindowInsert.cpp MainWindowLengths.cpp
+    MainWindow.h MainWindow.cpp MainWindowEdit.cpp MainWindowDvb.cpp MainWindowAutocorr.cpp MainWindowInsert.cpp MainWindowLengths.cpp MainWindowAgent.cpp
     MathInput.h MathInput.cpp
+    AgentPanel.h AgentPanel.cpp
     GotoDialog.h GotoDialog.cpp
     InspectorPanel.h InspectorPanel.cpp
     BookmarkPanel.h BookmarkPanel.cpp
@@ -31,7 +32,7 @@ qt_add_library(bitdigger_gui STATIC
     BbFrameWindow.h BbFrameWindow.cpp
 )
 target_include_directories(bitdigger_gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(bitdigger_gui PUBLIC bitdigger_core bitdigger_tools bitdigger_python Qt6::Widgets)
+target_link_libraries(bitdigger_gui PUBLIC bitdigger_core bitdigger_tools bitdigger_python bitdigger_agent Qt6::Widgets)
 target_compile_definitions(bitdigger_gui PRIVATE BITDIGGER_VERSION="${PROJECT_VERSION}")
 
 # Audio playback in the Voice Player (optional: without Qt Multimedia it can still save WAV files).

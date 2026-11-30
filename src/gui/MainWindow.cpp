@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/MainWindow.h"
+#include "agent/AgentServer.h"
 #include "gui/MathInput.h"
 
 #include "core/Export.h"
@@ -200,6 +201,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 }
 
 MainWindow::~MainWindow() {
+    m_agentServer.reset(); // cancels and waits for agent calls (they use this window as their workspace)
     if (m_task) {
         m_task->control->cancel();
     }
@@ -825,6 +827,8 @@ void MainWindow::createDocks() {
     });
     connect(m_entropyPanel, &EntropyPanel::jumpTo, this, [this](BitPos pos) { m_view->goTo(pos); });
 
+    createAgentPanel();
+
     m_voicePanel = new VoicePanel(this);
     m_voiceDock = new QDockWidget(tr("Voice Player"), this);
     m_voiceDock->setObjectName("voiceDock");
@@ -964,6 +968,7 @@ void MainWindow::createDocks() {
             tmpl->setShortcut(QKeySequence(tr("Ctrl+Shift+M")));
             menu->addAction(tmpl);
             menu->addAction(m_voiceDock->toggleViewAction());
+            menu->addAction(m_agentDock->toggleViewAction());
             m_inspectorDock->toggleViewAction()->setIcon(lineIcon("inspector"));
             m_bookmarkDock->toggleViewAction()->setIcon(lineIcon("bookmark"));
             m_fieldDock->toggleViewAction()->setIcon(lineIcon("field"));
@@ -1253,6 +1258,7 @@ int MainWindow::addDocument(std::unique_ptr<Document> doc) {
     storeCurrentDocument();
     const QString tip = doc->filePath.isEmpty() ? doc->origin : QDir::toNativeSeparators(doc->filePath);
     const QString title = doc->title;
+    doc->agentId = m_nextAgentId++;
     m_docs.push_back(std::move(doc));
     const int index = static_cast<int>(m_docs.size()) - 1;
     {

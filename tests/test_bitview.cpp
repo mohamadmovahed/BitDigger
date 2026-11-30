@@ -13,6 +13,8 @@
 #include "gui/SelectRangeDialog.h"
 #include "gui/SelectionPanel.h"
 #include "gui/MathInput.h"
+#include "gui/AgentPanel.h"
+#include "agent/AgentTools.h"
 #include "gui/IndexBase.h"
 #include "gui/Report.h"
 #include "gui/ComparePane.h"
@@ -3061,4 +3063,62 @@ TEST_CASE("Spin boxes and number edits take arithmetic", "[gui][expression]") {
     QTest::keyClicks(&edit, "2^10");
     QTest::keyClick(&edit, Qt::Key_Return);
     CHECK(edit.text() == "1024");
+}
+
+TEST_CASE("AI agents see the open tabs through MainWindow", "[gui][agent]") {
+    qputenv("BITDIGGER_PLUGIN_PATH", BITDIGGER_TEST_PLUGIN_DIR);
+    QSettings().setValue("agents/enabled", false);
+    QTemporaryDir dir;
+    std::vector<std::uint8_t> bytes;
+    for (int p = 0; p < 40; ++p) {
+        bytes.push_back(0x47);
+        for (int i = 1; i < 188; ++i) bytes.push_back(static_cast<std::uint8_t>(p * 7 + i * 13));
+    }
+    QFile f(dir.filePath("a.ts"));
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<qint64>(bytes.size()));
+    f.close();
+    MainWindow w;
+    w.resize(1200, 700);
+    w.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&w));
+    REQUIRE(w.openFile(f.fileName()));
+    w.view()->setRowBits(1504);
+    w.view()->selectRange(8, 16);
+
+    const agent::Workspace& ws = w;
+    const auto tabs = ws.tabs();
+    REQUIRE(tabs.size() == 1);
+    CHECK(tabs[0].current);
+    CHECK(tabs[0].geometry.rowBits == 1504);
+    CHECK(tabs[0].source->bitSize() == 40 * 188 * 8);
+    CHECK(tabs[0].hasSelection);
+    CHECK(tabs[0].selectionStart == 8);
+    CHECK_FALSE(ws.analysisTools().empty());
+
+    auto run = [&](const char* name, const QJsonObject& args) {
+        auto p = agent::prepareCall(name, args, ws);
+        if (auto* r = std::get_if<agent::CallResult>(&p)) return *r;
+        JobControl c;
+        return std::get<agent::CallJob>(p)(c);
+    };
+    const auto list = run("list_tabs", {});
+    INFO(list.text.toStdString());
+    CHECK(list.text.contains("\"a.ts\""));
+    CHECK(list.text.contains("columns 1504"));
+    const auto rows = run("read_rows", {{"rows", 2}, {"columns", 8}});
+    INFO(rows.text.toStdString());
+    CHECK(rows.text.contains("row 1 @1504: 47"));
+
+    // The panel's policy is what agents get.
+    auto* panel = w.findChild<AgentPanel*>();
+    REQUIRE(panel);
+    panel->findChild<QComboBox*>("agentLevel")->setCurrentIndex(0);
+    CHECK(ws.policy().level == agent::DataPolicy::Level::StatisticsOnly);
+    CHECK(run("read_bits", {{"start", 0}, {"length", 8}}).isError);
+    panel->findChild<QComboBox*>("agentLevel")->setCurrentIndex(1);
+    panel->findChild<QCheckBox*>("agentSelectionOnly")->setChecked(true);
+    CHECK_FALSE(run("read_bits", {{"selection", true}}).isError);
+    CHECK(run("read_bits", {{"start", 100}, {"length", 8}}).isError);
+    panel->findChild<QCheckBox*>("agentSelectionOnly")->setChecked(false);
 }

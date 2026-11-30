@@ -348,6 +348,56 @@ hidden until you go back.
   bytes / bits / 16- or 32-bit words, counted from the row start, the field start or the field end, plus a
   constant) — e.g. the IPv4 total length or a GSE length field. **Clear Packet Lengths** removes them.
 
+## AI agents (MCP)
+
+AI agents can analyse the data open in BitDigger: ask Claude Code, Codex, Gemini CLI, LM Studio or any other
+[Model Context Protocol](https://modelcontextprotocol.io) client "what is in the current tab?" and it uses
+BitDigger's own tools to find out — frame period, sync words, header fields, counters, scrambling — and quotes the
+bit offsets so you can check them. Cloud and local models both work: the client chooses the model.
+
+1. **View → AI Agents (MCP)** and tick **Allow AI agents to use BitDigger**. It is off until you switch it on.
+2. Register the `bitdigger-mcp` program (installed next to BitDigger) once in your client. The panel shows the exact
+   commands with the right path, e.g.
+
+   ```
+   claude mcp add bitdigger -- /path/to/bitdigger-mcp
+   codex mcp add bitdigger -- /path/to/bitdigger-mcp
+   gemini mcp add bitdigger /path/to/bitdigger-mcp
+   ```
+
+   or, in clients configured with JSON (Claude Desktop, Cursor, LM Studio, ...):
+   `{"mcpServers": {"bitdigger": {"command": "/path/to/bitdigger-mcp"}}}`. Check your client's documentation
+   for where that goes.
+3. Ask the agent about your data. It works on the tabs you have open and sees your column width, fields, packet
+   lengths and selection.
+
+**What agents may see** is your choice, enforced by BitDigger whatever the client or model does:
+
+- *Statistics only*: sizes, statistics, search positions and tool reports, never the bits themselves (and no values
+  of constant columns);
+- *Limited raw bits* (default): raw bits too, up to a number of bits per call, optionally only from inside your
+  selection;
+- *Full access*.
+
+Tool reports can quote decoded content (strings, packet contents): untick *Allow analysis tool reports* to hide them.
+Every call agents make is listed in the panel's activity log, with its arguments and result; **Cancel Running
+Calls** stops them, and editing the data waits until running calls finish.
+
+The tools agents get (all read-only for now):
+
+| Tool | What it does |
+|---|---|
+| `list_tabs`, `tab_summary` | open tabs; size, rows, fields, packet lengths, selection, entropy profile |
+| `read_bits`, `read_rows` | raw bits as hex or binary, linear or laid out as frames (within the data policy) |
+| `bit_statistics` | share of ones, transitions, longest runs, byte entropy, common byte values |
+| `column_statistics` | each bit column of the rows: constant (with its value), counter, random or varying |
+| `autocorrelation` | peaks of the ±1 autocorrelation (FFT): the frame period |
+| `search_pattern` | hits of a sync word, the most common distances between them, where they fall in the rows |
+| `list_analysis_tools`, `run_analysis_tool` | BitDigger's tools (CRC finder, descrambler search, HDLC, line codes, DVB, ...) with their reports and statistics of their output; the output is not kept as a tab yet |
+
+`bitdigger-mcp` talks MCP over stdin/stdout and forwards tool calls to the running BitDigger over a local socket
+that only your user account can open. Only one BitDigger window serves agents at a time.
+
 ## Building
 
 Requirements: CMake 3.21+, Ninja, a C++20 compiler (GCC 13+, Clang 17+ or MSVC 2022) and Qt 6.4 or newer.
@@ -474,6 +524,8 @@ src/python      Embedded Python (pybind11) module and its runtime loader: consol
 scripts         Python tool scripts (examples)
 src/tools       Built-in tools
 src/gui         Qt Widgets UI: BitView (virtualized view), main window, panels, dialogs
+src/agent       AI agent tools and the MCP server (Qt Core / Network)
+src/mcp_bridge  bitdigger-mcp: the stdio MCP server AI clients start
 plugins/example Example external plugin (Bit Statistics)
 src/app    Executable entry point
 tests      Catch2 unit tests and offscreen GUI tests

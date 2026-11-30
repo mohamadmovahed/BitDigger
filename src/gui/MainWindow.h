@@ -10,6 +10,7 @@
 #include "gui/BookmarkPanel.h"
 #include "gui/FieldPanel.h"
 #include "core/Offsets.h"
+#include "agent/AgentTools.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -46,6 +47,9 @@ class InspectorPanel;
 class PacketPanel;
 class FieldPanel;
 class ToolRegistry;
+namespace agent {
+class AgentServer;
+}
 class ConsolePanel;
 class ITool;
 class ResultsPanel;
@@ -54,7 +58,7 @@ struct JobResult;
 class JobControl;
 struct Bookmark;
 
-class MainWindow : public QMainWindow {
+class MainWindow : public QMainWindow, public agent::Workspace {
     Q_OBJECT
 public:
     explicit MainWindow(QWidget* parent = nullptr);
@@ -199,6 +203,7 @@ private:
         std::shared_ptr<EditableSource> editable; ///< the same data as `base` when the tab can be edited
         std::shared_ptr<const PacketLengths> lengths; ///< packet length of each row, when the rows are packets
         std::uint64_t savedRevision = 0;          ///< editable->revision() when last saved
+        int agentId = 0;                          ///< the tab's id for AI agents (stable while open)
     };
     void storeCurrentDocument();
     void activateDocument(int index);
@@ -305,6 +310,18 @@ private:
     int m_current = -1;
     QTabBar* m_docTabs = nullptr;
     std::unique_ptr<ToolRegistry> m_tools;
+    // AI agents (MCP): see MainWindowAgent.cpp
+    std::vector<agent::TabSnapshot> tabs() const override;
+    std::vector<const ITool*> analysisTools() const override;
+    agent::DataPolicy policy() const override;
+    void createAgentPanel();
+    /// True while agent tool calls read the tabs' data (edits must wait).
+    bool agentReading() const;
+    std::unique_ptr<agent::AgentServer> m_agentServer;
+    class AgentPanel* m_agentPanel = nullptr;
+    QDockWidget* m_agentDock = nullptr;
+    class QLabel* m_agentStatus = nullptr;
+    int m_nextAgentId = 1;
     QMenu* m_toolsMenu = nullptr;
     QToolBar* m_mainToolBar = nullptr;
     bool m_consoleOnToolbar = false;

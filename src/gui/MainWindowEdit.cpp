@@ -55,7 +55,7 @@ bool MainWindow::applyEdit(const QString& label, const std::function<std::vector
     if (!m_source || m_current < 0) {
         return false;
     }
-    if (jobRunning()) {
+    if (jobRunning() || agentReading()) {
         statusBar()->showMessage(tr("A task is reading the data; wait for it or cancel it first"), 4000);
         return false;
     }
@@ -296,7 +296,7 @@ void MainWindow::editUndo() {
         statusBar()->showMessage(tr("Nothing to undo in this tab"), 3000);
         return;
     }
-    if (jobRunning()) {
+    if (jobRunning() || agentReading()) {
         statusBar()->showMessage(tr("A task is reading the data; wait for it or cancel it first"), 4000);
         return;
     }
@@ -312,7 +312,7 @@ void MainWindow::editRedo() {
         statusBar()->showMessage(tr("Nothing to redo in this tab"), 3000);
         return;
     }
-    if (jobRunning()) {
+    if (jobRunning() || agentReading()) {
         statusBar()->showMessage(tr("A task is reading the data; wait for it or cancel it first"), 4000);
         return;
     }
