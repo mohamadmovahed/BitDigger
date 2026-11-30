@@ -208,6 +208,17 @@ QWidget* BbFrameWindow::encapsulationPage() {
     m_openPdus = new QPushButton(tr("GSE PDUs to New Tab"), page);
     m_saveBlocks = new QPushButton(tr("Save Block Transfer..."), page);
     auto* dataFields = new QPushButton(tr("Data Fields to New Tab"), page);
+    auto* frameRows = new QPushButton(tr("Frames to New Tab"), page);
+    frameRows->setObjectName("frameRows");
+    frameRows->setToolTip(tr("Every valid BBFrame (BBHEADER + data field) in its own row, padded with zeros to the longest"));
+    connect(frameRows, &QPushButton::clicked, this, [this] {
+        if (!openTab || !m_source || m_a->frames.empty()) return;
+        BitWriter w;
+        const std::uint64_t width = writeFrameRows(*m_source, m_a->frames, true, w);
+        openTab(w.finish("bbframes"), tr("BBFrames of %1").arg(m_title),
+                tr("%1 valid BBFrames of %2, one per row (BBHEADER + data field), padded with zeros").arg(m_a->frames.size()).arg(m_title),
+                width);
+    });
     m_savePcap->setToolTip(tr("Raw IP packets as a PCAP file for Wireshark"));
     m_saveBlocks->setToolTip(tr("The data of a TFTP-like transfer (UDP blocks of 516 / 1028 bytes: 00 03, block number, data), in block order"));
     auto current = [this]() -> const EncapResult* {
@@ -271,10 +282,11 @@ QWidget* BbFrameWindow::encapsulationPage() {
         openTab(bitsOf(m_a->data, "dvbs2"), tr("BBFrame data fields of %1").arg(m_title),
                 tr("The data fields of %1 BBFrames, one after the other").arg(m_a->frames.size()), 0);
     });
-    for (QPushButton* b : {m_openIp, m_savePcap, m_openTs, m_analyzeTs, m_openPdus, m_saveBlocks, dataFields}) b->setAutoDefault(false);
+    for (QPushButton* b : {m_openIp, m_savePcap, m_openTs, m_analyzeTs, m_openPdus, m_saveBlocks, dataFields, frameRows}) b->setAutoDefault(false);
     auto* actions = new QHBoxLayout;
     for (QPushButton* b : {m_openIp, m_savePcap, m_openTs, m_analyzeTs, m_openPdus, m_saveBlocks}) actions->addWidget(b);
     actions->addStretch(1);
+    actions->addWidget(frameRows);
     actions->addWidget(dataFields);
     auto* layout = new QVBoxLayout(page);
     layout->addWidget(m_results, 3);

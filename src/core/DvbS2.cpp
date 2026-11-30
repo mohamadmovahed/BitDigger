@@ -503,6 +503,7 @@ BbAnalysis analyzeBbFrames(const BitSource& src, BitPos begin, BitPos end, const
     }
     control.advance(end > lastReport ? end - lastReport : 0);
     a.searchedBytes = (end - begin) / 8;
+    if (!o.decode) return a;
     std::vector<Encapsulation> kinds = o.encapsulations;
     if (kinds.empty()) {
         for (int i = 0; i < kEncapsulations; ++i) kinds.push_back(static_cast<Encapsulation>(i));
@@ -521,6 +522,28 @@ BbAnalysis analyzeBbFrames(const BitSource& src, BitPos begin, BitPos end, const
         }
     }
     return a;
+}
+
+std::uint64_t writeFrameRows(const BitSource& src, const std::vector<BbFrame>& frames, bool withHeader, BitWriter& out) {
+    // The whole frame on the line: header + DFL bits (a trailing CRC-32 inside DFL stays with the frame).
+    auto bitsOf = [&](const BbFrame& f) { return std::uint64_t{f.header.dfl} + (withHeader ? 80 : 0); };
+    std::uint64_t width = 0;
+    for (const BbFrame& f : frames) width = std::max(width, bitsOf(f));
+    for (const BbFrame& f : frames) {
+        const BitPos start = f.pos + (withHeader ? 0 : 80);
+        const std::uint64_t n = bitsOf(f);
+        for (std::uint64_t done = 0; done < n;) {
+            const auto k = static_cast<unsigned>(std::min<std::uint64_t>(64, n - done));
+            out.writeBits(readBits(src, start + done, k), k);
+            done += k;
+        }
+        for (std::uint64_t z = n; z < width;) {
+            const auto k = static_cast<unsigned>(std::min<std::uint64_t>(64, width - z));
+            out.writeBits(0, k);
+            z += k;
+        }
+    }
+    return width;
 }
 
 } // namespace bd

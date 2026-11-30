@@ -742,8 +742,9 @@ class BbFrameTool final : public ITool {
 public:
     ToolInfo info() const override {
         return {"dvbs2.bbframes", "BBFrame Extract", "DVB-S2",
-                "Finds DVB-S2 / S2X baseband frames (BBHEADER with a correct CRC-8) and extracts what their data fields "
-                "carry with one encapsulation, or the one that explains the most data: IP, byte-swapped IP, MPEG-TS "
+                "Finds the valid DVB-S2 / S2X baseband frames (BBHEADER with a correct CRC-8) and opens them one per row "
+                "(header + data field, or the data field only), padded with zeros to the longest frame. It can also "
+                "extract what the data fields carry with one encapsulation, or the one that explains the most data: IP, byte-swapped IP, MPEG-TS "
                 "(sync byte or CRC-8 by SYNCD / from the field start) or GSE (standard or length - 2, 8-bit or 6+2-bit "
                 "fragment ID). The formats follow the Don't Look Up parsers. For the full comparison use "
                 "Tools > DVB-S2 > BBFrame Analysis."};
@@ -757,8 +758,11 @@ public:
         pcap.type = ParamDef::Type::SaveFile;
         pcap.choices = {"PCAP files (*.pcap);;All files (*)"};
         return {choice("encap", "Encapsulation", encaps),
-                choice("output", "Output", {"IP packets (one per row)", "TS packets (188 bytes per row)", "GSE PDUs (one per row)",
-                                            "BBFrame data fields"}),
+                choice("output", "Output",
+                       {"IP packets (one per row)", "TS packets (188 bytes per row)", "GSE PDUs (one per row)",
+                        "BBFrame data fields, one after the other", "BBFrames, one per row (BBHEADER + data field)",
+                        "BBFrame data fields, one per row"},
+                       4),
                 boolean("anybit", "Look for frames at every bit", false),
                 boolean("ipv6", "Also find IPv6 packets", true),
                 pcap};
@@ -769,6 +773,46 @@ public:
         o.ipv6 = v.flag("ipv6");
         const auto encap = v.integer("encap");
         if (encap > 0) o.encapsulations = {static_cast<Encapsulation>(encap - 1)};
+        const auto output = v.integer("output", 4);
+        if (output >= 4) { // the frames themselves, one per row: no encapsulation needed
+            o.decode = false;
+            const BbAnalysis a = analyzeBbFrames(in.source, in.begin, in.end, o, control);
+            if (a.cancelled) return;
+            const bool withHeader = output == 4;
+            out.rowBits = writeFrameRows(in.source, a.frames, withHeader, out.bits);
+            out.outputName = withHeader ? "BBFrames" : "BBFrame data fields";
+            std::ostringstream r;
+            r << a.frames.size() << " valid BBFrames" << (a.truncated ? " (the first ones)" : "");
+            if (!a.frames.empty()) {
+                std::uint64_t lo = ~std::uint64_t{0}, hi = 0;
+                std::map<std::string, std::uint64_t> kinds;
+                for (const BbFrame& f : a.frames) {
+                    lo = std::min<std::uint64_t>(lo, f.header.dfl / 8);
+                    hi = std::max<std::uint64_t>(hi, f.header.dfl / 8);
+                    std::string k = BbHeader::tsGsName(f.header.tsGs());
+                    if (!f.header.singleStream()) k += ", ISI " + std::to_string(f.header.isi());
+                    ++kinds[k];
+                }
+                r << ", one per row" << (withHeader ? " (10-byte BBHEADER + data field)" : " (data field)")
+                  << ", rows of " << out.rowBits / 8 << " bytes; shorter frames are padded with zeros.\n"
+                  << "Data field length: " << lo << (lo == hi ? "" : " to " + std::to_string(hi)) << " bytes.";
+                if (a.trailingCrcFrames) r << " " << a.trailingCrcFrames << " end with a CRC-32.";
+                if (a.highEfficiencyFrames) r << " " << a.highEfficiencyFrames << " in high efficiency mode.";
+                r << "\n\n";
+                for (const auto& [k, n] : kinds) r << "  " << k << ": " << n << " frames\n";
+                r << "\nFirst frames:\n";
+                for (std::size_t i = 0; i < a.frames.size() && i < 10; ++i) {
+                    const BbFrame& f = a.frames[i];
+                    r << "  #" << i + in.indexBase << "  " << offsetText(f.pos) << "  DFL " << f.header.dfl / 8
+                      << " B, UPL " << f.header.upl / 8 << " B, SYNCD " << f.header.syncd / 8 << '\n';
+                }
+            } else {
+                r << ". Nothing was found (no 10-byte BBHEADER with a correct CRC-8)."
+                  << (o.anyBit ? "" : " Try \"Look for frames at every bit\" for data not aligned to bytes.");
+            }
+            out.report = r.str();
+            return;
+        }
         const BbAnalysis a = analyzeBbFrames(in.source, in.begin, in.end, o, control);
         if (a.cancelled) return;
         std::ostringstream r;

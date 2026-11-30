@@ -2552,6 +2552,14 @@ TEST_CASE("BBFrame Extract tool", "[gui][plugins][dvbs2]") {
     CHECK(report.find("1 BBFrames") != std::string::npos);
     CHECK(report.find("* gse-stdlen-std") != std::string::npos);
     CHECK(rows.size() == 5 * ips[0].size() * 8);
+    // Default output: the frames one per row (here one frame: header + data field).
+    ParamValues def;
+    def.set("encap", 0);
+    def.set("ipv6", 1);
+    const auto [frameRows, frameReport] = runRegistryTool(*tool, *fromBits(bits), def);
+    INFO(frameReport);
+    CHECK(frameReport.find("1 valid BBFrames, one per row") != std::string::npos);
+    CHECK(frameRows == bits);
 }
 
 TEST_CASE("Autocorrelation window: drag zoom and find maximum", "[gui][autocorr]") {

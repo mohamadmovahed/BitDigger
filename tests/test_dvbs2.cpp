@@ -226,3 +226,38 @@ TEST_CASE("Transport stream tables: PAT, PMT, SDT, NIT, EIT, TDT and PIDs", "[ts
     CHECK(dvbText(reinterpret_cast<const std::uint8_t*>("\x15" "caf\xC3\xA9"), 6) == "caf\xC3\xA9");
     CHECK(dvbText(reinterpret_cast<const std::uint8_t*>("caf\xE9"), 4) == "caf\xC3\xA9");
 }
+
+TEST_CASE("BBFrames one per row", "[dvbs2]") {
+    // Three frames with data fields of 20, 50 and 30 bytes, junk and gaps between them.
+    Bytes capture(13, 0x5A);
+    std::vector<Bytes> frames;
+    for (unsigned n : {20u, 50u, 30u}) {
+        Bytes field(n);
+        for (unsigned i = 0; i < n; ++i) field[i] = static_cast<std::uint8_t>(n + i);
+        frames.push_back(bbFrame(field, n, 3, 188, 0, 7));
+        capture.insert(capture.end(), frames.back().begin(), frames.back().end());
+        capture.insert(capture.end(), {0x00, 0x11, 0x22});
+    }
+    const auto src = source(capture);
+    JobControl control;
+    BbOptions o;
+    o.decode = false;
+    const BbAnalysis a = analyzeBbFrames(*src, 0, src->bitSize(), o, control);
+    REQUIRE(a.frames.size() == 3);
+    CHECK(a.results.empty()); // nothing decoded
+    BitWriter w;
+    const std::uint64_t width = writeFrameRows(*src, a.frames, true, w);
+    CHECK(width == (10 + 50) * 8);
+    const auto rows = w.finish("rows");
+    REQUIRE(rows->bitSize() == 3 * width);
+    for (std::size_t r = 0; r < 3; ++r) {
+        Bytes row = frames[r];
+        row.resize(60, 0);
+        for (std::size_t i = 0; i < 60; ++i) CHECK(readBits(*rows, r * width + i * 8, 8) == row[i]);
+    }
+    BitWriter d;
+    CHECK(writeFrameRows(*src, a.frames, false, d) == 50 * 8);
+    const auto fields = d.finish("fields");
+    CHECK(readBits(*fields, 0, 8) == 20);      // first data field byte of frame 1
+    CHECK(readBits(*fields, 400, 8) == 50);    // frame 2 starts the second row
+}

@@ -31,6 +31,8 @@ public:
     std::function<void(std::shared_ptr<const BitSource> ts, const QString& title)> analyzeTs;
 
     QTabWidget* tabs() const { return m_tabs; }
+    /// The analysed data (for "Frames to New Tab": the frames are copied from it).
+    void setSource(std::shared_ptr<const BitSource> source) { m_source = std::move(source); }
     /// Selects an encapsulation row (index in BbAnalysis::results).
     void selectResult(int index);
     int selectedResult() const;
@@ -43,6 +45,7 @@ private:
     void updateButtons();
 
     std::shared_ptr<const BbAnalysis> m_a;
+    std::shared_ptr<const BitSource> m_source;
     QString m_title;
     QTabWidget* m_tabs;
     QTableWidget* m_results = nullptr;

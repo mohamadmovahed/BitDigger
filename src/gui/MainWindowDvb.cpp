@@ -96,6 +96,7 @@ void MainWindow::bbFrameAnalysis() {
     task->done = [this, result, title, source = m_source](const JobResult& r, double) {
         if (r.cancelled) return;
         auto* w = new BbFrameWindow(result, title, this);
+        w->setSource(source);
         w->jumpTo = [this, source](BitPos pos, std::uint64_t bits) {
             if (m_source != source) {
                 statusBar()->showMessage(tr("Switch to the tab that was analysed to show the frame"), 4000);

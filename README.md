@@ -165,8 +165,11 @@ the Qt and Microsoft C++ runtimes. They are attached to each
     IDs; *Tables* — PAT, CAT, PMT, NIT, SDT, EIT present / following, TDT / TOT — as a tree with decoded
     descriptors (service, network name, satellite / cable / terrestrial delivery, CA, language, teletext,
     subtitles, AC-3 …). Double-click a PID to select its first packet; save it all as HTML.
-  - **BBFrame Extract** (tool, for recipes and Python): the same extraction with one chosen (or the best)
-    encapsulation, output as IP packets, TS packets, GSE PDUs or data fields, optionally to PCAP.
+  - **BBFrame Extract** (tool, also for recipes and Python): finds the valid BBFrames and opens them **one per
+    row** (BBHEADER + data field, or the data field only), padded with zeros to the longest, so the header fields
+    line up in columns. It can also extract with one chosen (or the best) encapsulation: IP packets, TS packets,
+    GSE PDUs or the data fields one after the other, optionally to PCAP. The BBFrame Analysis window has the same
+    **Frames to New Tab**.
 - **Voice** (Tools → Voice):
   - **Voice Player** (`Ctrl+Shift+A`, also View → Voice Player): plays the selection, the whole data or from the
     cursor as audio. Settings: encoding (signed / unsigned linear PCM, A-law or µ-law G.711), bits per sample

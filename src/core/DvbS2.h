@@ -8,6 +8,7 @@
 #pragma once
 
 #include "core/BitSource.h"
+#include "core/BitWriter.h"
 #include "core/Job.h"
 
 #include <array>
@@ -113,6 +114,7 @@ struct BbOptions {
     bool ipv6 = true;              ///< also look for IPv6 packets (checked by their TCP / UDP / ICMPv6 checksum)
     std::uint64_t maxFrames = 2'000'000;
     std::vector<Encapsulation> encapsulations; ///< empty = all
+    bool decode = true; ///< false: only find the frames (no encapsulation is tried)
 };
 
 struct BbAnalysis {
@@ -134,6 +136,10 @@ BbAnalysis analyzeBbFrames(const BitSource& src, BitPos begin, BitPos end, const
 /// Decodes concatenated data fields with one encapsulation (`frames` give the field boundaries and headers).
 EncapResult decodeEncapsulation(Encapsulation kind, const std::vector<BbFrame>& frames, const std::vector<std::uint8_t>& data,
                                 bool ipv6);
+
+/// The frames one per row: each frame's bits (10-byte BBHEADER + data field, or the data field only) padded with
+/// zeros to the longest. Returns the row width in bits (0 when there are no frames).
+std::uint64_t writeFrameRows(const BitSource& src, const std::vector<BbFrame>& frames, bool withHeader, BitWriter& out);
 
 /// Valid IPv4 packets (header checksum) and, with `ipv6`, IPv6 packets (transport checksum) in a byte stream:
 /// (offset, length) pairs.
