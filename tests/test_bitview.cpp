@@ -53,6 +53,9 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QDialog>
+#include <QSpinBox>
+#include <QTimer>
 
 using namespace bd;
 
@@ -2576,4 +2579,54 @@ TEST_CASE("Rank analysis, column elimination: dependent columns zero, pivots on 
     // invertible column transform, so each output row is determined by its input row. The pivot rows are
     // distinct input rows, and every input row appears once.
     CHECK(std::set<std::string>(out.begin(), out.end()).size() <= out.size());
+}
+
+TEST_CASE("Insert Tab: columns after the selected columns, from the real window", "[gui][insert]") {
+    QSettings().remove("insert");
+    QTemporaryDir dir;
+    auto writeFile = [&](const QString& name, const std::vector<std::uint8_t>& bytes) {
+        QFile f(dir.filePath(name));
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<qint64>(bytes.size()));
+        return dir.filePath(name);
+    };
+    const QString pathB = writeFile("b.bin", {0x12, 0x34});                   // with rows of 8 bits: 0x12, 0x34
+    const QString pathA = writeFile("a.bin", {0xA1, 0xA2, 0xA3, 0xA4, 0xA5}); // with rows of 8 bits: 5 rows
+    MainWindow w;
+    w.resize(1200, 700);
+    w.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&w));
+    REQUIRE(w.openFile(pathB));
+    w.view()->setRowBits(8);
+    REQUIRE(w.openFile(pathA));
+    auto* tabs = w.findChild<QTabBar*>("documentTabs");
+    tabs->setCurrentIndex(0); // B: store its row width in its view state
+    w.view()->setRowBits(8);
+    tabs->setCurrentIndex(1);
+    BitView* view = w.view();
+    view->setRowBits(8);
+    view->setSelectTool(BitView::SelectTool::Columns);
+    view->selectWholeColumns(0, 4); // columns 1-4
+    QString seenMode, seenPos;
+    QTimer::singleShot(200, [&] {
+        auto* d = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!d) return;
+        seenMode = d->findChild<QComboBox*>("mode")->currentText();
+        d->findChild<QComboBox*>("side")->setCurrentIndex(1); // after
+        seenPos = d->findChild<QSpinBox*>("position")->text();
+        d->accept();
+    });
+    for (QAction* a : w.findChildren<QAction*>()) {
+        if (a->text().remove('&') == "Insert Tab...") { a->trigger(); break; }
+    }
+    for (int i = 0; i < 50 && tabs->count() < 3; ++i) QTest::qWait(50);
+    REQUIRE(tabs->count() == 3);
+    CHECK(seenMode.startsWith("Its columns"));
+    CHECK(seenPos == "4"); // after the last selected column (counted from 1)
+    CHECK(view->rowBits() == 16);
+    const BitSource* r = view->source();
+    // Rows: a[0..3] b a[4..7]; B has 2 rows, then zeros.
+    std::vector<unsigned> rows;
+    for (BitPos p = 0; p + 16 <= r->bitSize(); p += 16) rows.push_back(static_cast<unsigned>(readBits(*r, p, 16)));
+    CHECK(rows == std::vector<unsigned>{0xA121, 0xA342, 0xA003, 0xA004, 0xA005});
 }

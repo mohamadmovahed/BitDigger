@@ -233,6 +233,11 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   Results panel with the decoded values; F3 steps through them.
 
   ![Runs of float values found in telemetry rows](docs/images/floats.png)
+- **Insert Tab** (Edit, Tools → Frames, `Ctrl+Alt+N`): inserts the data of another tab into this one, as a new
+  tab: its **rows at one place** (cut to this tab's row width, before / after a row), its **columns at one place**
+  (row by row, before / after a column: rows get wider), its **rows interleaved** with this tab's rows, or **one row
+  every N rows**. The place comes from the selection (Row tool: a row, Column tool: a column) and can be edited.
+  Each tab keeps its own row width; where one is shorter or narrower, zero bits fill in.
 - **Bit grid** (View → Show Bit Grid When Zoomed In): in the Image view from 8-pixel zoom, thin lines between
   the bits and the rows; the byte boundary lines are drawn thicker.
 - **Sort Rows** (toolbar, Tools → Frames, Ctrl+Alt+S): the selected column ranges (up to 3, in

@@ -28,4 +28,25 @@ std::pair<std::uint64_t, std::uint64_t> filterRows(const BitSource& src, const R
                                                    const std::vector<std::uint8_t>& care, bool keepEqual, BitWriter& out,
                                                    JobControl& control, unsigned maxErrors = 0);
 
+/// How InsertData puts one data (B) into another (A). Rows are rows of each data's own geometry; where one is
+/// shorter, zero bits fill in, so nothing is lost.
+enum class InsertMode {
+    RowsAt,     ///< all of B, cut into rows of A's width, before / after row `index` of A
+    ColumnsAt,  ///< row i of B before / after column `index` in row i of A (rows get wider by B's width)
+    Interleave, ///< row i of B before / after row i of A
+    EveryN      ///< the next row of B before / after every `everyN` rows of A
+};
+
+struct InsertSpec {
+    InsertMode mode = InsertMode::RowsAt;
+    bool after = true;
+    std::uint64_t index = 0;  ///< row (RowsAt) or column (ColumnsAt) of A, from 0
+    std::uint64_t everyN = 1; ///< EveryN
+};
+
+/// Writes A with B inserted; returns the row width of the result. A's bits before its first row (shift) come first
+/// unchanged; B's bits before its first row are not used.
+std::uint64_t insertData(const BitSource& a, const RowGeometry& ga, const BitSource& b, const RowGeometry& gb,
+                         const InsertSpec& spec, BitWriter& out, JobControl& control);
+
 } // namespace bd

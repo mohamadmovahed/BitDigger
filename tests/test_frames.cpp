@@ -307,3 +307,49 @@ TEST_CASE("Sort keys with the MSB on the right", "[frames][sort]") {
     for (std::uint64_t r = 0; r < order->rowCount(); ++r) frames.push_back(order->frameAt(r));
     CHECK(frames == std::vector<std::uint64_t>{0, 2, 1, 3});
 }
+
+TEST_CASE("Insert one data into another: rows, columns, interleaved, every N rows", "[frames][insert]") {
+    // A: 2-bit shift "11", then rows 0xA1 0xA2 0xA3 0xA4 (8 bits). B: rows 0x1 0x2 0x3 (4 bits).
+    BitWriter wa;
+    wa.writeBits(0b11, 2);
+    for (unsigned v : {0xA1u, 0xA2u, 0xA3u, 0xA4u}) wa.writeBits(v, 8);
+    const auto a = wa.finish("a");
+    BitWriter wb;
+    for (unsigned v : {0x1u, 0x2u, 0x3u}) wb.writeBits(v, 4);
+    const auto b = wb.finish("b");
+    const RowGeometry ga{a->bitSize(), 8, 2}, gb{b->bitSize(), 4, 0};
+    JobControl c;
+    // The result as (shift bits, rows of `width`).
+    auto run = [&](const InsertSpec& spec, std::uint64_t& width) {
+        BitWriter out;
+        width = insertData(*a, ga, *b, gb, spec, out, c);
+        const auto r = out.finish("r");
+        std::vector<unsigned> rows;
+        CHECK(readBits(*r, 0, 2) == 0b11); // A's shift first
+        for (BitPos p = 2; p + width <= r->bitSize(); p += width) rows.push_back(static_cast<unsigned>(readBits(*r, p, static_cast<unsigned>(width))));
+        CHECK((r->bitSize() - 2) % width == 0);
+        return rows;
+    };
+    std::uint64_t w = 0;
+    // B as rows of 8 bits (12 bits -> 0x12, 0x30 padded) after row 2 (index 1).
+    CHECK(run({InsertMode::RowsAt, true, 1, 1}, w) == std::vector<unsigned>{0xA1, 0xA2, 0x12, 0x30, 0xA3, 0xA4});
+    CHECK(w == 8);
+    CHECK(run({InsertMode::RowsAt, false, 0, 1}, w) == std::vector<unsigned>{0x12, 0x30, 0xA1, 0xA2, 0xA3, 0xA4});
+    // Columns: B's 4 bits after column 4 (index 3) of each row; row 4 of B is missing -> zeros.
+    CHECK(run({InsertMode::ColumnsAt, true, 3, 1}, w) == std::vector<unsigned>{0xA11, 0xA22, 0xA33, 0xA04});
+    CHECK(w == 12);
+    CHECK(run({InsertMode::ColumnsAt, false, 0, 1}, w) == std::vector<unsigned>{0x1A1, 0x2A2, 0x3A3, 0x0A4});
+    // Interleaved, B padded to 8 bits on the right: 0x1 -> 0x10.
+    CHECK(run({InsertMode::Interleave, true, 0, 1}, w) == std::vector<unsigned>{0xA1, 0x10, 0xA2, 0x20, 0xA3, 0x30, 0xA4, 0x00});
+    CHECK(run({InsertMode::Interleave, false, 0, 1}, w) == std::vector<unsigned>{0x10, 0xA1, 0x20, 0xA2, 0x30, 0xA3, 0x00, 0xA4});
+    // Every 3 rows: the next B row before each group.
+    CHECK(run({InsertMode::EveryN, false, 0, 3}, w) == std::vector<unsigned>{0x10, 0xA1, 0xA2, 0xA3, 0x20, 0xA4});
+    CHECK(run({InsertMode::EveryN, true, 0, 2}, w) == std::vector<unsigned>{0xA1, 0xA2, 0x10, 0xA3, 0xA4, 0x20});
+    // B longer than A (interleave): A's missing rows are zeros.
+    const RowGeometry gShort{2 + 16, 8, 2}; // only 2 rows of A
+    BitWriter out;
+    insertData(*a, gShort, *b, gb, {InsertMode::Interleave, true, 0, 1}, out, c);
+    const auto r = out.finish("r");
+    CHECK(r->bitSize() == 2 + 6 * 8);
+    CHECK(readBits(*r, 2 + 4 * 8, 16) == 0x0030); // row 3 of A is zeros, then B's 0x3
+}

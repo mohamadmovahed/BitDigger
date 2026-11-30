@@ -231,6 +231,11 @@ void MainWindow::createActions() {
                                           &MainWindow::deleteSelectionToNewTab);
     m_act["delete-tab"]->setToolTip(tr("Open a new tab with the data without the selected bits, rows or columns "
                                        "(the file itself is not changed)  (Ctrl+Shift+Del)"));
+    m_act["insert-tab"] = edit->addAction(tr("&Insert Tab..."));
+    m_act["insert-tab"]->setShortcut(QKeySequence(tr("Ctrl+Alt+N")));
+    m_act["insert-tab"]->setToolTip(tr("Insert the data of another tab before or after rows or columns of this one, "
+                                       "or interleaved with its rows; the result opens in a new tab  (Ctrl+Alt+N)"));
+    connect(m_act["insert-tab"], &QAction::triggered, this, &MainWindow::insertTab);
     QMenu* copyAs = createCopyMenu(edit);
     copyAs->setTitle(tr("Copy &As"));
     edit->addMenu(copyAs);
@@ -395,6 +400,7 @@ void MainWindow::createActions() {
     connect(m_act["sort-rows"], &QAction::triggered, this, &MainWindow::sortRowsBySelection);
     addAction(m_act["filter"]);
     addAction(m_act["sort-rows"]);
+
 
     // Tools
     m_toolsMenu = menuBar()->addMenu(tr("&Tools"));
@@ -3266,6 +3272,7 @@ void MainWindow::buildToolsMenu() {
             sub->addSeparator();
             sub->addAction(m_act.at("filter"));
             sub->addAction(m_act.at("sort-rows"));
+            sub->addAction(m_act.at("insert-tab"));
         }
         sub->setToolTipsVisible(true);
     }
