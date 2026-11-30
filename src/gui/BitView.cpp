@@ -1081,7 +1081,69 @@ int BitView::gutterChars() const {
 }
 
 int BitView::gutterWidth() const {
-    return static_cast<int>(std::ceil(gutterChars() * m_fontCharWidth)) + 2 * kPad;
+    const int lc = lengthChars();
+    return static_cast<int>(std::ceil((gutterChars() + (lc ? lc + 2 : 0)) * m_fontCharWidth)) + 2 * kPad;
+}
+
+void BitView::setRowLengths(std::shared_ptr<const std::vector<std::uint64_t>> lengths) {
+    m_rowLengths = std::move(lengths);
+    updateScrollBars();
+    m_ruler->update();
+    viewport()->update();
+}
+
+std::uint64_t BitView::rowLength(std::uint64_t displayRow) const {
+    const std::uint64_t whole = rowBitsOf(displayRow);
+    if (!m_rowLengths) return whole;
+    const std::uint64_t frame = frameOfRow(displayRow);
+    return frame < m_rowLengths->size() ? std::min((*m_rowLengths)[frame], whole) : whole;
+}
+
+void BitView::setLengthFormat(LengthFormat format) {
+    m_lengthFormat = format;
+    updateScrollBars();
+    m_ruler->update();
+    viewport()->update();
+}
+
+QString BitView::lengthText(std::uint64_t bits) const {
+    switch (m_lengthFormat) {
+    case LengthFormat::BitsDecimal: return QString::number(bits);
+    case LengthFormat::BytesHex:
+        return QStringLiteral("0x%1").arg(bits / 8, 0, 16).toUpper().replace(QStringLiteral("0X"), QStringLiteral("0x")) +
+               (bits % 8 ? QStringLiteral(".%1").arg(bits % 8) : QString());
+    case LengthFormat::BytesBinary: return QString::number(bits / 8, 2) + (bits % 8 ? QStringLiteral(".%1").arg(bits % 8) : QString());
+    case LengthFormat::BytesDecimal: break;
+    }
+    return QString::number(bits / 8) + (bits % 8 ? QStringLiteral(".%1").arg(bits % 8) : QString());
+}
+
+int BitView::lengthChars() const {
+    if (!m_rowLengths) return 0;
+    // Wide enough for the whole row's length (the largest a length can be).
+    return std::max(3, static_cast<int>(lengthText(m_geometry.rowBits).size() + (m_geometry.rowBits % 8 ? 0 : 2)));
+}
+
+void BitView::paintPadding(QPainter& p) {
+    if (!m_rowLengths || !m_source) return;
+    const RowLayout lay = layout();
+    const qreal xData = gutterWidth() + kPad - horizontalScrollBar()->value();
+    const qreal xEnd = xData + columnX(lay.columns());
+    QColor hatch = palette().color(QPalette::Text);
+    hatch.setAlpha(m_format == DisplayFormat::Image ? 140 : 110);
+    QColor wash = palette().color(QPalette::Mid);
+    wash.setAlpha(m_format == DisplayFormat::Image ? 150 : 110);
+    const std::uint64_t last = std::min(m_topRow + visibleRows() + 1, rowCount());
+    for (std::uint64_t row = m_topRow; row < last; ++row) {
+        const std::uint64_t len = rowLength(row), whole = rowBitsOf(row);
+        if (len >= whole) continue;
+        // From the first unit wholly past the packet to the end of the row.
+        const std::uint64_t unit = (len + lay.unitBits - 1) / lay.unitBits;
+        const qreal x0 = unit >= lay.unitsPerRow() ? xEnd : xData + columnX(lay.columnOfUnit(unit));
+        const QRectF r(x0, static_cast<qreal>(row - m_topRow) * m_lineHeight, xEnd - x0, m_lineHeight);
+        p.fillRect(r, wash);
+        p.fillRect(r, QBrush(hatch, Qt::BDiagPattern));
+    }
 }
 
 QString BitView::offsetText(std::uint64_t row) const {
@@ -1583,6 +1645,7 @@ void BitView::paintEvent(QPaintEvent*) {
         paintFields(p, false);
         paintTextRows(p, firstCol, lastCol);
     }
+    paintPadding(p);
     paintMarks(p);
     paintCursor(p);
     if (m_zoomDragging) {
@@ -1614,6 +1677,14 @@ void BitView::paintGutterLabels(QPainter& p) {
     for (std::uint64_t row = first; row < m_topRow + lines && row < rows; row += every) {
         const int y = static_cast<int>(row - m_topRow) * m_lineHeight;
         p.drawText(kPad, y + m_ascent, offsetText(row));
+        if (const int lc = lengthChars()) { // the packet length, right-aligned after the offset
+            const QString text = lengthText(rowLength(row));
+            const qreal x = kPad + (gutterChars() + 2 + lc) * m_fontCharWidth - static_cast<qreal>(text.size()) * m_fontCharWidth;
+            const QPen keep = p.pen();
+            p.setPen(blend(accentColor(), pal.color(QPalette::Base), 0.15));
+            p.drawText(QPointF(x, y + m_ascent), text);
+            p.setPen(keep);
+        }
         if (every > 1) {
             p.drawLine(tickX - 4, y, tickX, y);
         }
@@ -1930,6 +2001,10 @@ void BitView::paintRuler(QPainter& p, const QRect& rect) {
     p.drawText(QRect(kPad, 0, gw - 2 * kPad, m_fontLineHeight + 2), Qt::AlignVCenter | Qt::AlignLeft, unitLabel);
     p.drawText(QRect(kPad, m_fontLineHeight + 3, gw - 2 * kPad, m_fontLineHeight), Qt::AlignVCenter | Qt::AlignLeft,
                tr("fields"));
+    if (lengthChars()) { // heading of the Length column, right-aligned over it
+        p.drawText(QRect(kPad, 0, gw - 2 * kPad, m_fontLineHeight + 2), Qt::AlignVCenter | Qt::AlignRight,
+                   m_lengthFormat == LengthFormat::BitsDecimal ? tr("bits") : tr("bytes"));
+    }
     p.setClipRect(QRect(gw, 0, rect.width() - gw, rect.height()));
 
     // Label the bit offset inside the row. The step starts at one group (text) or one unit (image) and

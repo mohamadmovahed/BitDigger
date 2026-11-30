@@ -36,6 +36,12 @@ std::shared_ptr<const BitSource> bitsOf(const std::vector<std::uint8_t>& bytes, 
     return w.finish(name);
 }
 
+std::vector<std::uint64_t> lengthsOf(const std::vector<std::vector<std::uint8_t>>& packets) {
+    std::vector<std::uint64_t> l;
+    for (const auto& p : packets) l.push_back(std::uint64_t{p.size()} * 8);
+    return l;
+}
+
 /// Packets one per row, padded to the longest (as the network tools do).
 std::shared_ptr<const BitSource> rowsOf(const std::vector<std::vector<std::uint8_t>>& packets, std::uint64_t& rowBytes, const std::string& name) {
     rowBytes = 0;
@@ -217,7 +223,11 @@ QWidget* BbFrameWindow::encapsulationPage() {
         const std::uint64_t width = writeFrameRows(*m_source, m_a->frames, true, w);
         openTab(w.finish("bbframes"), tr("BBFrames of %1").arg(m_title),
                 tr("%1 valid BBFrames of %2, one per row (BBHEADER + data field), padded with zeros").arg(m_a->frames.size()).arg(m_title),
-                width);
+                width, [this] {
+                    std::vector<std::uint64_t> l;
+                    for (const BbFrame& f : m_a->frames) l.push_back(80 + std::uint64_t{f.header.dfl});
+                    return l;
+                }());
     });
     m_savePcap->setToolTip(tr("Raw IP packets as a PCAP file for Wireshark"));
     m_saveBlocks->setToolTip(tr("The data of a TFTP-like transfer (UDP blocks of 516 / 1028 bytes: 00 03, block number, data), in block order"));
@@ -231,7 +241,8 @@ QWidget* BbFrameWindow::encapsulationPage() {
         std::uint64_t rowBytes = 0;
         auto bits = rowsOf(r->ip, rowBytes, "ip");
         openTab(bits, tr("IP packets (%1) of %2").arg(QString::fromLatin1(encapsulationId(r->kind)), m_title),
-                tr("%1 IP packets from BBFrames, %2; one per row, padded to the longest").arg(r->ip.size()).arg(QString::fromLatin1(encapsulationName(r->kind))), rowBytes * 8);
+                tr("%1 IP packets from BBFrames, %2; one per row, padded to the longest").arg(r->ip.size()).arg(QString::fromLatin1(encapsulationName(r->kind))), rowBytes * 8,
+                lengthsOf(r->ip));
     });
     connect(m_savePcap, &QPushButton::clicked, this, [this, current] {
         const EncapResult* r = current();
@@ -249,7 +260,7 @@ QWidget* BbFrameWindow::encapsulationPage() {
         const EncapResult* r = current();
         if (!r || !openTab) return;
         openTab(bitsOf(r->ts, "ts"), tr("TS (%1) of %2").arg(QString::fromLatin1(encapsulationId(r->kind)), m_title),
-                tr("%1 TS packets from BBFrames, %2").arg(r->tsPackets()).arg(QString::fromLatin1(encapsulationName(r->kind))), 188 * 8);
+                tr("%1 TS packets from BBFrames, %2").arg(r->tsPackets()).arg(QString::fromLatin1(encapsulationName(r->kind))), 188 * 8, {});
     });
     connect(m_analyzeTs, &QPushButton::clicked, this, [this, current] {
         const EncapResult* r = current();
@@ -261,7 +272,7 @@ QWidget* BbFrameWindow::encapsulationPage() {
         std::uint64_t rowBytes = 0;
         auto bits = rowsOf(r->pdus, rowBytes, "pdus");
         openTab(bits, tr("GSE PDUs (%1) of %2").arg(QString::fromLatin1(encapsulationId(r->kind)), m_title),
-                tr("%1 GSE PDUs (whole and reassembled); one per row").arg(r->pdus.size()), rowBytes * 8);
+                tr("%1 GSE PDUs (whole and reassembled); one per row").arg(r->pdus.size()), rowBytes * 8, lengthsOf(r->pdus));
     });
     connect(m_saveBlocks, &QPushButton::clicked, this, [this, current] {
         const EncapResult* r = current();
@@ -280,7 +291,7 @@ QWidget* BbFrameWindow::encapsulationPage() {
     connect(dataFields, &QPushButton::clicked, this, [this] {
         if (!openTab) return;
         openTab(bitsOf(m_a->data, "dvbs2"), tr("BBFrame data fields of %1").arg(m_title),
-                tr("The data fields of %1 BBFrames, one after the other").arg(m_a->frames.size()), 0);
+                tr("The data fields of %1 BBFrames, one after the other").arg(m_a->frames.size()), 0, {});
     });
     for (QPushButton* b : {m_openIp, m_savePcap, m_openTs, m_analyzeTs, m_openPdus, m_saveBlocks, dataFields, frameRows}) b->setAutoDefault(false);
     auto* actions = new QHBoxLayout;

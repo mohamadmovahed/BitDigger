@@ -3,6 +3,8 @@
 // again on other data in one go.
 #pragma once
 
+#include "core/PacketLengths.h"
+
 #include "plugin_api/BitDiggerPlugin.h"
 
 #include <QJsonArray>
@@ -26,6 +28,7 @@ struct RecipeResult {
     std::shared_ptr<const BitSource> bits; ///< output of the last step that produced data (null if none)
     std::string report;                    ///< reports of all steps, with headings
     std::uint64_t rowBits = 0;
+    std::shared_ptr<const PacketLengths> lengths; ///< packet lengths of the output rows, if the last step gave them
     std::string error;
 };
 
@@ -34,7 +37,7 @@ QString checkRecipe(const ToolRegistry& tools, const QJsonArray& steps);
 
 /// Runs the steps one after another (on a worker thread): each step reads the previous step's output.
 RecipeResult runRecipe(const ToolRegistry& tools, const QJsonArray& steps, std::shared_ptr<const BitSource> input,
-                       JobControl& control);
+                       JobControl& control, std::shared_ptr<const PacketLengths> inputLengths = nullptr);
 
 /// Saved recipes: <folder>/<name>.bitdigger-recipe (JSON). The default folder is in the user's app data.
 QString recipesFolder();

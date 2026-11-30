@@ -278,6 +278,7 @@ public:
             if (control.cancelled()) {
                 return;
             }
+            out.rowLengths.push_back(std::uint64_t{p.length} * 8);
             std::uint32_t i = 0;
             for (; i < p.length; ++i) {
                 out.bits.writeBits(bytes.at(p.pos + i * 8ull), 8);
@@ -430,6 +431,7 @@ std::string emitPackets(const std::vector<std::vector<std::uint8_t>>& pk, ToolOu
     for (const auto& p : pk) maxLen = std::max(maxLen, p.size());
     for (const auto& p : pk) {
         for (std::size_t i = 0; i < maxLen; ++i) out.bits.writeBits(i < p.size() ? p[i] : 0, 8);
+        out.rowLengths.push_back(std::uint64_t{p.size()} * 8);
     }
     out.rowBits = maxLen * 8;
     out.outputName = name;

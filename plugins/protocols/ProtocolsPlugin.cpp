@@ -411,7 +411,10 @@ public:
             pk.push_back(std::move(b));
             ++kept;
         }
-        for (const auto& b : pk) writeRow(out.bits, b, longest);
+        for (const auto& b : pk) {
+            writeRow(out.bits, b, longest);
+            out.rowLengths.push_back(std::uint64_t{b.size()} * 8);
+        }
         out.rowBits = longest * 8;
         out.outputName = "Space packets";
         std::ostringstream r;
@@ -491,6 +494,7 @@ public:
                 if (control.cancelled()) return;
                 outOffsets.push_back(written);
                 for (std::uint64_t i = 0; i < f.size; ++i) out.bits.writeBits(bytes.at(f.pos + i * 8), 8);
+                if (output == 1) out.rowLengths.push_back(f.size * 8);
                 written += f.size;
                 for (std::uint64_t i = f.size; i < rowBytes; ++i) out.bits.writeBits(0, 8);
                 written += rowBytes > f.size ? rowBytes - f.size : 0;
@@ -780,6 +784,7 @@ public:
             if (a.cancelled) return;
             const bool withHeader = output == 4;
             out.rowBits = writeFrameRows(in.source, a.frames, withHeader, out.bits);
+            for (const BbFrame& f : a.frames) out.rowLengths.push_back(std::uint64_t{f.header.dfl} + (withHeader ? 80 : 0));
             out.outputName = withHeader ? "BBFrames" : "BBFrame data fields";
             std::ostringstream r;
             r << a.frames.size() << " valid BBFrames" << (a.truncated ? " (the first ones)" : "");
@@ -834,7 +839,10 @@ public:
         auto rows = [&](const std::vector<std::vector<std::uint8_t>>& pk) {
             std::size_t w = 0;
             for (const auto& p : pk) w = std::max(w, p.size());
-            for (const auto& p : pk) writeRow(out.bits, p, w);
+            for (const auto& p : pk) {
+                writeRow(out.bits, p, w);
+                out.rowLengths.push_back(std::uint64_t{p.size()} * 8);
+            }
             out.rowBits = w * 8;
         };
         switch (v.integer("output")) {

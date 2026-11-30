@@ -49,7 +49,7 @@ std::pair<std::string, std::string> run(const std::string& id, const BitSource& 
     ToolInput in{src, 0, src.bitSize(), frames, std::move(fields)};
     REQUIRE(tool.validate(params, in).empty());
     BitWriter w;
-    ToolOutput out{w, {}, {}};
+    ToolOutput out{w, {}, {}, 0, {}};
     JobControl control;
     tool.run(in, params, out, control);
     const auto data = w.finish("out");

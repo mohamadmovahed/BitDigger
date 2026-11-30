@@ -431,7 +431,7 @@ TEST_CASE("ToolRegistry loads the example plugin", "[gui][plugins]") {
 
     MemorySource src({0xF0, 0x0F});
     BitWriter writer;
-    ToolOutput out{writer, {}, {}};
+    ToolOutput out{writer, {}, {}, 0, {}};
     JobControl control;
     stats->run(ToolInput{src, 0, 16, RowGeometry{16, 8, 0}, {}}, ParamValues{}, out, control);
     CHECK(writer.bitCount() == 0);
@@ -563,7 +563,7 @@ std::pair<std::string, std::string> runRegistryTool(const ITool& tool, const Bit
     INFO(tool.validate(p, in));
     REQUIRE(tool.validate(p, in).empty());
     BitWriter w;
-    ToolOutput out{w, {}, {}};
+    ToolOutput out{w, {}, {}, 0, {}};
     JobControl control;
     tool.run(in, p, out, control);
     auto data = w.finish("out");
@@ -675,7 +675,7 @@ TEST_CASE("Rank analysis finds parity, copies and constants without moving colum
     ToolInput in{*src, 0, src->bitSize(), g, {}};
     REQUIRE(rank->validate(p, in).empty());
     BitWriter outBits;
-    ToolOutput out{outBits, {}, {}};
+    ToolOutput out{outBits, {}, {}, 0, {}};
     JobControl control;
     rank->run(in, p, out, control);
     CHECK(out.report.empty()); // no text output, only the matrix
@@ -711,7 +711,7 @@ TEST_CASE("Rank analysis finds parity, copies and constants without moving colum
     block.columnBits = 10;
     block.indexBase = 1;
     BitWriter w2;
-    ToolOutput out2{w2, {}, {}};
+    ToolOutput out2{w2, {}, {}, 0, {}};
     JobControl c2;
     rank->run(block, p, out2, c2);
     CHECK(out2.outputName == "Upper triangular, rank 10 of 10 columns, bits 9-18");
@@ -1107,7 +1107,7 @@ std::pair<std::string, std::string> runWithRows(const ITool& tool, const BitSour
     INFO(tool.validate(p, in));
     REQUIRE(tool.validate(p, in).empty());
     BitWriter w;
-    ToolOutput out{w, {}, {}};
+    ToolOutput out{w, {}, {}, 0, {}};
     JobControl control;
     tool.run(in, p, out, control);
     auto data = w.finish("out");
@@ -1683,7 +1683,7 @@ TEST_CASE("Signal tools: descrambler and interleaver search, clock recovery, pha
         const auto src = fromBits(scrambled);
         ToolInput in{*src, 0, src->bitSize(), RowGeometry{src->bitSize(), 352, 0}, {}};
         BitWriter w;
-        ToolOutput o{w, {}, {}};
+        ToolOutput o{w, {}, {}, 0, {}};
         JobControl control;
         dsearch->run(in, d, o, control);
         INFO(o.report);
@@ -2661,7 +2661,7 @@ TEST_CASE("Rank analysis, column elimination: dependent columns zero, pivots on 
         p.set("maxRows", 100000);
         p.set("zeros", others ? 0 : 1);
         BitWriter w;
-        ToolOutput out{w, {}, {}};
+        ToolOutput out{w, {}, {}, 0, {}};
         JobControl c;
         rank->run(in, p, out, c);
         const auto data = w.finish("out");

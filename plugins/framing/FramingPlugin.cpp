@@ -669,6 +669,7 @@ public:
             for (std::size_t i = 0; i < rowBytes; ++i) {
                 out.bits.writeBits(i < f.bytes.size() - cut ? f.bytes[i] : 0, 8);
             }
+            out.rowLengths.push_back(std::uint64_t{f.bytes.size() - cut} * 8);
         }
         out.rowBits = rowBytes * 8;
         out.outputName = byteStuffing ? "HDLC / PPP frames (byte stuffing)" : "HDLC frames";

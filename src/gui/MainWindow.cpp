@@ -465,6 +465,34 @@ void MainWindow::createActions() {
         QSettings().setValue("view/byteBoundaries", on);
         m_view->setByteBoundaries(on ? 6 : 0);
     });
+    QAction* lengths = view->addAction(tr("Show &Packet Lengths"));
+    lengths->setCheckable(true);
+    lengths->setChecked(QSettings().value("view/packetLengths", true).toBool());
+    lengths->setToolTip(tr("When the rows are packets of different lengths (from tools such as IP search, HDLC or "
+                           "BBFrame Extract): a Length column, and the padding after each packet shaded"));
+    connect(lengths, &QAction::toggled, this, [this](bool on) {
+        QSettings().setValue("view/packetLengths", on);
+        updateLengthDisplay();
+    });
+    QMenu* lengthFormat = view->addMenu(tr("Packet Length &Format"));
+    auto* lengthGroup = new QActionGroup(this);
+    const std::pair<QString, BitView::LengthFormat> lengthFormats[] = {
+        {tr("Bytes, decimal"), BitView::LengthFormat::BytesDecimal},
+        {tr("Bytes, hex"), BitView::LengthFormat::BytesHex},
+        {tr("Bytes, binary"), BitView::LengthFormat::BytesBinary},
+        {tr("Bits, decimal"), BitView::LengthFormat::BitsDecimal}};
+    const int savedFormat = QSettings().value("view/packetLengthFormat", 0).toInt();
+    for (const auto& [label, format] : lengthFormats) {
+        QAction* a = lengthFormat->addAction(label);
+        a->setCheckable(true);
+        a->setChecked(static_cast<int>(format) == savedFormat);
+        lengthGroup->addAction(a);
+        connect(a, &QAction::triggered, this, [this, format = format] {
+            QSettings().setValue("view/packetLengthFormat", static_cast<int>(format));
+            m_view->setLengthFormat(format);
+        });
+    }
+    m_view->setLengthFormat(static_cast<BitView::LengthFormat>(std::clamp(savedFormat, 0, 3)));
     QAction* grid = view->addAction(tr("Show Bit &Grid When Zoomed In"));
     grid->setCheckable(true);
     grid->setChecked(QSettings().value("view/bitGrid", true).toBool());
@@ -869,6 +897,8 @@ void MainWindow::createDocks() {
         }
     });
     connect(m_compare, &ComparePane::closeRequested, this, &MainWindow::closeCompare);
+    // Packet lengths belong to one row width and shift: check again whenever those change.
+    connect(m_view, &BitView::viewSettingsChanged, this, &MainWindow::updateLengthDisplay);
     connect(m_compare, &ComparePane::message, this, [this](const QString& text) { statusBar()->showMessage(text, 4000); });
     connect(m_results, &ResultsPanel::marksChanged, m_view, &BitView::refreshMarks);
     connect(m_results, &ResultsPanel::hitActivated, this, [this](BitPos pos, std::uint64_t bits) {
@@ -1268,6 +1298,7 @@ void MainWindow::activateDocument(int index) {
     updateTemplatePanel();
     syncSpinBoxes(); // the row count needs the document's data
     updateEditActions();
+    updateLengthDisplay();
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
@@ -1354,7 +1385,7 @@ void MainWindow::closeDocument(int index) {
 }
 
 void MainWindow::addDerivedDocument(std::shared_ptr<const BitSource> bits, const QString& title,
-                                    const QString& origin, const QJsonArray& recipe) {
+                                    const QString& origin, const QJsonArray& recipe, std::shared_ptr<const PacketLengths> lengths) {
     // Start from the current view settings, but without bit order / inversion: the output is already as shown.
     QJsonObject view = viewState();
     view["lsbFirst"] = false;
@@ -1367,7 +1398,35 @@ void MainWindow::addDerivedDocument(std::shared_ptr<const BitSource> bits, const
     doc->base = std::move(bits);
     doc->view = view;
     doc->recipe = recipe;
+    doc->lengths = std::move(lengths);
     addDocument(std::move(doc));
+}
+
+const PacketLengths* MainWindow::currentLengths() const {
+    if (m_current < 0 || m_current >= static_cast<int>(m_docs.size())) return nullptr;
+    const auto& l = m_docs[static_cast<std::size_t>(m_current)]->lengths;
+    return l && l->matches(m_view->geometry()) ? l.get() : nullptr;
+}
+
+void MainWindow::setCurrentLengths(std::shared_ptr<const PacketLengths> lengths) {
+    if (m_current < 0) return;
+    m_docs[static_cast<std::size_t>(m_current)]->lengths = std::move(lengths);
+    updateLengthDisplay();
+}
+
+void MainWindow::updateLengthDisplay() {
+    // Shown only while the rows are the packets (same width and shift as when the lengths were made).
+    const bool show = QSettings().value("view/packetLengths", true).toBool();
+    std::shared_ptr<const std::vector<std::uint64_t>> rows;
+    if (show && m_current >= 0 && currentLengths()) {
+        const auto& l = m_docs[static_cast<std::size_t>(m_current)]->lengths;
+        rows = std::shared_ptr<const std::vector<std::uint64_t>>(l, &l->bits);
+    }
+    if (rows != m_shownLengths || m_view->hasRowLengths() != (rows != nullptr)) {
+        m_shownLengths = rows;
+        m_view->setRowLengths(rows);
+    }
+    updateStatus();
 }
 
 void MainWindow::addRecentFile(const QString& path) {
@@ -1865,10 +1924,17 @@ void MainWindow::updateStatus() {
     const std::uint64_t shift = m_view->shift();
     const std::uint64_t row = cursor >= shift ? (cursor - shift) / rowBits : 0;
     const std::uint64_t col = cursor >= shift ? (cursor - shift) % rowBits : 0;
-    m_statusCursor->setText(tr("Bit %1  |  Byte 0x%2  |  Row %3, bit %4")
-                                .arg(loc.toString(static_cast<qulonglong>(shownIndex(cursor))),
-                                     QString::fromStdString(formatByteBitHex(cursor)),
-                                     loc.toString(static_cast<qulonglong>(shownIndex(row))), QString::number(shownIndex(col))));
+    QString cursorText = tr("Bit %1  |  Byte 0x%2  |  Row %3, bit %4")
+                             .arg(loc.toString(static_cast<qulonglong>(shownIndex(cursor))),
+                                  QString::fromStdString(formatByteBitHex(cursor)),
+                                  loc.toString(static_cast<qulonglong>(shownIndex(row))), QString::number(shownIndex(col)));
+    if (const PacketLengths* lengths = currentLengths()) {
+        const std::uint64_t bits = lengths->at(row);
+        cursorText += bits % 8 ? tr("  |  Packet %1 bits").arg(loc.toString(static_cast<qulonglong>(bits)))
+                               : tr("  |  Packet %1 bytes").arg(loc.toString(static_cast<qulonglong>(bits / 8)));
+        if (col >= bits) cursorText += tr(" (cursor in the padding)");
+    }
+    m_statusCursor->setText(cursorText);
 
     const BitSelection sel = m_view->selection();
     const BitPos s = sel.start;
@@ -2031,8 +2097,10 @@ void MainWindow::runSavedRecipe(const QString& path) {
     task->label = tr("Recipe %1").arg(name);
     task->control = control.get();
     task->owner = control;
-    task->work = [tools = m_tools.get(), steps, source = m_source, control, result] {
-        *result = runRecipe(*tools, steps, source, *control);
+    std::shared_ptr<const PacketLengths> recipeLengths;
+    if (m_current >= 0 && currentLengths()) recipeLengths = m_docs[static_cast<std::size_t>(m_current)]->lengths;
+    task->work = [tools = m_tools.get(), steps, source = m_source, control, result, recipeLengths] {
+        *result = runRecipe(*tools, steps, source, *control, recipeLengths);
         JobResult r;
         r.cancelled = control->cancelled();
         r.error = result->error;
@@ -2049,7 +2117,7 @@ void MainWindow::runSavedRecipe(const QString& path) {
         }
         if (result->bits) {
             addDerivedDocument(result->bits, tr("%1 of %2").arg(name, docTitle), tr("Recipe %1 applied to %2").arg(name, docTitle),
-                               recipe);
+                               recipe, result->lengths);
             statusBar()->showMessage(tr("Recipe %1: %2 s").arg(name).arg(seconds, 0, 'f', 1), 5000);
         }
         if (result->rowBits > 0) {
@@ -3404,23 +3472,27 @@ void MainWindow::runTool(const ITool* tool) {
         std::string report;
         std::string name;
         std::uint64_t rowBits = 0;
+        std::shared_ptr<const PacketLengths> lengths;
     };
     auto output = std::make_shared<Output>();
     auto control = std::make_shared<JobControl>();
     control->setTotal(end - begin);
+    std::shared_ptr<const PacketLengths> inLengths;
+    if (m_current >= 0 && currentLengths()) inLengths = m_docs[static_cast<std::size_t>(m_current)]->lengths;
     auto task = std::make_shared<Task>();
     task->label = toolName;
     task->control = control.get();
     task->owner = control;
-    task->work = [tool, source = m_source, begin, end, frames, fields, params, control, output, columnFirst, columnBits,
+    task->work = [tool, source = m_source, begin, end, frames, fields, params, control, output, columnFirst, columnBits, inLengths,
                   base = static_cast<std::uint64_t>(indexBase()),
                   name = toolName.toStdString()] {
         ToolInput input{*source, begin, end, frames, fields};
         input.columnFirst = columnFirst;
         input.columnBits = columnBits;
         input.indexBase = base;
+        if (inLengths) input.rowLengths = &inLengths->bits;
         BitWriter writer;
-        ToolOutput out{writer, {}, {}};
+        ToolOutput out{writer, {}, {}, 0, {}};
         tool->run(input, params, out, *control);
         JobResult r;
         r.cancelled = control->cancelled();
@@ -3430,6 +3502,7 @@ void MainWindow::runTool(const ITool* tool) {
         output->report = out.report;
         output->name = out.outputName;
         output->rowBits = out.rowBits;
+        output->lengths = makePacketLengths(out.rowBits ? out.rowBits : frames.rowBits, std::move(out.rowLengths));
         return r;
     };
     task->done = [this, output, toolName, docTitle, recipe](const JobResult& r, double seconds) {
@@ -3444,7 +3517,7 @@ void MainWindow::runTool(const ITool* tool) {
         if (output->bits) {
             const QString what = output->name.empty() ? toolName : QString::fromStdString(output->name);
             addDerivedDocument(output->bits, tr("%1 of %2").arg(what, docTitle),
-                               tr("%1 applied to %2").arg(toolName, docTitle), recipe);
+                               tr("%1 applied to %2").arg(toolName, docTitle), recipe, output->lengths);
             if (output->rowBits > 0) {
                 m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(output->rowBits, kMaxRowBits)));
             }

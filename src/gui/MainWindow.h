@@ -2,6 +2,7 @@
 #pragma once
 
 #include "core/BitEdit.h"
+#include "core/PacketLengths.h"
 
 #include "core/FrameSort.h"
 #include "core/BitSource.h"
@@ -194,6 +195,7 @@ private:
         QJsonObject view;
         QJsonArray recipe; ///< tool steps that made this document from an opened file (see Recipe.h)
         std::shared_ptr<EditableSource> editable; ///< the same data as `base` when the tab can be edited
+        std::shared_ptr<const PacketLengths> lengths; ///< packet length of each row, when the rows are packets
         std::uint64_t savedRevision = 0;          ///< editable->revision() when last saved
     };
     void storeCurrentDocument();
@@ -205,7 +207,12 @@ private:
     /// Closes the tabs whose index `close(i)` is true; `keep` is shown afterwards (when it stays open).
     void closeTabs(int keep, const std::function<bool(int)>& close);
     void addDerivedDocument(std::shared_ptr<const BitSource> bits, const QString& title, const QString& origin,
-                            const QJsonArray& recipe = {});
+                            const QJsonArray& recipe = {}, std::shared_ptr<const PacketLengths> lengths = nullptr);
+    /// The packet lengths of the current tab when they fit the current rows (width and shift), else nullptr.
+    const PacketLengths* currentLengths() const;
+    /// Sets the packet lengths of the current tab (nullptr clears them) and updates the view.
+    void setCurrentLengths(std::shared_ptr<const PacketLengths> lengths);
+    void updateLengthDisplay();
     void saveRecipeOfTab();
     void runSavedRecipe(const QString& path);
     void fillRecipesMenu(QMenu* menu);
@@ -287,6 +294,7 @@ private:
     BitPos m_playBit = 0;
     std::uint64_t m_playBits = 0;
     QThread* m_entropyThread = nullptr; ///< reads the data; edits wait for it
+    std::shared_ptr<const std::vector<std::uint64_t>> m_shownLengths; ///< the lengths given to the view
     QDockWidget* m_resultsDock = nullptr;
     std::shared_ptr<Task> m_task;
     std::vector<std::unique_ptr<Document>> m_docs;

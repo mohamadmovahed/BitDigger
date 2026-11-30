@@ -105,9 +105,10 @@ void MainWindow::bbFrameAnalysis() {
             m_view->selectRange(pos, bits);
             m_view->setFocus();
         };
-        w->openTab = [this](std::shared_ptr<const BitSource> bits, const QString& t, const QString& origin, std::uint64_t rowBits) {
+        w->openTab = [this](std::shared_ptr<const BitSource> bits, const QString& t, const QString& origin, std::uint64_t rowBits,
+                            std::vector<std::uint64_t> lengths) {
             if (!bits || bits->bitSize() == 0) return;
-            addDerivedDocument(std::move(bits), t, origin);
+            addDerivedDocument(std::move(bits), t, origin, {}, makePacketLengths(rowBits, std::move(lengths)));
             if (rowBits) m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(rowBits, std::uint64_t{1} << 20)));
         };
         w->analyzeTs = [this](std::shared_ptr<const BitSource> ts, const QString& t) { runTsAnalysis(std::move(ts), 0, ~BitPos{0}, t, false); };

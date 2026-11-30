@@ -21,6 +21,7 @@
 #include "core/Job.h"
 #include "core/RowLayout.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -36,7 +37,7 @@
 namespace bd {
 
 /// Bump when ITool, ParamDef, ToolInput or ToolOutput change incompatibly.
-inline constexpr int kPluginApiVersion = 1;
+inline constexpr int kPluginApiVersion = 2; // 2: packet lengths in ToolInput / ToolOutput
 
 /// One setting of a tool. The dialog shows `label` with an editor chosen by `type`.
 struct ParamDef {
@@ -103,6 +104,16 @@ struct ToolInput {
     std::uint64_t columnBits = 0;
     /// The user's index base (1 or 0): add it to bit / row numbers shown in reports.
     std::uint64_t indexBase = 0;
+    /// When the rows are packets padded to one width: the length in bits of each row of `frames` (file order;
+    /// rows past the end are whole rows). nullptr when the lengths are not known.
+    const std::vector<std::uint64_t>* rowLengths = nullptr;
+
+    /// Length in bits of row `row` of `frames` (the whole row when the lengths are not known).
+    std::uint64_t rowLength(std::uint64_t row) const {
+        const std::uint64_t whole = frames.bitsInRow(row);
+        if (!rowLengths || row >= rowLengths->size()) return whole;
+        return std::min((*rowLengths)[row], whole);
+    }
 };
 
 struct ToolOutput {
@@ -110,6 +121,8 @@ struct ToolOutput {
     std::string report;  ///< optional text shown to the user (statistics, warnings)
     std::string outputName; ///< optional title for the output document
     std::uint64_t rowBits = 0; ///< optional row width for showing the output (0 = keep the current width)
+    /// Optional: when the output rows are packets padded to rowBits, the length in bits of each row.
+    std::vector<std::uint64_t> rowLengths;
 };
 
 struct ToolInfo {

@@ -42,7 +42,7 @@ std::pair<std::string, std::string> runTool(const ITool& tool, const BitSource& 
         frames = RowGeometry{src.bitSize(), 8, 0};
     }
     BitWriter w;
-    ToolOutput out{w, {}, {}};
+    ToolOutput out{w, {}, {}, 0, {}};
     JobControl control;
     tool.run(ToolInput{src, 0, src.bitSize(), frames, {}}, p, out, control);
     g_lastRowBits = out.rowBits;

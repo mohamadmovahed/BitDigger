@@ -84,9 +84,10 @@ QString checkRecipe(const ToolRegistry& tools, const QJsonArray& steps) {
 }
 
 RecipeResult runRecipe(const ToolRegistry& tools, const QJsonArray& steps, std::shared_ptr<const BitSource> input,
-                       JobControl& control) {
+                       JobControl& control, std::shared_ptr<const PacketLengths> inputLengths) {
     RecipeResult result;
     std::shared_ptr<const BitSource> current = std::move(input);
+    std::shared_ptr<const PacketLengths> lengths = std::move(inputLengths);
     int n = 0;
     for (const auto& v : steps) {
         ++n;
@@ -116,6 +117,7 @@ RecipeResult runRecipe(const ToolRegistry& tools, const QJsonArray& steps, std::
         }
         ToolInput in{*current, 0, size, frames, fields};
         in.indexBase = static_cast<std::uint64_t>(indexBase());
+        if (lengths && lengths->matches(frames)) in.rowLengths = &lengths->bits;
         if (s.contains("begin")) {
             in.begin = std::min<BitPos>(size, s["begin"].toString().toULongLong());
             in.end = std::min<BitPos>(size, s["end"].toString().toULongLong());
@@ -128,7 +130,7 @@ RecipeResult runRecipe(const ToolRegistry& tools, const QJsonArray& steps, std::
             return result;
         }
         BitWriter writer;
-        ToolOutput out{writer, {}, {}};
+        ToolOutput out{writer, {}, {}, 0, {}};
         control.setTotal(in.end - in.begin);
         tool->run(in, values, out, control);
         if (control.cancelled()) return result;
@@ -139,6 +141,8 @@ RecipeResult runRecipe(const ToolRegistry& tools, const QJsonArray& steps, std::
             current = writer.finish(tool->info().name);
             result.bits = current;
             result.rowBits = out.rowBits ? out.rowBits : frames.rowBits;
+            lengths = makePacketLengths(result.rowBits, std::move(out.rowLengths));
+            result.lengths = lengths;
         } else if (out.rowBits) {
             result.rowBits = out.rowBits;
         }

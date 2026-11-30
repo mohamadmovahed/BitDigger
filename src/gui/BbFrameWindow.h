@@ -26,7 +26,10 @@ public:
     /// Shows a frame in the data view (bit position, bits). Without it double-click does nothing.
     std::function<void(BitPos pos, std::uint64_t bits)> jumpTo;
     /// Opens bits in a new tab.
-    std::function<void(std::shared_ptr<const BitSource> bits, const QString& title, const QString& origin, std::uint64_t rowBits)> openTab;
+    /// Opens bits in a new tab; `lengths` (bits per row, may be empty) when the rows are packets.
+    std::function<void(std::shared_ptr<const BitSource> bits, const QString& title, const QString& origin, std::uint64_t rowBits,
+                       std::vector<std::uint64_t> lengths)>
+        openTab;
     /// Opens the Transport Stream Analyzer on TS packets.
     std::function<void(std::shared_ptr<const BitSource> ts, const QString& title)> analyzeTs;
 

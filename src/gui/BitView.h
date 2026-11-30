@@ -160,6 +160,17 @@ public:
     int byteBoundaries() const { return m_byteBoundaryPixel; }
     /// Image view: thin lines between the pixels (bits) and the rows from this pixel size on (0 = off).
     void setBitGrid(int minPixel);
+
+    /// Packet lengths (bits) of the rows, by file row; nullptr = none. The view shows them in a Length column
+    /// after the offsets and shades the padding past each row's length.
+    void setRowLengths(std::shared_ptr<const std::vector<std::uint64_t>> lengths);
+    bool hasRowLengths() const { return m_rowLengths != nullptr; }
+    /// Length (bits) of a display row: the whole row when there are no lengths.
+    std::uint64_t rowLength(std::uint64_t displayRow) const;
+    enum class LengthFormat { BytesDecimal, BytesHex, BytesBinary, BitsDecimal };
+    void setLengthFormat(LengthFormat format);
+    LengthFormat lengthFormat() const { return m_lengthFormat; }
+    QString lengthText(std::uint64_t bits) const;
     int bitGrid() const { return m_bitGridPixel; }
     /// Keeps the current selection (as Ctrl does) so the next one is added to it.
     void keepSelection();
@@ -334,6 +345,10 @@ private:
     bool m_cleared = false;      ///< Clear Selection: only the cursor, whatever the tool
     int m_byteBoundaryPixel = 6; ///< draw byte boundaries from this pixel size on (0 = off)
     int m_bitGridPixel = 8;      ///< draw the bit grid from this pixel size on (0 = off)
+    std::shared_ptr<const std::vector<std::uint64_t>> m_rowLengths;
+    LengthFormat m_lengthFormat = LengthFormat::BytesDecimal;
+    int lengthChars() const; ///< width of the Length column in characters (0 = not shown)
+    void paintPadding(QPainter& p);
     void paintBitGrid(QPainter& p, std::uint64_t firstCol, std::uint64_t lastCol);
     void paintByteBoundaries(QPainter& p, std::uint64_t firstCol, std::uint64_t lastCol);
     std::vector<BitSelection> m_extra; ///< selections kept with Ctrl
