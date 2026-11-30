@@ -59,7 +59,9 @@ std::uint64_t extractRows(const BitSource& src, const ResultStore& results, cons
 std::pair<std::uint64_t, std::uint64_t> filterRows(const BitSource& src, const RowGeometry& g, std::uint64_t column,
                                                    const std::vector<std::uint8_t>& value,
                                                    const std::vector<std::uint8_t>& care, bool keepEqual, BitWriter& out,
-                                                   JobControl& control, unsigned maxErrors) {
+                                                   JobControl& control, unsigned maxErrors,
+                                                   const std::function<bool(std::uint64_t row)>& rowFilter,
+                                                   std::vector<std::uint64_t>* keptRows) {
     struct Piece {
         std::uint64_t offset;
         unsigned bits;
@@ -91,7 +93,9 @@ std::pair<std::uint64_t, std::uint64_t> filterRows(const BitSource& src, const R
             errors += static_cast<unsigned>(std::popcount((readBits(src, start + p.offset, p.bits) & p.mask) ^ p.value));
             same = errors <= maxErrors;
         }
-        if (same != keepEqual) continue;
+        if (!value.empty() && same != keepEqual) continue;
+        if (rowFilter && !rowFilter(r)) continue;
+        if (keptRows) keptRows->push_back(r);
         for (std::uint64_t i = 0; i < g.rowBits; i += 64) {
             const auto n = static_cast<unsigned>(std::min<std::uint64_t>(64, g.rowBits - i));
             out.writeBits(readBits(src, start + i, n), n);

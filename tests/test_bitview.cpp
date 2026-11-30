@@ -2765,3 +2765,92 @@ TEST_CASE("Insert Tab: columns after the selected columns, from the real window"
     for (BitPos p = 0; p + 16 <= r->bitSize(); p += 16) rows.push_back(static_cast<unsigned>(readBits(*r, p, 16)));
     CHECK(rows == std::vector<unsigned>{0xA121, 0xA342, 0xA003, 0xA004, 0xA005});
 }
+
+TEST_CASE("Packet lengths: from a tool, shown, sorted and filtered", "[gui][lengths]") {
+    QSettings().remove("sortRows");
+    QSettings().remove("filterRows");
+    QSettings().setValue("view/packetLengths", true);
+    // IPv4 / UDP packets of different sizes with junk between them.
+    std::vector<std::uint8_t> bytes;
+    const std::vector<std::size_t> sizes{100, 8, 44, 8, 236, 20};
+    for (std::size_t i = 0; i < sizes.size(); ++i) {
+        for (int k = 0; k < 5; ++k) bytes.push_back(static_cast<std::uint8_t>(0x10 + k));
+        const auto p = dvbtest::ipv4Udp(static_cast<unsigned>(i), sizes[i]);
+        bytes.insert(bytes.end(), p.begin(), p.end());
+    }
+    QTemporaryDir dir;
+    QFile f(dir.filePath("ip.bin"));
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<qint64>(bytes.size()));
+    f.close();
+    qputenv("BITDIGGER_PLUGIN_PATH", BITDIGGER_TEST_PLUGIN_DIR); // the tools' plugins
+    MainWindow w;
+    w.resize(1200, 700);
+    w.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&w));
+    REQUIRE(w.openFile(f.fileName()));
+    auto* tabs = w.findChild<QTabBar*>("documentTabs");
+    std::function<void(QDialog*)> onDialog = [](QDialog* d) { d->accept(); };
+    QTimer closer;
+    QObject::connect(&closer, &QTimer::timeout, [&] {
+        if (auto* d = qobject_cast<QDialog*>(QApplication::activeModalWidget())) onDialog(d);
+    });
+    closer.start(100);
+    auto trigger = [&](const QString& text) {
+        for (QAction* a : w.findChildren<QAction*>()) {
+            if (a->text().remove('&') == text) {
+                a->trigger();
+                return;
+            }
+        }
+        FAIL("no action " << text.toStdString());
+    };
+    auto waitTabs = [&](int n) {
+        for (int i = 0; i < 100 && tabs->count() < n; ++i) QTest::qWait(30);
+        REQUIRE(tabs->count() == n);
+    };
+    trigger("IPv4 Packet Search...");
+    waitTabs(2);
+    BitView* view = w.view();
+    REQUIRE(view->hasRowLengths());
+    CHECK(view->rowBits() == (20 + 8 + 236) * 8);
+    std::vector<std::uint64_t> found;
+    for (std::uint64_t r = 0; r < 6; ++r) found.push_back(view->rowLength(r) / 8);
+    CHECK(found == std::vector<std::uint64_t>{128, 36, 72, 36, 264, 48}); // 20 + 8 + payload
+    CHECK(view->lengthText(36 * 8) == "36");
+
+    // Sort by length alone (nothing selected), into a new tab: the lengths follow their rows.
+    QSettings().setValue("sortRows/newTab", true);
+    trigger("Sort Rows...");
+    waitTabs(3);
+    found.clear();
+    for (std::uint64_t r = 0; r < 6; ++r) found.push_back(view->rowLength(r) / 8);
+    CHECK(found == std::vector<std::uint64_t>{36, 36, 48, 72, 128, 264});
+    // Each row's length still matches its IPv4 total length field.
+    for (std::uint64_t r = 0; r < 6; ++r) {
+        CHECK(readBits(*view->source(), r * view->rowBits() + 16, 16) == found[r]);
+    }
+
+    // Filter: length = 36 bytes.
+    onDialog = [](QDialog* d) {
+        if (auto* op = d->findChild<QComboBox*>("lengthOp")) {
+            op->setCurrentIndex(0);
+            d->findChild<QSpinBox*>("lengthA")->setValue(36);
+        }
+        d->accept();
+    };
+    trigger("Filter Rows...");
+    waitTabs(4);
+    CHECK(view->geometry().rowCount() == 2);
+    CHECK(view->rowLength(0) == 36 * 8);
+    CHECK(view->rowLength(1) == 36 * 8);
+
+    // Another row width: the lengths no longer apply and are hidden; back at the packet width they return.
+    const auto width = view->rowBits();
+    view->setRowBits(64);
+    QTest::qWait(20);
+    CHECK_FALSE(view->hasRowLengths());
+    view->setRowBits(width);
+    QTest::qWait(20);
+    CHECK(view->hasRowLengths());
+}

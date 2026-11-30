@@ -20,11 +20,14 @@ struct SortKey {
     /// The most significant bit is the last (rightmost) one: the key compares bit-reversed. Unsigned only;
     /// for keys over 64 bits the last 64 bits take part.
     bool msbRight = false;
+    /// When set, the key of frame f is values[f] (e.g. packet lengths) instead of bits of the frame; frames past
+    /// the end of the list use their row length.
+    std::shared_ptr<const std::vector<std::uint64_t>> values = nullptr;
 };
 
 struct FrameSortOptions {
     RowGeometry geometry;         ///< frames = rows of this geometry
-    std::vector<SortKey> keys;    ///< 1..3 keys, most significant first
+    std::vector<SortKey> keys;    ///< 1..4 keys, most significant first
     bool uniqueKeys = false;      ///< keep only the first frame of each distinct key
     std::uint64_t memoryBudget = std::uint64_t{512} << 20; ///< bytes for in-memory runs before spilling to disk
 };

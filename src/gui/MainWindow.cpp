@@ -1683,7 +1683,22 @@ void MainWindow::selectionToNewTab() {
         }
         return r;
     };
-    task->done = [this, output, docTitle, what, newRowBits](const JobResult& r, double) {
+    // Packet lengths: whole rows keep theirs; one column block keeps the part of each packet inside it.
+    std::shared_ptr<const PacketLengths> copiedLengths;
+    if (const PacketLengths* lengths = currentLengths(); lengths && sels.size() == 1 && sel.mode != SelectionMode::Linear) {
+        auto l = std::make_shared<PacketLengths>();
+        l->rowBits = newRowBits;
+        for (std::uint64_t r = sel.firstRow; r <= sel.lastRow; ++r) {
+            const std::uint64_t frame = order ? order->frameAt(r) : r;
+            if (geometry.bitsInRow(frame) == 0) break;
+            const std::uint64_t len = lengths->at(frame);
+            l->bits.push_back(sel.mode == SelectionMode::Rows
+                                  ? len
+                                  : std::min<std::uint64_t>(sel.columnBits, len > sel.column ? len - sel.column : 0));
+        }
+        copiedLengths = std::move(l);
+    }
+    task->done = [this, output, docTitle, what, newRowBits, copiedLengths](const JobResult& r, double) {
         if (!r.error.empty()) {
             QMessageBox::warning(this, tr("Copy to New Tab"), QString::fromStdString(r.error));
             return;
@@ -1691,7 +1706,8 @@ void MainWindow::selectionToNewTab() {
         if (r.cancelled || !*output) {
             return;
         }
-        addDerivedDocument(*output, tr("%1 of %2").arg(what, docTitle), tr("Copied %1 of %2").arg(what, docTitle));
+        addDerivedDocument(*output, tr("%1 of %2").arg(what, docTitle), tr("Copied %1 of %2").arg(what, docTitle), {},
+                           copiedLengths);
         m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(newRowBits, kMaxRowBits)));
         statusBar()->showMessage(tr("Opened %1 in a new tab").arg(what), 4000);
     };
@@ -1848,7 +1864,34 @@ void MainWindow::deleteSelectionToNewTab() {
     bool anyColumns = false;
     for (const BitSelection& s : sels) anyColumns = anyColumns || s.mode == SelectionMode::Columns;
     const bool ragged = anyColumns && !narrower;
-    task->done = [this, output, docTitle, what, newRowBits, shift, ragged](const JobResult& r, double) {
+    // Packet lengths: deleted rows take theirs along; whole columns removed shorten each packet by the removed
+    // bits inside it. Other deletions change the rows, so the lengths are dropped.
+    std::shared_ptr<const PacketLengths> keptLengths;
+    if (const PacketLengths* lengths = currentLengths(); lengths && !allStream && !ragged) {
+        std::vector<bool> removedRow(geometry.rowCount(), false);
+        std::vector<bool> removedCol(geometry.rowBits, false);
+        for (const BitSelection& s : sels) {
+            for (std::uint64_t r = s.firstRow; s.mode == SelectionMode::Rows && r <= s.lastRow; ++r) {
+                const std::uint64_t frame = order ? order->frameAt(r) : r;
+                if (frame < removedRow.size()) removedRow[frame] = true;
+            }
+            for (std::uint64_t c = s.column; s.mode == SelectionMode::Columns && c < s.column + s.columnBits && c < geometry.rowBits; ++c) {
+                removedCol[c] = true;
+            }
+        }
+        std::vector<std::uint64_t> removedBefore(geometry.rowBits + 1, 0); // removed columns before each column
+        for (std::uint64_t c = 0; c < geometry.rowBits; ++c) removedBefore[c + 1] = removedBefore[c] + removedCol[c];
+        auto l = std::make_shared<PacketLengths>();
+        l->rowBits = newRowBits;
+        l->shift = shift;
+        for (std::uint64_t f = 0; f < geometry.rowCount(); ++f) {
+            if (removedRow[f]) continue;
+            const std::uint64_t len = std::min(lengths->at(f), geometry.rowBits);
+            l->bits.push_back(len - removedBefore[len]);
+        }
+        keptLengths = std::move(l);
+    }
+    task->done = [this, output, docTitle, what, newRowBits, shift, ragged, keptLengths](const JobResult& r, double) {
         if (r.cancelled) {
             return;
         }
@@ -1856,7 +1899,8 @@ void MainWindow::deleteSelectionToNewTab() {
             QMessageBox::information(this, tr("Delete Selection"), tr("Nothing is left after deleting the selection."));
             return;
         }
-        addDerivedDocument(*output, tr("%1 without %2").arg(docTitle, what), tr("%1 with %2 deleted").arg(docTitle, what));
+        addDerivedDocument(*output, tr("%1 without %2").arg(docTitle, what), tr("%1 with %2 deleted").arg(docTitle, what), {},
+                           keptLengths);
         m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(newRowBits, kMaxRowBits)));
         m_shiftSpin->setValue(static_cast<int>(std::min<std::uint64_t>(shift, static_cast<std::uint64_t>(m_shiftSpin->maximum()))));
         statusBar()->showMessage(ragged ? tr("Deleted %1: those rows are shorter now, so the rows after them shift").arg(what)
@@ -2602,10 +2646,17 @@ void MainWindow::filterRows() {
         return;
     }
     const RowGeometry g = m_view->geometry();
+    const PacketLengths* lengths = currentLengths();
+    std::shared_ptr<const PacketLengths> lengthsShared;
+    if (lengths) lengthsShared = m_docs[static_cast<std::size_t>(m_current)]->lengths;
+    // The bits to compare: a selection inside one row, or a Columns block.
     const BitSelection sel = m_view->selection();
     std::uint64_t column = 0, width = 0;
     BitPos patternPos = 0;
-    if (sel.mode == SelectionMode::Columns) {
+    QString why;
+    if (!m_view->hasUserSelection()) {
+        why = tr("Select the bits to compare inside one row (or a Columns block) first.");
+    } else if (sel.mode == SelectionMode::Columns) {
         column = sel.column;
         width = sel.columnBits;
         patternPos = g.rowStart(sel.firstRow) + column; // (file order when the view is not sorted)
@@ -2613,22 +2664,25 @@ void MainWindow::filterRows() {
         const BitPos s = m_view->selectionStart(), e = m_view->selectionEnd();
         const std::uint64_t row = g.rowOf(s);
         if (s < g.shift || e <= s || g.rowOf(e - 1) != row) {
-            QMessageBox::information(this, tr("Filter Rows"),
-                                     tr("Select the bits to compare inside one row (or a Columns block) first."));
-            return;
+            why = tr("Select the bits to compare inside one row (or a Columns block) first.");
+        } else {
+            column = s - g.rowStart(row);
+            width = e - s;
+            patternPos = s;
         }
-        column = s - g.rowStart(row);
-        width = e - s;
-        patternPos = s;
     } else {
-        QMessageBox::information(this, tr("Filter Rows"), tr("Select some bits inside a row (not whole rows) first."));
-        return;
+        why = tr("Select some bits inside a row (not whole rows) first.");
     }
     if (width > 1024) {
-        QMessageBox::information(this, tr("Filter Rows"), tr("Select at most 1024 bits."));
+        why = tr("Select at most 1024 bits.");
+        width = 0;
+    }
+    const bool haveBits = width > 0;
+    if (!haveBits && !lengths) {
+        QMessageBox::information(this, tr("Filter Rows"), why);
         return;
     }
-    if (m_view->rowOrder()) {
+    if (haveBits && m_view->rowOrder()) {
         patternPos = m_view->selectionStart(); // sorted view: the cursor row's data
     }
     QString patternText;
@@ -2637,63 +2691,171 @@ void MainWindow::filterRows() {
         if (i % 4 == 3 && i + 1 < width) patternText += QLatin1Char(' ');
     }
 
+    QSettings settings;
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Filter Rows"));
-    auto* where = new QLabel(tr("Bits %1 to %2 of every row (%3 bits), rows of %4 bits.")
-                                 .arg(shownIndex(column))
-                                 .arg(shownIndex(column + width - 1))
-                                 .arg(width)
-                                 .arg(g.rowBits),
-                             &dialog);
+    auto* layout = new QVBoxLayout(&dialog);
+    // The bits condition.
+    auto* useBits = new QCheckBox(haveBits ? tr("Bits %1 to %2 of every row (%3 bits), rows of %4 bits")
+                                                 .arg(shownIndex(column))
+                                                 .arg(shownIndex(column + width - 1))
+                                                 .arg(width)
+                                                 .arg(g.rowBits)
+                                           : why,
+                                  &dialog);
+    useBits->setObjectName("useBits");
+    useBits->setChecked(haveBits);
+    useBits->setEnabled(haveBits && lengths);
     auto* pattern = new QLineEdit(patternText, &dialog);
+    pattern->setObjectName("pattern");
     pattern->setToolTip(tr("Binary (x or ? = don't care) or hex with 0x (? = don't-care nibble). Taken from the selection."));
     pattern->setMinimumWidth(360);
     auto* equal = new QRadioButton(tr("Keep rows where these bits equal the pattern"), &dialog);
     auto* differ = new QRadioButton(tr("Keep rows where they differ from the pattern"), &dialog);
-    (QSettings().value("filterRows/differ", false).toBool() ? differ : equal)->setChecked(true);
+    (settings.value("filterRows/differ", false).toBool() ? differ : equal)->setChecked(true);
     auto* errors = new QSpinBox(&dialog);
     errors->setObjectName("allowedErrors");
-    errors->setRange(0, static_cast<int>(width));
-    errors->setValue(std::min(QSettings().value("filterRows/errors", 0).toInt(), static_cast<int>(width)));
+    errors->setRange(0, static_cast<int>(std::max<std::uint64_t>(width, 1)));
+    errors->setValue(std::min(settings.value("filterRows/errors", 0).toInt(), static_cast<int>(width)));
     errors->setToolTip(tr("A row still matches the pattern when at most this many of its bits differ (don't-care bits "
                           "do not count)"));
+    auto* bitsBox = new QWidget(&dialog);
+    auto* bitsLayout = new QVBoxLayout(bitsBox);
+    bitsLayout->setContentsMargins(18, 0, 0, 0);
+    auto* form = new QFormLayout;
+    form->addRow(tr("Pattern:"), pattern);
+    form->addRow(tr("Allowed bit errors:"), errors);
+    bitsLayout->addLayout(form);
+    bitsLayout->addWidget(equal);
+    bitsLayout->addWidget(differ);
+    bitsBox->setEnabled(haveBits);
+    layout->addWidget(useBits);
+    layout->addWidget(bitsBox);
+    // The packet length condition (tabs whose rows are packets).
+    QCheckBox* useLength = nullptr;
+    QComboBox* lengthOp = nullptr;
+    QSpinBox* lengthA = nullptr;
+    QSpinBox* lengthB = nullptr;
+    if (lengths) {
+        useLength = new QCheckBox(tr("Packet length"), &dialog);
+        useLength->setObjectName("useLength");
+        useLength->setChecked(!haveBits || settings.value("filterRows/useLength", false).toBool());
+        lengthOp = new QComboBox(&dialog);
+        lengthOp->setObjectName("lengthOp");
+        lengthOp->addItems({QStringLiteral("="), QStringLiteral("≠"), QStringLiteral("<"), QStringLiteral("≤"), QStringLiteral(">"),
+                            QStringLiteral("≥"), tr("between")});
+        lengthOp->setCurrentIndex(settings.value("filterRows/lengthOp", 0).toInt());
+        const int maxBytes = static_cast<int>(std::min<std::uint64_t>((g.rowBits + 7) / 8, 1u << 30));
+        lengthA = new QSpinBox(&dialog);
+        lengthA->setObjectName("lengthA");
+        lengthA->setRange(0, maxBytes);
+        lengthA->setSuffix(tr(" bytes"));
+        lengthA->setValue(static_cast<int>(lengths->at(g.rowOf(m_view->cursor())) / 8)); // the cursor row's packet
+        lengthB = new QSpinBox(&dialog);
+        lengthB->setObjectName("lengthB");
+        lengthB->setRange(0, maxBytes);
+        lengthB->setSuffix(tr(" bytes"));
+        lengthB->setValue(maxBytes);
+        auto* row = new QHBoxLayout;
+        row->setContentsMargins(18, 0, 0, 0);
+        row->addWidget(lengthOp);
+        row->addWidget(lengthA, 1);
+        auto* andLabel = new QLabel(tr("and"), &dialog);
+        row->addWidget(andLabel);
+        row->addWidget(lengthB, 1);
+        auto between = [=] {
+            const bool b = lengthOp->currentIndex() == 6;
+            andLabel->setVisible(b);
+            lengthB->setVisible(b);
+        };
+        connect(lengthOp, &QComboBox::currentIndexChanged, &dialog, between);
+        between();
+        layout->addSpacing(6);
+        layout->addWidget(useLength);
+        layout->addLayout(row);
+        auto enableLength = [=](bool on) {
+            lengthOp->setEnabled(on);
+            lengthA->setEnabled(on);
+            lengthB->setEnabled(on);
+        };
+        connect(useLength, &QCheckBox::toggled, &dialog, enableLength);
+        enableLength(useLength->isChecked());
+        if (haveBits) {
+            layout->addWidget(new QLabel(tr("<i>With both, a row must pass both.</i>"), &dialog));
+        }
+    }
     auto* error = new QLabel(&dialog);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("Filter"));
     auto check = [&] {
-        std::vector<std::uint8_t> v, c;
         QString msg;
-        if (!parseToolPattern(pattern->text().toStdString(), v, c)) msg = tr("Enter a binary or 0x hex pattern.");
-        else if (v.size() != width) msg = tr("The pattern has %1 bits; the selection has %2.").arg(v.size()).arg(width);
+        const bool bitsOn = haveBits && useBits->isChecked();
+        const bool lengthOn = useLength && useLength->isChecked();
+        bitsBox->setEnabled(bitsOn);
+        if (bitsOn) {
+            std::vector<std::uint8_t> v, c;
+            if (!parseToolPattern(pattern->text().toStdString(), v, c)) msg = tr("Enter a binary or 0x hex pattern.");
+            else if (v.size() != width) msg = tr("The pattern has %1 bits; the selection has %2.").arg(v.size()).arg(width);
+        }
+        if (!bitsOn && !lengthOn) msg = tr("Choose a condition.");
         error->setText(msg.isEmpty() ? QString() : QStringLiteral("<span style='color:#c0392b'>%1</span>").arg(msg));
         buttons->button(QDialogButtonBox::Ok)->setEnabled(msg.isEmpty());
     };
     connect(pattern, &QLineEdit::textChanged, &dialog, check);
+    connect(useBits, &QCheckBox::toggled, &dialog, check);
+    if (useLength) connect(useLength, &QCheckBox::toggled, &dialog, check);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    auto* layout = new QVBoxLayout(&dialog);
-    layout->addWidget(where);
-    auto* form = new QFormLayout;
-    form->addRow(tr("Pattern:"), pattern);
-    form->addRow(tr("Allowed bit errors:"), errors);
-    layout->addLayout(form);
-    layout->addWidget(equal);
-    layout->addWidget(differ);
     layout->addWidget(error);
     layout->addWidget(buttons);
     check();
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
-    QSettings().setValue("filterRows/differ", differ->isChecked());
-    QSettings().setValue("filterRows/errors", errors->value());
-    const auto maxErrors = static_cast<unsigned>(errors->value());
+    const bool bitsOn = haveBits && useBits->isChecked();
+    const bool lengthOn = useLength && useLength->isChecked();
     std::vector<std::uint8_t> value, care;
-    parseToolPattern(pattern->text().toStdString(), value, care);
+    if (bitsOn) {
+        settings.setValue("filterRows/differ", differ->isChecked());
+        settings.setValue("filterRows/errors", errors->value());
+        parseToolPattern(pattern->text().toStdString(), value, care);
+    }
+    const auto maxErrors = static_cast<unsigned>(errors->value());
     const bool keepEqual = equal->isChecked();
+    std::function<bool(std::uint64_t)> lengthFilter;
+    QStringList what;
+    if (bitsOn) {
+        QString w = tr("bits %1-%2 %3 %4").arg(shownIndex(column)).arg(shownIndex(column + width - 1))
+                        .arg(keepEqual ? QStringLiteral("=") : QStringLiteral("≠"), pattern->text());
+        if (maxErrors) w += maxErrors == 1 ? tr(" (≤ 1 bit error)") : tr(" (≤ %1 bit errors)").arg(maxErrors);
+        what << w;
+    }
+    if (lengthOn) {
+        const int op = lengthOp->currentIndex();
+        settings.setValue("filterRows/lengthOp", op);
+        settings.setValue("filterRows/useLength", true);
+        const std::uint64_t a = static_cast<std::uint64_t>(lengthA->value()) * 8, b = static_cast<std::uint64_t>(lengthB->value()) * 8;
+        lengthFilter = [lengthsShared, op, a, b](std::uint64_t row) {
+            const std::uint64_t len = lengthsShared->at(row);
+            switch (op) {
+            case 0: return len / 8 == a / 8;
+            case 1: return len / 8 != a / 8;
+            case 2: return len < a;
+            case 3: return len <= a + 7; // whole bytes: up to a bytes
+            case 4: return len >= a + 8; // more than a whole bytes
+            case 5: return len >= a;
+            default: return len >= std::min(a, b) && len <= std::max(a, b) + 7;
+            }
+        };
+        what << (op == 6 ? tr("length %1-%2 bytes").arg(std::min(a, b) / 8).arg(std::max(a, b) / 8)
+                         : tr("length %1 %2 bytes").arg(lengthOp->currentText()).arg(a / 8));
+    } else if (useLength) {
+        settings.setValue("filterRows/useLength", false);
+    }
     struct Output {
         std::shared_ptr<const BitSource> bits;
         std::uint64_t kept = 0, rows = 0;
+        std::shared_ptr<const PacketLengths> lengths;
     };
     auto output = std::make_shared<Output>();
     auto control = std::make_shared<JobControl>();
@@ -2701,18 +2863,20 @@ void MainWindow::filterRows() {
     task->label = tr("Filtering rows");
     task->control = control.get();
     task->owner = control;
-    task->work = [source = m_source, g, column, value, care, keepEqual, maxErrors, control, output] {
+    task->work = [source = m_source, g, column, value, care, keepEqual, maxErrors, lengthFilter, lengthsShared, control, output] {
         BitWriter writer;
-        std::tie(output->kept, output->rows) = bd::filterRows(*source, g, column, value, care, keepEqual, writer, *control, maxErrors);
+        std::vector<std::uint64_t> kept;
+        std::tie(output->kept, output->rows) =
+            bd::filterRows(*source, g, column, value, care, keepEqual, writer, *control, maxErrors, lengthFilter, &kept);
         JobResult res;
         res.cancelled = control->cancelled();
         if (!res.cancelled && writer.bitCount() > 0) output->bits = writer.finish("filtered");
+        if (lengthsShared) output->lengths = lengthsShared->select(kept, g.rowBits); // the lengths stay with their rows
         return res;
     };
     const QString docTitle = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
-    QString what = tr("bits %1-%2 %3 %4").arg(shownIndex(column)).arg(shownIndex(column + width - 1)).arg(keepEqual ? QStringLiteral("=") : QStringLiteral("≠"), pattern->text());
-    if (maxErrors) what += tr(" (≤ %n bit error(s))", nullptr, static_cast<int>(maxErrors)).replace(QStringLiteral("error(s)"), maxErrors == 1 ? QStringLiteral("error") : QStringLiteral("errors"));
-    task->done = [this, output, docTitle, what, g](const JobResult& r, double) {
+    const QString whatText = what.join(tr(" and "));
+    task->done = [this, output, docTitle, whatText, g](const JobResult& r, double) {
         if (r.cancelled) {
             statusBar()->showMessage(tr("Filter cancelled"), 3000);
             return;
@@ -2721,7 +2885,8 @@ void MainWindow::filterRows() {
             QMessageBox::information(this, tr("Filter Rows"), tr("No row matches (%1 rows checked).").arg(output->rows));
             return;
         }
-        addDerivedDocument(output->bits, tr("Rows with %1 of %2").arg(what, docTitle), tr("Rows of %1 where %2").arg(docTitle, what));
+        addDerivedDocument(output->bits, tr("Rows with %1 of %2").arg(whatText, docTitle), tr("Rows of %1 where %2").arg(docTitle, whatText),
+                           {}, output->lengths);
         m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(g.rowBits, kMaxRowBits)));
         statusBar()->showMessage(tr("Kept %L1 of %L2 rows").arg(output->kept).arg(output->rows), 6000);
     };
@@ -3063,7 +3228,16 @@ void MainWindow::sortFrames() {
     if (!m_source || m_source->bitSize() == 0) {
         return;
     }
-    const auto& fields = m_fieldPanel->fields();
+    std::vector<Field> fields = m_fieldPanel->fields();
+    const std::size_t realFields = fields.size();
+    const PacketLengths* packetLengths = currentLengths();
+    if (packetLengths) {
+        Field length;
+        length.name = tr("Packet length");
+        length.offset = 0;
+        length.length = 1;
+        fields.push_back(length); // the last entry: the packet length (not bits of the row)
+    }
     if (fields.empty()) {
         QMessageBox::information(this, tr("Sort Frames"),
                                  tr("Define at least one field first: drag across the ruler above the data, "
@@ -3080,6 +3254,15 @@ void MainWindow::sortFrames() {
     QStringList names;
     for (const SortDialog::Key& k : dialog.keys()) {
         const Field& f = fields[static_cast<std::size_t>(k.field)];
+        if (static_cast<std::size_t>(k.field) >= realFields) { // the packet length
+            SortKey key;
+            key.descending = k.descending;
+            const auto& doc = m_docs[static_cast<std::size_t>(m_current)]->lengths;
+            key.values = std::shared_ptr<const std::vector<std::uint64_t>>(doc, &doc->bits);
+            options.keys.push_back(key);
+            names << f.name + (k.descending ? QStringLiteral(" ↓") : QString());
+            continue;
+        }
         if (f.offset + f.length > m_view->rowBits()) {
             QMessageBox::warning(this, tr("Sort Frames"), tr("Field \"%1\" does not fit in the row width.").arg(f.name));
             return;
@@ -3099,31 +3282,37 @@ void MainWindow::runFrameSort(const FrameSortOptions& options, const QString& by
     task->label = tr("Sorting");
     task->control = control.get();
     task->owner = control;
-    task->work = [source = m_source, options, control, result, sorted, newTab] {
+    std::shared_ptr<const PacketLengths> lengths;
+    if (m_current >= 0 && currentLengths()) lengths = m_docs[static_cast<std::size_t>(m_current)]->lengths;
+    auto sortedLengths = std::make_shared<std::shared_ptr<const PacketLengths>>();
+    task->work = [source = m_source, options, control, result, sorted, newTab, lengths, sortedLengths] {
         JobResult r = bd::sortFrames(*source, options, *result, *control);
         if (newTab && r.error.empty() && !control->cancelled() && *result) {
             // The rows in sorted order (bits before the first row and a partial last row are left out).
             const RowGeometry& g = options.geometry;
             BitWriter writer;
             const FrameOrder& order = **result;
+            std::vector<std::uint64_t> frames;
             for (std::uint64_t row = 0; row < order.rowCount() && !control->cancelled(); ++row) {
                 const std::uint64_t frame = order.frameAt(row);
                 const std::uint64_t bits = g.bitsInRow(frame);
                 if (bits < g.rowBits) continue;
+                frames.push_back(frame);
                 for (std::uint64_t i = 0; i < bits; i += 64) {
                     const auto n = static_cast<unsigned>(std::min<std::uint64_t>(64, bits - i));
                     writer.writeBits(readBits(*source, g.rowStart(frame) + i, n), n);
                 }
             }
             if (writer.bitCount() > 0) *sorted = writer.finish("sorted");
+            if (lengths) *sortedLengths = lengths->select(frames, g.rowBits); // the lengths move with their rows
         }
         r.cancelled = r.cancelled || control->cancelled();
         return r;
     };
     const bool unique = options.uniqueKeys;
     const QString docTitle = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
-    task->done = [this, result, sorted, by, unique, newTab, docTitle, geometry = options.geometry](const JobResult& r,
-                                                                                                    double seconds) {
+    task->done = [this, result, sorted, sortedLengths, by, unique, newTab, docTitle,
+                  geometry = options.geometry](const JobResult& r, double seconds) {
         if (!r.error.empty()) {
             QMessageBox::warning(this, tr("Sort"), QString::fromStdString(r.error));
             return;
@@ -3145,7 +3334,7 @@ void MainWindow::runFrameSort(const FrameSortOptions& options, const QString& by
                 statusBar()->showMessage(tr("No complete rows to sort"), 4000);
                 return;
             }
-            addDerivedDocument(*sorted, tr("%1 sorted by %2").arg(docTitle, by), text);
+            addDerivedDocument(*sorted, tr("%1 sorted by %2").arg(docTitle, by), text, {}, *sortedLengths);
             m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(geometry.rowBits, kMaxRowBits)));
             statusBar()->showMessage(text, 6000);
             return;
@@ -3191,7 +3380,8 @@ void MainWindow::sortRowsBySelection() {
             keys.push_back({sel.start - g.rowStart(g.rowOf(sel.start)), sel.end - sel.start});
         }
     }
-    if (keys.empty()) {
+    const PacketLengths* packetLengths = currentLengths();
+    if (keys.empty() && !packetLengths) {
         QMessageBox::information(this, tr("Sort Rows"),
                                  tr("Select the columns to sort by first: drag across the ruler (Ctrl+drag adds "
                                     "more columns as further keys)."));
@@ -3230,6 +3420,22 @@ void MainWindow::sortRowsBySelection() {
         msb.push_back(m);
         order.push_back(o);
     }
+    QComboBox* lengthUse = nullptr;
+    QComboBox* lengthOrder = nullptr;
+    if (packetLengths) { // the packet length as a further key
+        const int r = static_cast<int>(keys.size()) + 1;
+        grid->addWidget(new QLabel(tr("Packet length"), &dialog), r, 0, 1, 2);
+        lengthUse = new QComboBox(&dialog);
+        lengthUse->setObjectName("lengthKey");
+        lengthUse->addItems({tr("Not used"), tr("First key"), tr("Last key")});
+        lengthUse->setCurrentIndex(keys.empty() ? 1 : settings.value("sortRows/lengthKey", 0).toInt());
+        lengthOrder = new QComboBox(&dialog);
+        lengthOrder->setObjectName("lengthOrder");
+        lengthOrder->addItems({tr("Ascending"), tr("Descending")});
+        lengthOrder->setCurrentIndex(settings.value("sortRows/lengthDescending", 0).toInt());
+        grid->addWidget(lengthUse, r, 2);
+        grid->addWidget(lengthOrder, r, 3);
+    }
     auto* unique = new QCheckBox(tr("Keep only the first row of each key"), &dialog);
     auto* viewOrder = new QRadioButton(tr("Show the rows sorted in this tab (Fields > Show File Order goes back)"), &dialog);
     auto* newTab = new QRadioButton(tr("Open the sorted rows in a new tab"), &dialog);
@@ -3265,6 +3471,26 @@ void MainWindow::sortRowsBySelection() {
         settings.setValue(QStringLiteral("sortRows/descending%1").arg(k), order[k]->currentIndex());
         names << tr("bits %1-%2").arg(shownIndex(key.offset)).arg(shownIndex(key.offset + key.bits - 1)) +
                      (key.msbRight ? tr(" (MSB right)") : QString()) + (key.descending ? QStringLiteral(" ↓") : QString());
+    }
+    if (lengthUse && lengthUse->currentIndex() > 0) {
+        SortKey key;
+        key.descending = lengthOrder->currentIndex() == 1;
+        const auto& doc = m_docs[static_cast<std::size_t>(m_current)]->lengths;
+        key.values = std::shared_ptr<const std::vector<std::uint64_t>>(doc, &doc->bits);
+        const QString name = tr("packet length") + (key.descending ? QStringLiteral(" ↓") : QString());
+        if (lengthUse->currentIndex() == 1) {
+            options.keys.insert(options.keys.begin(), key);
+            names.prepend(name);
+        } else {
+            options.keys.push_back(key);
+            names << name;
+        }
+        if (!keys.empty()) settings.setValue("sortRows/lengthKey", lengthUse->currentIndex());
+        settings.setValue("sortRows/lengthDescending", lengthOrder->currentIndex());
+    }
+    if (options.keys.empty()) {
+        QMessageBox::information(this, tr("Sort Rows"), tr("Choose at least one key."));
+        return;
     }
     settings.setValue("sortRows/newTab", newTab->isChecked());
     runFrameSort(options, names.join(", "), newTab->isChecked());

@@ -17,9 +17,9 @@ FrameOrder::FrameOrder(std::uint64_t frames, std::uint64_t rows)
 
 namespace {
 
-constexpr std::size_t kMaxKeys = 3;
+constexpr std::size_t kMaxKeys = 4;
 
-/// Sort record: up to three normalized key words, then the frame number (makes the sort stable).
+/// Sort record: up to four normalized key words, then the frame number (makes the sort stable).
 struct Record {
     std::array<std::uint64_t, kMaxKeys> key{};
     std::uint64_t frame = 0;
@@ -31,7 +31,7 @@ struct Record {
         return frame < o.frame;
     }
 };
-static_assert(sizeof(Record) == 32);
+static_assert(sizeof(Record) == 8 * (kMaxKeys + 1)); // written to run files as is
 
 /// Sequential reader of one sorted run stored in a temporary file.
 class RunReader {
@@ -77,7 +77,7 @@ JobResult sortFrames(const BitSource& src, const FrameSortOptions& options, std:
     const RowGeometry& g = options.geometry;
     const std::uint64_t frames = g.rowCount();
     if (options.keys.empty() || options.keys.size() > kMaxKeys) {
-        result.error = "Choose one to three sort keys";
+        result.error = "Choose one to four sort keys";
         return result;
     }
     control.setTotal(frames * 2);
@@ -97,7 +97,9 @@ JobResult sortFrames(const BitSource& src, const FrameSortOptions& options, std:
         for (std::size_t k = 0; k < options.keys.size(); ++k) {
             const SortKey& key = options.keys[k];
             std::uint64_t v = 0;
-            if (key.msbRight) {
+            if (key.values) {
+                v = frame < key.values->size() ? (*key.values)[frame] : g.bitsInRow(frame);
+            } else if (key.msbRight) {
                 const auto n = static_cast<unsigned>(std::min<std::uint64_t>(key.bits, 64));
                 const std::uint64_t raw = n ? readBits(src, start + key.offset + key.bits - n, n) : 0;
                 for (unsigned i = 0; i < n; ++i) v |= ((raw >> i) & 1u) << (63 - i); // reversed, left-aligned

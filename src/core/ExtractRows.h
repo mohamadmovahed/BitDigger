@@ -5,6 +5,7 @@
 #include "core/Job.h"
 #include "core/RowLayout.h"
 
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -21,12 +22,15 @@ std::uint64_t extractRows(const BitSource& src, const ResultStore& results, cons
                           RowExtraction mode, BitWriter& out, JobControl& control);
 
 /// Writes every complete row whose bits [column, column + value.size()) match `value` where `care` is 1
-/// (keepEqual) or do not match (!keepEqual). A row matches with at most `maxErrors` differing bits.
-/// Returns {rows written, rows checked}.
+/// (keepEqual) or do not match (!keepEqual). A row matches with at most `maxErrors` differing bits. An empty
+/// `value` checks no bits. `rowFilter`, when set, must also accept the row (e.g. a packet length condition). The
+/// indices of the rows written go to `keptRows`. Returns {rows written, rows checked}.
 std::pair<std::uint64_t, std::uint64_t> filterRows(const BitSource& src, const RowGeometry& rows, std::uint64_t column,
                                                    const std::vector<std::uint8_t>& value,
                                                    const std::vector<std::uint8_t>& care, bool keepEqual, BitWriter& out,
-                                                   JobControl& control, unsigned maxErrors = 0);
+                                                   JobControl& control, unsigned maxErrors = 0,
+                                                   const std::function<bool(std::uint64_t row)>& rowFilter = {},
+                                                   std::vector<std::uint64_t>* keptRows = nullptr);
 
 /// How InsertData puts one data (B) into another (A). Rows are rows of each data's own geometry; where one is
 /// shorter, zero bits fill in, so nothing is lost.

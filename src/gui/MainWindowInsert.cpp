@@ -191,6 +191,47 @@ void MainWindow::insertTab() {
                                  : tr("a row %1 every %2 rows").arg(spec.after ? tr("after") : tr("before")).arg(spec.everyN);
         break;
     }
+    // Packet lengths of the result: every row keeps the length it had in its own tab (a tab without lengths:
+    // whole rows). Columns inserted into rows make new rows, so they get none.
+    const PacketLengths* aLen = currentLengths();
+    std::shared_ptr<const PacketLengths> bLen = bDoc.lengths && bDoc.lengths->matches(gb) ? bDoc.lengths : nullptr;
+    std::shared_ptr<const PacketLengths> outLengths;
+    if ((aLen || bLen) && spec.mode != InsertMode::ColumnsAt) {
+        const std::uint64_t na = ga.rowCount(), nb = gb.rowCount();
+        auto lenA = [&](std::uint64_t r) { return r < na ? (aLen ? aLen->at(r) : ga.bitsInRow(r)) : 0; };
+        auto lenB = [&](std::uint64_t r) { return r < nb ? (bLen ? bLen->at(r) : gb.bitsInRow(r)) : 0; };
+        std::vector<std::uint64_t> l;
+        std::uint64_t width = ga.rowBits;
+        switch (spec.mode) {
+        case InsertMode::RowsAt: {
+            const std::uint64_t at = std::min(na, spec.index + (spec.after ? 1 : 0));
+            for (std::uint64_t r = 0; r < at; ++r) l.push_back(lenA(r));
+            const std::uint64_t bits = gb.totalBits - std::min(gb.totalBits, gb.shift);
+            for (std::uint64_t done = 0; done < bits; done += ga.rowBits) l.push_back(std::min(ga.rowBits, bits - done));
+            for (std::uint64_t r = at; r < na; ++r) l.push_back(lenA(r));
+            break;
+        }
+        case InsertMode::Interleave:
+            width = std::max(ga.rowBits, gb.rowBits);
+            for (std::uint64_t r = 0; r < std::max(na, nb); ++r) {
+                l.push_back(spec.after ? lenA(r) : lenB(r));
+                l.push_back(spec.after ? lenB(r) : lenA(r));
+            }
+            break;
+        case InsertMode::EveryN: {
+            width = std::max(ga.rowBits, gb.rowBits);
+            std::uint64_t next = 0;
+            for (std::uint64_t r = 0; r < na; r += std::max<std::uint64_t>(1, spec.everyN)) {
+                if (!spec.after) l.push_back(lenB(next++));
+                for (std::uint64_t k = r; k < std::min(na, r + std::max<std::uint64_t>(1, spec.everyN)); ++k) l.push_back(lenA(k));
+                if (spec.after) l.push_back(lenB(next++));
+            }
+            break;
+        }
+        case InsertMode::ColumnsAt: break;
+        }
+        outLengths = makePacketLengths(width, std::move(l), ga.shift);
+    }
     struct Output {
         std::shared_ptr<const BitSource> bits;
         std::uint64_t rowBits = 0;
@@ -209,9 +250,10 @@ void MainWindow::insertTab() {
         if (!r.cancelled && writer.bitCount() > 0) output->bits = writer.finish("inserted");
         return r;
     };
-    task->done = [this, output, aTitle, bTitle, where, shift = ga.shift](const JobResult& r, double) {
+    task->done = [this, output, aTitle, bTitle, where, shift = ga.shift, outLengths](const JobResult& r, double) {
         if (r.cancelled || !output->bits) return;
-        addDerivedDocument(output->bits, tr("%1 with %2 (%3)").arg(aTitle, bTitle, where), tr("%1 inserted into %2: %3").arg(bTitle, aTitle, where));
+        addDerivedDocument(output->bits, tr("%1 with %2 (%3)").arg(aTitle, bTitle, where), tr("%1 inserted into %2: %3").arg(bTitle, aTitle, where),
+                           {}, outLengths);
         m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(output->rowBits, std::uint64_t{1} << 20)));
         m_shiftSpin->setValue(static_cast<int>(std::min<std::uint64_t>(shift, static_cast<std::uint64_t>(m_shiftSpin->maximum()))));
         statusBar()->showMessage(tr("Inserted %1: rows of %2 bits").arg(bTitle).arg(output->rowBits), 5000);
