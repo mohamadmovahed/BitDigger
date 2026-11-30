@@ -2,6 +2,7 @@
 // Framing tools: sync word search and alignment, frame period finder (autocorrelation), HDLC bit-stuffing decoder.
 // Built as a plugin (bitdigger_framing) and loaded from the plugins folder.
 #include "core/Search.h"
+#include "coding/Crc.h"
 #include "plugin_api/BitDiggerPlugin.h"
 
 #include <algorithm>
@@ -374,6 +375,76 @@ std::uint32_t crc32(const std::vector<std::uint8_t>& d) {
     return crc;
 }
 
+ParamDef text(std::string id, std::string label, std::string def, std::string tip = {}) {
+    ParamDef p;
+    p.id = std::move(id);
+    p.label = std::move(label);
+    p.type = ParamDef::Type::Text;
+    p.defaultText = std::move(def);
+    p.tooltip = std::move(tip);
+    return p;
+}
+
+std::vector<std::string> hdlcCrcNames() {
+    std::vector<std::string> n;
+    for (const auto& p : coding::crcPresets()) {
+        if (p.width % 8 == 0) n.push_back(p.name);
+    }
+    n.push_back("Custom");
+    return n;
+}
+std::vector<coding::CrcParams> hdlcCrcPresets() {
+    std::vector<coding::CrcParams> v;
+    for (const auto& p : coding::crcPresets()) {
+        if (p.width % 8 == 0) v.push_back(p);
+    }
+    return v;
+}
+std::int64_t hdlcX25Index() {
+    const auto v = hdlcCrcPresets();
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        if (v[i].name.find("X-25") != std::string::npos) return static_cast<std::int64_t>(i);
+    }
+    return 0;
+}
+bool parseHexValue(const std::string& textIn, std::uint64_t& v) {
+    std::string t;
+    for (char c : textIn) {
+        if (c != ' ' && c != '_') t += c;
+    }
+    if (t.size() > 2 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X')) t = t.substr(2);
+    if (t.empty() || t.size() > 16 || t.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) return false;
+    v = std::stoull(t, nullptr, 16);
+    return true;
+}
+/// The custom FCS settings; false with a message when they are not valid.
+bool customFcs(const ParamValues& v, coding::CrcParams& p, std::string& error) {
+    const auto presets = hdlcCrcPresets();
+    const auto i = static_cast<std::size_t>(v.integer("fcs_crc", hdlcX25Index()));
+    if (i < presets.size()) {
+        p = presets[i];
+        return true;
+    }
+    p.name = "Custom CRC";
+    p.width = static_cast<unsigned>(v.integer("fcs_width", 16));
+    if (p.width % 8 != 0 || p.width < 8 || p.width > 64) {
+        error = "The custom FCS width must be 8, 16, 24, 32, ... 64 bits.";
+        return false;
+    }
+    if (!parseHexValue(v.text("fcs_poly"), p.poly) || !parseHexValue(v.text("fcs_init"), p.init) ||
+        !parseHexValue(v.text("fcs_xorout"), p.xorOut)) {
+        error = "Enter the custom polynomial, initial value and final XOR in hex.";
+        return false;
+    }
+    const std::uint64_t mask = p.width == 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << p.width) - 1;
+    p.poly &= mask;
+    p.init &= mask;
+    p.xorOut &= mask;
+    p.refIn = v.flag("fcs_refin");
+    p.refOut = v.flag("fcs_refout");
+    return true;
+}
+
 class HdlcTool final : public ITool {
 public:
     ToolInfo info() const override {
@@ -388,7 +459,18 @@ public:
         return {
             choice("stuffing", "Transparency",
                    {"Bit stuffing (synchronous HDLC)", "Byte stuffing (asynchronous HDLC / PPP: 0x7D escape, XOR 0x20)"}),
-            choice("fcs", "Frame check sequence", {"Auto (CRC-16 or CRC-32)", "CRC-16 (X.25 / PPP)", "CRC-32", "None"}),
+            choice("fcs", "Frame check sequence",
+                   {"Auto (CRC-16 or CRC-32)", "CRC-16 (X.25 / PPP)", "CRC-32", "None", "Custom (settings below)"}),
+            choice("fcs_crc", "Custom FCS: CRC", hdlcCrcNames(), hdlcX25Index(),
+                   "A standard CRC, or Custom with the width, polynomial, initial value and final XOR below"),
+            integer("fcs_width", "Custom FCS: width (bits)", 16, 8, 64, "A multiple of 8; only for a Custom CRC"),
+            text("fcs_poly", "Custom FCS: polynomial (hex)", "0x1021", "Without the top bit, e.g. 0x1021 for x^16+x^12+x^5+1"),
+            text("fcs_init", "Custom FCS: initial value (hex)", "0xFFFF"),
+            text("fcs_xorout", "Custom FCS: final XOR (hex)", "0xFFFF"),
+            boolean("fcs_refin", "Custom FCS: reflected input (bytes LSB first)", true),
+            boolean("fcs_refout", "Custom FCS: reflected output", true),
+            choice("fcs_order", "Custom FCS: stored in the frame",
+                   {"Low byte first (HDLC / PPP)", "High byte first", "Bits reversed", "Bits reversed, low byte first"}),
             choice("keep", "Output", {"Frames with a correct FCS", "All frames"}),
             boolean("strip", "Remove the FCS from the output", true),
             choice("order", "Bit order of octets (bit stuffing)", {"LSB first (standard HDLC)", "MSB first"}),
@@ -397,9 +479,24 @@ public:
             integer("max", "Maximum frames", 1'000'000, 1, 100'000'000),
         };
     }
+    std::string validate(const ParamValues& v, const ToolInput&) const override {
+        if (v.integer("fcs") != 4) return {};
+        coding::CrcParams p;
+        std::string error;
+        return customFcs(v, p, error) ? std::string() : error;
+    }
 
     void run(const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) const override {
         const auto fcsMode = v.integer("fcs");
+        coding::CrcParams custom;
+        std::string customError;
+        if (fcsMode == 4 && !customFcs(v, custom, customError)) {
+            out.report = customError;
+            return;
+        }
+        static const coding::CrcFieldOrder orders[] = {coding::CrcFieldOrder::ByteSwapped, coding::CrcFieldOrder::Normal,
+                                                       coding::CrcFieldOrder::BitReversed, coding::CrcFieldOrder::BitReversedByteSwapped};
+        const auto customOrder = orders[std::clamp<std::int64_t>(v.integer("fcs_order"), 0, 3)];
         const bool keepAll = v.integer("keep") == 1;
         const bool strip = v.flag("strip");
         const bool lsbFirst = v.integer("order") == 0;
@@ -425,7 +522,17 @@ public:
             if (bytes.size() < minBytes) return;
             ++total;
             Frame f{pos, std::move(bytes), -1};
-            if (fcsMode != 3) {
+            if (fcsMode == 4) { // custom: the last width / 8 bytes hold the CRC of the bytes before them
+                f.fcs = 0;
+                const std::size_t n = custom.width / 8;
+                if (f.bytes.size() > n) {
+                    std::uint64_t stored = 0;
+                    for (std::size_t k = f.bytes.size() - n; k < f.bytes.size(); ++k) stored = (stored << 8) | f.bytes[k];
+                    stored = coding::applyFieldOrder(stored, custom.width, customOrder);
+                    if (coding::crcBytes(custom, f.bytes.data(), f.bytes.size() - n) == stored) f.fcs = static_cast<int>(custom.width);
+                }
+                bad += f.fcs == 0;
+            } else if (fcsMode != 3) {
                 f.fcs = 0;
                 if ((fcsMode == 0 || fcsMode == 1) && f.bytes.size() >= 3 && crc16x25(f.bytes) == 0xF0B8) {
                     f.fcs = 16;
@@ -578,7 +685,12 @@ public:
         for (std::size_t i = 0; i < frames.size() && i < 20; ++i) {
             const Frame& f = frames[i];
             r << '#' << i + 1 << "  " << offsetText(f.pos, in.indexBase) << "  " << f.bytes.size() << " B  "
-              << (f.fcs == 16 ? "CRC-16 ok" : f.fcs == 32 ? "CRC-32 ok" : f.fcs == 0 ? "FCS wrong" : "") << "  ";
+              << (f.fcs > 0 && fcsMode == 4 ? custom.name + " ok"
+                  : f.fcs == 16                ? std::string("CRC-16 ok")
+                  : f.fcs == 32                ? std::string("CRC-32 ok")
+                  : f.fcs == 0                 ? std::string("FCS wrong")
+                                               : std::string())
+              << "  ";
             for (std::size_t k = 0; k < f.bytes.size() && k < 12; ++k) {
                 r << std::hex << std::uppercase << std::setw(2) << std::setfill('0') << int(f.bytes[k]) << ' ';
             }

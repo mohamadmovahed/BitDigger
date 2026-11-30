@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GUI smoke tests, run with QT_QPA_PLATFORM=offscreen.
 #include "gui/BitView.h"
+#include "coding/Crc.h"
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
 #include "core/FrameSort.h"
@@ -1013,6 +1014,90 @@ TEST_CASE("Framing plugin: sync word align, frame period, HDLC", "[gui][plugins]
     bp.set("keep", 1);
     bp.set("strip", 0);
     CHECK(runRegistryTool(*hdlc, *fromBits(bytesToBits(ppp)), bp).first.size() == 3 * 13 * 8);
+
+    // Custom FCS. The X-25 preset stored low byte first gives the same frames as the built-in check.
+    const auto& presets = coding::crcPresets();
+    auto presetIndex = [&](const std::string& part) {
+        std::int64_t i = 0;
+        for (const auto& pr : presets) {
+            if (pr.width % 8 != 0) continue;
+            if (pr.name.find(part) != std::string::npos) return i;
+            ++i;
+        }
+        return std::int64_t{-1};
+    };
+    ParamValues cp = hp;
+    cp.set("stuffing", 1);
+    cp.set("fcs", 4);
+    cp.set("fcs_crc", presetIndex("X-25"));
+    cp.set("fcs_order", 0); // low byte first
+    const auto [cframes, creport] = runRegistryTool(*hdlc, *fromBits(bytesToBits(ppp)), cp);
+    INFO(creport);
+    CHECK(cframes == bexpected);
+    CHECK(creport.find("CRC-16/X-25 (HDLC, PPP) ok") != std::string::npos);
+
+    // Frames with other CRCs, built with the shared CRC code.
+    auto crcStream = [&](const coding::CrcParams& crc, coding::CrcFieldOrder order) {
+        std::vector<std::uint8_t> out;
+        for (const auto& payload : pppGood) {
+            auto f = payload;
+            const std::uint64_t v = coding::crcBytes(crc, payload.data(), payload.size());
+            // The value as it is stored, read high byte first (each field order undoes itself).
+            const std::uint64_t stored = coding::applyFieldOrder(v, crc.width, order);
+            for (int k = static_cast<int>(crc.width / 8) - 1; k >= 0; --k) f.push_back(static_cast<std::uint8_t>(stored >> (8 * k)));
+            out.push_back(0x7E);
+            for (std::uint8_t b : f) {
+                if (b == 0x7E || b == 0x7D || b < 0x20) {
+                    out.push_back(0x7D);
+                    out.push_back(static_cast<std::uint8_t>(b ^ 0x20));
+                } else {
+                    out.push_back(b);
+                }
+            }
+        }
+        out.push_back(0x7E);
+        return out;
+    };
+    // CRC-16/CCITT-FALSE, high byte first: wrong for the built-in check, right with the matching custom setting.
+    coding::CrcParams ccitt = presets[static_cast<std::size_t>(0)];
+    for (const auto& pr : presets) if (pr.name.find("CCITT-FALSE") != std::string::npos) ccitt = pr;
+    const auto ccittStream = crcStream(ccitt, coding::CrcFieldOrder::Normal);
+    ParamValues builtin = hp;
+    builtin.set("stuffing", 1);
+    CHECK(runRegistryTool(*hdlc, *fromBits(bytesToBits(ccittStream)), builtin).second.find("Frames: 2 (0 with a correct FCS") != std::string::npos);
+    cp.set("fcs_crc", presetIndex("CCITT-FALSE"));
+    cp.set("fcs_order", 1); // high byte first
+    CHECK(runRegistryTool(*hdlc, *fromBits(bytesToBits(ccittStream)), cp).first == bexpected);
+    cp.set("fcs_order", 0); // wrong byte order: nothing
+    CHECK(runRegistryTool(*hdlc, *fromBits(bytesToBits(ccittStream)), cp).first.empty());
+
+    // A fully custom CRC: poly 0x8005, init 0x1234, final XOR 0x5555, not reflected, stored bit-reversed.
+    coding::CrcParams own;
+    own.name = "own";
+    own.width = 16;
+    own.poly = 0x8005;
+    own.init = 0x1234;
+    own.xorOut = 0x5555;
+    const auto ownStream = crcStream(own, coding::CrcFieldOrder::BitReversed);
+    cp.set("fcs_crc", static_cast<std::int64_t>(1000)); // past the presets: Custom
+    cp.set("fcs_width", 16);
+    cp.setText("fcs_poly", "0x8005");
+    cp.setText("fcs_init", "1234");
+    cp.setText("fcs_xorout", "0x5555");
+    cp.set("fcs_refin", 0);
+    cp.set("fcs_refout", 0);
+    cp.set("fcs_order", 2); // bits reversed
+    const auto [oframes, oreport] = runRegistryTool(*hdlc, *fromBits(bytesToBits(ownStream)), cp);
+    INFO(oreport);
+    CHECK(oframes == bexpected);
+    CHECK(oreport.find("Custom CRC ok") != std::string::npos);
+    cp.setText("fcs_init", "0x0000"); // other initial value: wrong
+    CHECK(runRegistryTool(*hdlc, *fromBits(bytesToBits(ownStream)), cp).first.empty());
+    // Invalid custom settings are refused.
+    cp.setText("fcs_poly", "xyz");
+    const auto src = fromBits(bytesToBits(ownStream));
+    const ToolInput tin{*src, 0, src->bitSize(), RowGeometry{src->bitSize(), 8, 0}, {}};
+    CHECK_FALSE(hdlc->validate(cp, tin).empty());
 }
 
 namespace {

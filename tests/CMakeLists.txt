@@ -30,7 +30,7 @@ catch_discover_tests(core_tests)
 
 find_package(Qt6 REQUIRED COMPONENTS Test)
 add_executable(gui_tests test_bitview.cpp)
-target_link_libraries(gui_tests PRIVATE bitdigger_gui Qt6::Test Catch2::Catch2)
+target_link_libraries(gui_tests PRIVATE bitdigger_gui bitdigger_coding Qt6::Test Catch2::Catch2)
 target_compile_definitions(gui_tests PRIVATE BITDIGGER_TEST_PLUGIN_DIR="$<TARGET_FILE_DIR:bitdigger_example_plugin>")
 add_dependencies(gui_tests bitdigger_example_plugin bitdigger_voice_plugin)
 catch_discover_tests(gui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

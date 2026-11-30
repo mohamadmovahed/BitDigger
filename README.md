@@ -256,8 +256,9 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   from bits that repeat (sync words, headers, counters) and sets the row width to it.
 - **HDLC / PPP Decode** (Tools → Framing): finds 0x7E flags and undoes the transparency — **bit stuffing**
   (synchronous HDLC: the zero after five ones is removed) or **byte stuffing** (asynchronous HDLC / PPP:
-  0x7D escapes the next byte, which is XORed with 0x20) — handles aborts, checks the FCS (CRC-16 X.25 / PPP or
-  CRC-32) and opens the frames one per row.
+  0x7D escapes the next byte, which is XORed with 0x20) — handles aborts, checks the FCS and opens the frames one
+  per row. FCS: CRC-16 X.25 / PPP, CRC-32, either, none, or **Custom**: any standard CRC preset or your own width,
+  polynomial, initial value, final XOR and reflection, stored low or high byte first and / or bit-reversed.
 - **Column Statistics** (Frames → Column Statistics, Ctrl+Shift+T): how often every bit position in the rows is 1
   and how often it changes between rows, as a colour strip under the ruler: constant bits (grey), counters
   (green), random / scrambled bits (red), other varying bits (amber). A table lists the detected fields

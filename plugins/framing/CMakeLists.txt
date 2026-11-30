@@ -1,6 +1,6 @@
 # Framing plugin: sync word search, frame period finder, HDLC decoder.
 add_library(bitdigger_framing_plugin MODULE FramingPlugin.cpp)
-target_link_libraries(bitdigger_framing_plugin PRIVATE bitdigger_plugin_api)
+target_link_libraries(bitdigger_framing_plugin PRIVATE bitdigger_plugin_api bitdigger_coding)
 set_target_properties(bitdigger_framing_plugin PROPERTIES
     PREFIX ""
     OUTPUT_NAME "bitdigger_framing"
