@@ -22,7 +22,7 @@ namespace bd {
 ///   Data.bits(start, count)     NumPy uint8 array of 0/1 values
 ///   Data.packed(start, count)   NumPy uint8 array, 8 bits per byte, from any bit position
 ///   Data.read(pos, n)           integer of n <= 64 bits
-///   bd.selection(), bd.cursor(), bd.frame_bits(), bd.shift(), bd.fields()
+///   bd.selection(), bd.cursor(), bd.frame_bits(), bd.shift(), bd.fields(), bd.packet_lengths()
 ///   bd.open_bits(bits, name)    opens a 0/1 array (or packed bytes, packed=True) as a new document
 ///   bd.select(start, length), bd.goto(pos)
 ///   @bd.tool(...)               turns a function into a tool in the Tools menu (see scripts/examples.py)
@@ -38,8 +38,13 @@ public:
         std::function<BitPos()> cursor;
         std::function<RowGeometry()> frames;
         std::function<std::vector<FieldRef>()> fields;
-        /// `frameBits` 0 = keep the current row width.
-        std::function<void(std::shared_ptr<const BitSource>, const std::string& name, std::uint64_t frameBits)> openData;
+        /// `frameBits` 0 = keep the current row width. `packetLengths` (bits per row, may be empty): the rows are
+        /// packets padded to frameBits.
+        std::function<void(std::shared_ptr<const BitSource>, const std::string& name, std::uint64_t frameBits,
+                           std::vector<std::uint64_t> packetLengths)>
+            openData;
+        /// The current document's packet lengths (bits per row) when its rows are packets; empty otherwise.
+        std::function<std::vector<std::uint64_t>()> packetLengths;
         std::function<void(BitPos start, std::uint64_t length)> select;
         /// Sets the current document's frame (row) width and shift.
         std::function<void(std::uint64_t frameBits, std::uint64_t shift)> setFrames;

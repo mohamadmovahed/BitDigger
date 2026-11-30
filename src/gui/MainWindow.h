@@ -141,6 +141,8 @@ private:
     void bbFrameAnalysis();
     void autocorrelationTool(); ///< MainWindowAutocorr.cpp
     void insertTab();           ///< MainWindowInsert.cpp
+    void lengthsFromField();    ///< MainWindowLengths.cpp
+    void clearLengths();
     void tsAnalyzer();
     void runTsAnalysis(std::shared_ptr<const BitSource> source, BitPos begin, BitPos end, const QString& title, bool linked);
     // Bit editing (MainWindowEdit.cpp). The first edit of a tab makes an editable copy in a new tab.
@@ -222,6 +224,8 @@ private:
     void runTool(const ITool* tool);
     void showPlugins();
     void saveDataAs();
+    /// The packets of a tab whose rows are packets: raw without padding, or PCAP.
+    void savePacketsAs();
 
     // Python
     void setupPython();

@@ -147,11 +147,11 @@ std::vector<std::pair<std::size_t, std::size_t>> findIpPackets(const std::uint8_
     return out;
 }
 
-std::vector<std::uint8_t> pcapFile(const std::vector<std::vector<std::uint8_t>>& packets) {
+std::vector<std::uint8_t> pcapFile(const std::vector<std::vector<std::uint8_t>>& packets, std::uint32_t linkType) {
     std::vector<std::uint8_t> f;
     auto u32 = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) f.push_back(static_cast<std::uint8_t>(v >> (8 * i))); };
     auto u16 = [&](std::uint16_t v) { f.push_back(static_cast<std::uint8_t>(v)); f.push_back(static_cast<std::uint8_t>(v >> 8)); };
-    u32(0xA1B2C3D4); u16(2); u16(4); u32(0); u32(0); u32(65535); u32(101); // raw IP
+    u32(0xA1B2C3D4); u16(2); u16(4); u32(0); u32(0); u32(65535); u32(linkType);
     std::uint32_t i = 0;
     for (const auto& p : packets) {
         u32(i / 1000); u32((i % 1000) * 1000); // 1 ms apart, so tools keep the order

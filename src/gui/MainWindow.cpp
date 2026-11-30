@@ -20,6 +20,7 @@
 #include "gui/IndexBase.h"
 #include "gui/Report.h"
 #include "core/Analysis.h"
+#include "core/DvbS2.h"
 #include "gui/ComparePane.h"
 #include "gui/VoicePanel.h"
 #include "gui/ProjectFile.h"
@@ -214,6 +215,9 @@ void MainWindow::createActions() {
     m_act["open"] = file->addAction(tr("&Open..."), QKeySequence::Open, this, &MainWindow::openDialog);
     m_recentMenu = file->addMenu(tr("Open &Recent"));
     m_act["save"] = file->addAction(tr("&Save Data As..."), QKeySequence::SaveAs, this, &MainWindow::saveDataAs);
+    m_act["save-packets"] = file->addAction(tr("Save &Packets As..."), this, &MainWindow::savePacketsAs);
+    m_act["save-packets"]->setToolTip(tr("When the rows are packets: save them without the padding, one after the other, "
+                                         "or as a PCAP file (raw IP or Ethernet)"));
     m_act["report"] = file->addAction(tr("Export &Report..."), this, &MainWindow::exportReport);
     m_act["report"]->setToolTip(tr("Write the findings of this tab — bookmarks and fields with their notes, search "
                                    "results, the selection — as an HTML page or a CSV file"));
@@ -374,6 +378,11 @@ void MainWindow::createActions() {
     m_act["unsort"] = frames->addAction(tr("Show &File Order"), QKeySequence(tr("Ctrl+Shift+U")), this, &MainWindow::showFileOrder);
     frames->addAction(tr("&CRC Check of a Field..."), this, [this] { runToolById("ecc.crc_check"); });
     frames->addAction(tr("CRC &Finder (Data and CRC Fields)..."), this, [this] { runToolById("ecc.crc_find"); });
+    frames->addSeparator();
+    m_act["lengths-from-field"] = frames->addAction(tr("Set Packet &Lengths from Field..."), this, &MainWindow::lengthsFromField);
+    m_act["lengths-from-field"]->setToolTip(tr("Read each row's packet length from a field (e.g. IPv4 total length, a GSE "
+                                               "length): the rows become packets padded to the row width"));
+    frames->addAction(tr("Clear Packet Lengths"), this, &MainWindow::clearLengths);
     frames->addSeparator();
     m_act["colstats"] = frames->addAction(tr("Column &Statistics..."), QKeySequence(tr("Ctrl+Shift+T")), this,
                                           &MainWindow::columnStatistics);
@@ -2339,7 +2348,10 @@ void MainWindow::updatePacketPanel() {
     const BitPos cursor = m_view->cursor();
     // The row containing the cursor, in file order (a sorted view shows rows in another order).
     std::uint64_t row = g.rowOf(cursor);
-    m_packetPanel->decode(m_source.get(), g.rowStart(row), g.bitsInRow(row), cursor);
+    // A packet: only its length, not the padding after it.
+    const PacketLengths* lengths = currentLengths();
+    const std::uint64_t bits = lengths ? std::min(lengths->at(row), g.bitsInRow(row)) : g.bitsInRow(row);
+    m_packetPanel->decode(m_source.get(), g.rowStart(row), bits, cursor);
 }
 
 QString MainWindow::selectionDescription() const {
@@ -3763,6 +3775,55 @@ void MainWindow::runTool(const ITool* tool) {
     runTask(task);
 }
 
+void MainWindow::savePacketsAs() {
+    const PacketLengths* lengths = currentLengths();
+    if (!m_source || !lengths) {
+        QMessageBox::information(this, tr("Save Packets"),
+                                 tr("This tab's rows are not packets with known lengths. Tools such as IPv4 Packet Search, "
+                                    "HDLC / PPP Decode or BBFrame Extract open packets, and Fields > Set Packet Lengths "
+                                    "from Field marks rows as packets."));
+        return;
+    }
+    QString filter;
+    const QString raw = tr("Packets one after the other, without padding (*.bin)");
+    const QString pcapIp = tr("PCAP, raw IP packets (*.pcap)");
+    const QString pcapEth = tr("PCAP, Ethernet frames (*.pcap)");
+    const QString title = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->title : QString();
+    QString path = QFileDialog::getSaveFileName(this, tr("Save Packets As"), title + QStringLiteral(".bin"),
+                                                QStringList{raw, pcapIp, pcapEth}.join(QStringLiteral(";;")), &filter);
+    if (path.isEmpty()) return;
+    const RowGeometry& g = m_view->geometry();
+    std::vector<std::vector<std::uint8_t>> packets;
+    std::uint64_t partial = 0;
+    for (std::uint64_t r = 0; r < g.rowCount(); ++r) {
+        const std::uint64_t bits = std::min(lengths->at(r), g.bitsInRow(r));
+        std::vector<std::uint8_t> p((bits + 7) / 8, 0);
+        for (std::uint64_t i = 0; i < bits; i += 8) {
+            const auto n = static_cast<unsigned>(std::min<std::uint64_t>(8, bits - i));
+            p[i / 8] = static_cast<std::uint8_t>(readBits(*m_source, g.rowStart(r) + i, n) << (8 - n));
+        }
+        partial += bits % 8 != 0;
+        packets.push_back(std::move(p));
+    }
+    QByteArray bytes;
+    if (filter == raw || (!filter.startsWith(QStringLiteral("PCAP")) && !path.endsWith(QStringLiteral(".pcap"), Qt::CaseInsensitive))) {
+        for (const auto& p : packets) bytes.append(reinterpret_cast<const char*>(p.data()), static_cast<qsizetype>(p.size()));
+    } else {
+        const auto pcap = pcapFile(packets, filter == pcapEth ? 1 : 101);
+        bytes = QByteArray(reinterpret_cast<const char*>(pcap.data()), static_cast<qsizetype>(pcap.size()));
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || file.write(bytes) != bytes.size()) {
+        QMessageBox::warning(this, tr("Save Packets"), file.errorString());
+        return;
+    }
+    statusBar()->showMessage(tr("Saved %L1 packets to %2%3")
+                                 .arg(packets.size())
+                                 .arg(QDir::toNativeSeparators(path))
+                                 .arg(partial ? tr(" (%1 not whole bytes: padded with zero bits)").arg(partial) : QString()),
+                             5000);
+}
+
 void MainWindow::saveDataAs() {
     if (!m_source || m_source->bitSize() == 0) {
         return;
@@ -3846,11 +3907,17 @@ void MainWindow::setupPython() {
         }
         return fields;
     };
-    host.openData = [this](std::shared_ptr<const BitSource> bits, const std::string& name, std::uint64_t frameBits) {
-        addDerivedDocument(std::move(bits), QString::fromStdString(name), tr("Created from the Python console"));
+    host.openData = [this](std::shared_ptr<const BitSource> bits, const std::string& name, std::uint64_t frameBits,
+                           std::vector<std::uint64_t> packetLengths) {
+        addDerivedDocument(std::move(bits), QString::fromStdString(name), tr("Created from the Python console"), {},
+                           frameBits > 0 ? makePacketLengths(frameBits, std::move(packetLengths)) : nullptr);
         if (frameBits > 0) {
             m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(frameBits, kMaxRowBits)));
         }
+    };
+    host.packetLengths = [this] {
+        const PacketLengths* l = currentLengths();
+        return l ? l->bits : std::vector<std::uint64_t>{};
     };
     host.setFrames = [this](std::uint64_t frameBits, std::uint64_t shift) {
         if (frameBits > 0) {

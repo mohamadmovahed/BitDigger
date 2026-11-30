@@ -76,6 +76,7 @@ TEST_CASE("Python sees the current data and can open new documents", "[python]")
     std::pair<BitPos, std::uint64_t> selected{0, 0};
     std::pair<std::uint64_t, std::uint64_t> framesSet{0, 0};
     std::uint64_t openedFrameBits = 99;
+    std::vector<std::uint64_t> openedLengths;
     PythonEngine::Host host;
     host.currentData = [&] { return std::shared_ptr<const BitSource>(src); };
     host.selection = [] { return std::pair<BitPos, BitPos>{4, 12}; };
@@ -83,8 +84,11 @@ TEST_CASE("Python sees the current data and can open new documents", "[python]")
     host.frames = [] { return RowGeometry{16, 8, 0}; };
     host.fields = [] { return std::vector<FieldRef>{{"id", 0, 4}}; };
     host.setFrames = [&](std::uint64_t bits, std::uint64_t shift) { framesSet = {bits, shift}; };
-    host.openData = [&](std::shared_ptr<const BitSource> s, const std::string& name, std::uint64_t frameBits) {
+    host.packetLengths = [] { return std::vector<std::uint64_t>{5, 8}; };
+    host.openData = [&](std::shared_ptr<const BitSource> s, const std::string& name, std::uint64_t frameBits,
+                        std::vector<std::uint64_t> lengths) {
         openedFrameBits = frameBits;
+        openedLengths = std::move(lengths);
         opened = std::move(s);
         openedName = name;
     };
@@ -115,6 +119,10 @@ TEST_CASE("Python sees the current data and can open new documents", "[python]")
     CHECK(bitsOf(*opened) == "111100");
     e.execute("bd.select(3, 5)");
     CHECK(selected == std::pair<BitPos, std::uint64_t>{3, 5});
+    // Packet lengths: read the current ones, open rows as packets.
+    CHECK(e.execute("bd.packet_lengths()") == "[5, 8]\n");
+    e.execute("bd.open_bits(d.bits(), 'pk', frame_bits=8, packet_lengths=[3, 8])");
+    CHECK(openedLengths == std::vector<std::uint64_t>{3, 8});
 }
 
 TEST_CASE("Example Python tools load and run", "[python][tools]") {
@@ -201,5 +209,37 @@ TEST_CASE("Python tools run on a worker thread and cannot call console functions
     }
     CHECK(error.find("only available in the console") != std::string::npos);
     sink.tools.clear();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("Python tools read and set packet lengths", "[python][lengths]") {
+    auto& e = engine();
+    const std::string dir = std::filesystem::temp_directory_path().string() + "/bitdigger-pylen";
+    std::filesystem::create_directories(dir);
+    {
+        std::ofstream f(dir + "/lengths_tool.py");
+        f << "import bitdigger as bd\n"
+             "@bd.tool('py.test_lengths', 'Lengths test')\n"
+             "def run(bits, params, ctx):\n"
+             "    got = ctx.packet_lengths\n"
+             "    rows = bits.reshape(-1, ctx.frame_bits)\n"
+             "    return dict(bits=rows, packet_lengths=[l // 2 for l in got], report=str(got))\n";
+    }
+    Sink sink;
+    const auto messages = e.loadToolScripts({dir}, sink);
+    INFO((messages.empty() ? std::string() : messages.front()));
+    REQUIRE(sink.tools.count("py.test_lengths") == 1);
+    const MemorySource src(std::vector<std::uint8_t>{0xA5, 0x0F, 0x33});
+    const RowGeometry frames{24, 8, 0};
+    const std::vector<std::uint64_t> lengths{8, 6, 4};
+    ToolInput in{src, 0, 24, frames, {}};
+    in.rowLengths = &lengths;
+    BitWriter w;
+    ToolOutput out{w, {}, {}, 0, {}};
+    JobControl control;
+    sink.tools["py.test_lengths"]->run(in, ParamValues{}, out, control);
+    CHECK(out.report == "[8, 6, 4]");
+    CHECK(out.rowLengths == std::vector<std::uint64_t>{4, 3, 2});
+    CHECK(out.rowBits == 8);
     std::filesystem::remove_all(dir);
 }

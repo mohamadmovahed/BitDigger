@@ -26,6 +26,7 @@
 #include <QToolButton>
 #include "core/Audio.h"
 #include "gui/MainWindow.h"
+#include "gui/FieldPanel.h"
 #include <QAction>
 #include <QTabBar>
 #include "gui/Theme.h"
@@ -2853,4 +2854,125 @@ TEST_CASE("Packet lengths: from a tool, shown, sorted and filtered", "[gui][leng
     view->setRowBits(width);
     QTest::qWait(20);
     CHECK(view->hasRowLengths());
+}
+
+TEST_CASE("CRC Check and CRC Finder over packets of different lengths", "[gui][plugins][lengths]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* check = registry.find("ecc.crc_check");
+    const ITool* finder = registry.find("ecc.crc_find");
+    REQUIRE(check);
+    REQUIRE(finder);
+    // Packets: payload + CRC-16/X-25, low byte first; rows padded to 40 bytes.
+    coding::CrcParams x25;
+    std::int64_t x25Index = 0;
+    for (std::size_t i = 0; i < coding::crcPresets().size(); ++i) {
+        if (coding::crcPresets()[i].name.find("X-25") != std::string::npos) {
+            x25 = coding::crcPresets()[i];
+            x25Index = static_cast<std::int64_t>(i);
+        }
+    }
+    std::mt19937 rng(17);
+    std::string bits;
+    std::vector<std::uint64_t> lengths;
+    for (int i = 0; i < 24; ++i) {
+        std::vector<std::uint8_t> p(static_cast<std::size_t>(i % 3 == 0 ? 12 : 6 + i));
+        for (auto& b : p) b = static_cast<std::uint8_t>(rng());
+        const auto crc = static_cast<std::uint16_t>(coding::crcBytes(x25, p.data(), p.size()));
+        p.push_back(static_cast<std::uint8_t>(crc));
+        p.push_back(static_cast<std::uint8_t>(crc >> 8));
+        if (i == 5) p[0] ^= 1; // one wrong packet
+        lengths.push_back(p.size() * 8);
+        p.resize(40, 0);
+        bits += bytesToBits(p);
+    }
+    const auto src = fromBits(bits);
+    ToolInput in{*src, 0, src->bitSize(), RowGeometry{src->bitSize(), 320, 0}, {}};
+    in.rowLengths = &lengths;
+    auto run = [&](const ITool& tool, const ParamValues& p) {
+        BitWriter w;
+        ToolOutput out{w, {}, {}, 0, {}};
+        JobControl c;
+        REQUIRE(tool.validate(p, in).empty());
+        tool.run(in, p, out, c);
+        return out;
+    };
+    ParamValues cp;
+    cp.set("where", 1);
+    cp.set("preset", x25Index);
+    cp.set("order", 1); // bytes swapped: low byte first
+    cp.set("output", 1);
+    const ToolOutput checked = run(*check, cp);
+    INFO(checked.report);
+    CHECK(checked.report.find("Packets checked (CRC = the last bits of each packet): 24") != std::string::npos);
+    CHECK(checked.report.find("Correct CRC: 23") != std::string::npos);
+    CHECK(checked.report.find("First rows with a wrong CRC: 5") != std::string::npos); // index base 0 here
+    CHECK(checked.rowLengths.size() == 23); // the good packets stay packets
+    CHECK(checked.rowBits == 320);
+
+    ParamValues fp;
+    fp.set("where", 1);
+    fp.set("width", 16);
+    fp.set("rows", 64);
+    const ToolOutput found = run(*finder, fp);
+    INFO(found.report);
+    // Packets of 12 data bytes are the most common length; all 24 are checked (one is wrong, so no full match
+    // over all of them)...
+    CHECK(found.report.find("the results are checked on all 24 packets") != std::string::npos);
+    // ...without the wrong one every packet matches X-25.
+    lengths[5] = 0;
+    const ToolOutput found2 = run(*finder, fp);
+    INFO(found2.report);
+    CHECK(found2.report.find("CRC-16/X-25") != std::string::npos);
+}
+
+TEST_CASE("Set Packet Lengths from Field, then clear them", "[gui][lengths]") {
+    QSettings().remove("lengths");
+    // Rows of 16 bytes; byte 1 holds the length of the bytes after it.
+    std::vector<std::uint8_t> bytes;
+    const std::vector<std::uint8_t> counts{3, 14, 0, 7, 200};
+    for (std::uint8_t c : counts) {
+        std::vector<std::uint8_t> row(16, 0xEE);
+        row[0] = 0xAA;
+        row[1] = c;
+        bytes.insert(bytes.end(), row.begin(), row.end());
+    }
+    QTemporaryDir dir;
+    QFile f(dir.filePath("rows.bin"));
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<qint64>(bytes.size()));
+    f.close();
+    MainWindow w;
+    w.resize(1200, 700);
+    w.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&w));
+    REQUIRE(w.openFile(f.fileName()));
+    BitView* view = w.view();
+    view->setRowBits(128);
+    Field len;
+    len.name = "len";
+    len.offset = 8;
+    len.length = 8;
+    w.findChild<FieldPanel*>()->setFields({len});
+    QTimer::singleShot(150, [&] {
+        auto* d = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!d) return;
+        d->findChild<QComboBox*>("unit")->setCurrentIndex(0);  // bytes
+        d->findChild<QComboBox*>("from")->setCurrentIndex(2);  // after the field
+        d->findChild<QSpinBox*>("add")->setValue(0);
+        d->accept();
+    });
+    for (QAction* a : w.findChildren<QAction*>()) {
+        if (a->text().remove('&') == "Set Packet Lengths from Field...") { a->trigger(); break; }
+    }
+    QTest::qWait(50);
+    REQUIRE(view->hasRowLengths());
+    std::vector<std::uint64_t> got;
+    for (std::uint64_t r = 0; r < 5; ++r) got.push_back(view->rowLength(r) / 8);
+    CHECK(got == std::vector<std::uint64_t>{5, 16, 2, 9, 16}); // 2 + count bytes, cut to the 16-byte row
+    for (QAction* a : w.findChildren<QAction*>()) {
+        if (a->text() == "Clear Packet Lengths") { a->trigger(); break; }
+    }
+    QTest::qWait(20);
+    CHECK_FALSE(view->hasRowLengths());
 }

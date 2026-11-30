@@ -179,10 +179,12 @@ def tool(id, name, category="Python", description="", params=()):
 
     bits   NumPy uint8 array of 0/1 values (the input range)
     params dict of setting values by id
-    ctx    .start .end .frame_bits .shift .fields .progress(fraction) .cancelled()
+    ctx    .start .end .frame_bits .shift .fields .packet_lengths .progress(fraction) .cancelled()
+           packet_lengths: when the rows are packets, the length in bits of each row (a list), else None
     Return a 0/1 array (new document), a str (report), a tuple (bits, report), or None.
     A 2-D array (frames x bits) opens with one frame per row. A dict sets more:
-    dict(bits=..., frame_bits=N, report="...", name="...")  (every key optional).
+    dict(bits=..., frame_bits=N, report="...", name="...", packet_lengths=[bits of each row])
+    (every key optional; packet_lengths marks the rows as packets padded to frame_bits).
     """
     def register(fn):
         _tools.append(dict(id=id, name=name, category=category, description=description,
@@ -242,6 +244,7 @@ struct ToolContext {
     std::uint64_t frameBits = 0;
     std::uint64_t shift = 0;
     py::list fields;
+    py::object packetLengths = py::none(); ///< list of bits per row, or None
     JobControl* control = nullptr;
 };
 
@@ -343,6 +346,11 @@ public:
                 ctx->fields.append(py::dict(py::arg("name") = f.name, py::arg("offset") = f.offset,
                                             py::arg("length") = f.length));
             }
+            if (in.rowLengths) {
+                py::list l;
+                for (std::uint64_t v : *in.rowLengths) l.append(v);
+                ctx->packetLengths = l;
+            }
             ctx->control = &control;
 
             const py::object result = m_def["run"](bits, params, py::cast(ctx));
@@ -356,6 +364,13 @@ public:
                 if (d.contains("bits")) outBits = d["bits"];
                 if (d.contains("report") && !d["report"].is_none()) out.report = py::str(d["report"]);
                 if (d.contains("name") && !d["name"].is_none()) out.outputName = py::str(d["name"]);
+                if (d.contains("packet_lengths") && !d["packet_lengths"].is_none()) {
+                    for (const py::handle v : d["packet_lengths"]) {
+                        const auto len = v.cast<std::int64_t>();
+                        if (len < 0) throw std::runtime_error("packet_lengths must not be negative");
+                        out.rowLengths.push_back(static_cast<std::uint64_t>(len));
+                    }
+                }
                 if (d.contains("frame_bits") && !d["frame_bits"].is_none()) {
                     const auto fb = d["frame_bits"].cast<std::int64_t>();
                     if (fb < 0) throw std::runtime_error("frame_bits must be positive");
@@ -429,6 +444,7 @@ PYBIND11_EMBEDDED_MODULE(bitdigger, m) {
         .def_readonly("frame_bits", &ToolContext::frameBits)
         .def_readonly("shift", &ToolContext::shift)
         .def_readonly("fields", &ToolContext::fields)
+        .def_readonly("packet_lengths", &ToolContext::packetLengths)
         .def("cancelled", [](const ToolContext& c) { return c.control && c.control->cancelled(); })
         .def("progress", [](ToolContext& c, double fraction) {
             if (c.control) {
@@ -479,8 +495,16 @@ PYBIND11_EMBEDDED_MODULE(bitdigger, m) {
         });
         return list;
     });
+    m.def("packet_lengths", [&engine]() -> py::object {
+        std::vector<std::uint64_t> l;
+        requireHost([&] { if (engine.host().packetLengths) l = engine.host().packetLengths(); });
+        if (l.empty()) return py::none();
+        py::list out;
+        for (std::uint64_t v : l) out.append(v);
+        return out;
+    }, "Length in bits of each row when the rows are packets (a list), else None");
     m.def("open_bits", [&engine](const py::object& bits, const std::string& name, bool packed, std::int64_t bitCount,
-                                 std::int64_t frameBits) {
+                                 std::int64_t frameBits, const py::object& packetLengths) {
         requireHost([] {});
         std::uint64_t fb = frameBits > 0 ? static_cast<std::uint64_t>(frameBits) : 0;
         if (fb == 0 && !packed) { // a 2-D 0/1 array: one frame per row
@@ -488,12 +512,21 @@ PYBIND11_EMBEDDED_MODULE(bitdigger, m) {
             if (a.attr("ndim").cast<int>() == 2) fb = a.attr("shape").cast<py::tuple>()[1].cast<std::uint64_t>();
         }
         auto src = sourceFrom(bits, packed, bitCount, name);
-        engine.host().openData(src, name, fb);
+        std::vector<std::uint64_t> lengths;
+        if (!packetLengths.is_none()) {
+            for (const py::handle v : packetLengths) {
+                const auto len = v.cast<std::int64_t>();
+                if (len < 0) throw py::value_error("packet_lengths must not be negative");
+                lengths.push_back(static_cast<std::uint64_t>(len));
+            }
+        }
+        engine.host().openData(src, name, fb, std::move(lengths));
         return Data{src};
     }, py::arg("bits"), py::arg("name") = "Python output", py::arg("packed") = false, py::arg("bit_count") = -1,
-       py::arg("frame_bits") = 0,
+       py::arg("frame_bits") = 0, py::arg("packet_lengths") = py::none(),
        "Opens bits as a new document: a 0/1 array (2-D: one frame per row), or bytes with packed=True. "
-       "frame_bits sets the frame (row) width of the new document.");
+       "frame_bits sets the frame (row) width of the new document; packet_lengths (bits of each row) marks the "
+       "rows as packets padded to that width.");
     m.def("set_frame_bits", [&engine](std::int64_t bits, std::int64_t shift) {
         if (bits <= 0 || shift < 0) throw py::value_error("frame_bits must be > 0 and shift >= 0");
         requireHost([&] { engine.host().setFrames(static_cast<std::uint64_t>(bits), static_cast<std::uint64_t>(shift)); });

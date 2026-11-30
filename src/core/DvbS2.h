@@ -145,7 +145,7 @@ std::uint64_t writeFrameRows(const BitSource& src, const std::vector<BbFrame>& f
 /// (offset, length) pairs.
 std::vector<std::pair<std::size_t, std::size_t>> findIpPackets(const std::uint8_t* data, std::size_t size, bool ipv6);
 
-/// A PCAP file of raw IP packets (link type 101).
-std::vector<std::uint8_t> pcapFile(const std::vector<std::vector<std::uint8_t>>& packets);
+/// A PCAP file of packets: link type 101 = raw IP (default), 1 = Ethernet.
+std::vector<std::uint8_t> pcapFile(const std::vector<std::vector<std::uint8_t>>& packets, std::uint32_t linkType = 101);
 
 } // namespace bd

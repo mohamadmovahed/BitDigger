@@ -319,6 +319,29 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   a point, Alt+click or right-click to zoom out. In Image view, zoomed to 6 pixels per bit or more, lines mark
   where every byte of the file starts (View → Show Byte Boundaries When Zoomed In).
 
+## Packet lengths
+
+Tools that output packets of different lengths — IPv4 / IPv6 / Ethernet search, HDLC / PPP, BBFrame Extract and
+BBFrame Analysis (frames, IP packets, GSE PDUs), CCSDS space packets, the file carver (one file per row) and Python
+tools — open them one per row, padded with zeros to the longest, and give the tab the **length of each packet**.
+The lengths are metadata, not bits of the data, and belong to the packet row width: at another width they are
+hidden until you go back.
+
+- **Length column** after the offsets (View → Show Packet Lengths; View → Packet Length Format: bytes in decimal,
+  hex or binary, or bits), the **padding** after each packet shaded, and the cursor row's packet length in the
+  status bar.
+- **Sort Rows** and **Sort Frames by Fields** take the packet length as a key (Sort Rows can sort by length alone);
+  **Filter Rows** has a length condition (=, ≠, <, ≤, >, ≥, between) alone or with a bit pattern.
+- The lengths follow the rows: sort into a new tab, filter, copy rows or a column block, delete rows or whole
+  columns, Insert Tab, CRC Check output, tool chains in recipes.
+- **CRC Check** and **CRC Finder** can take the CRC as the last bits of each packet (Where the CRC is → the last
+  bits of each packet); the finder searches the most common length and checks the result on all packets.
+- The **packet panel** decodes only the packet, and **File → Save Packets As** writes them without the padding
+  (one after the other) or as PCAP (raw IP or Ethernet).
+- **Fields → Set Packet Lengths from Field**: any rows become packets with the length read from a field (value ×
+  bytes / bits / 16- or 32-bit words, counted from the row start, the field start or the field end, plus a
+  constant) — e.g. the IPv4 total length or a GSE length field. **Clear Packet Lengths** removes them.
+
 ## Building
 
 Requirements: CMake 3.21+, Ninja, a C++20 compiler (GCC 13+, Clang 17+ or MSVC 2022) and Qt 6.4 or newer.
@@ -383,6 +406,10 @@ Setting the frame (row) width of the result:
 In the console: `bd.open_bits(bits, frame_bits=96)` (a 2-D array also sets it), and `bd.set_frame_bits(96,
 shift=3)` changes the current tab's frame width and shift.
 
+Packet lengths (rows that are packets padded to one width): a tool reads `ctx.packet_lengths` (bits of each
+row, or `None`) and returns `dict(bits=rows, frame_bits=w, packet_lengths=[...])`; in the console
+`bd.packet_lengths()` and `bd.open_bits(rows, frame_bits=w, packet_lengths=[...])`.
+
 Settings: `bd.Int`, `bd.Bool`, `bd.Choice`, `bd.Text`, `bd.Field`, `bd.Pattern` (bit pattern, filled from the
 selected bits; `bd.parse_pattern(text)` gives `(value, care)` lists) and `bd.SaveFile` (output path with a Browse
 button).
@@ -427,7 +454,9 @@ BD_PLUGIN_EXPORT void bitdigger_register_tools(bd::ToolSink& sink) { sink.add(st
 ```
 
 Build it like `plugins/example` (a CMake `MODULE` library linked to `bitdigger_plugin_api`) with the same
-compiler as BitDigger, and copy it into the `plugins` folder. **Tools → Plugins** lists what was loaded and why
+compiler as BitDigger, and copy it into the `plugins` folder. Packets: `in.rowLength(row)` gives each input row's
+packet length (the whole row when unknown), and a tool that outputs packets padded to `out.rowBits` fills
+`out.rowLengths`. Plugin API version 2 (BitDigger 0.4) added the lengths: rebuild older plugins. **Tools → Plugins** lists what was loaded and why
 a library was rejected.
 
 ## Layout

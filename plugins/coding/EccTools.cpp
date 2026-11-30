@@ -113,6 +113,29 @@ std::uint64_t fieldValue(const std::vector<std::uint8_t>& bits) {
     return v;
 }
 
+/// Each packet (row up to its packet length) split into data and its last `width` bits (the CRC).
+struct PacketSample {
+    std::uint64_t row = 0;
+    std::vector<std::uint8_t> data;
+    std::uint64_t crc = 0;
+};
+std::vector<PacketSample> packetSamples(const ToolInput& in, unsigned width, std::size_t maxRows) {
+    std::vector<PacketSample> out;
+    const RowGeometry& g = in.frames;
+    for (std::uint64_t row = firstRow(in); g.rowStart(row) < in.end && g.bitsInRow(row) > 0 && out.size() < maxRows; ++row) {
+        const std::uint64_t len = std::min<std::uint64_t>(in.rowLength(row), in.end - g.rowStart(row));
+        if (len <= width) continue;
+        PacketSample s;
+        s.row = row;
+        s.data.resize(len - width);
+        BitReader r(in.source, g.rowStart(row), g.rowStart(row) + len);
+        for (auto& b : s.data) b = r.readBit();
+        for (unsigned k = 0; k < width; ++k) s.crc = (s.crc << 1) | (r.readBit() ? 1u : 0u);
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
 // ---- CRC check -----------------------------------------------------------------------------------------
 
 std::vector<std::string> crcPresetNames() {
@@ -131,8 +154,13 @@ public:
     }
     std::vector<ParamDef> params() const override {
         return {
+            choice("where", "Where the CRC is",
+                   {"Data and CRC fields (below)", "The last bits of each packet (rows that are packets of different lengths)"}, 0,
+                   "Packets: the CRC covers each packet up to its last bits, which hold the CRC (uses the packet lengths "
+                   "from tools such as IP search, HDLC or BBFrame Extract; without them, each whole row)."),
             field("data", "Data field"),
             field("crc", "CRC field", "Its length is the CRC width."),
+            integer("width", "CRC width for packets with a Custom CRC (bits)", 16, 1, 64),
             choice("preset", "CRC", crcPresetNames(), 4),
             text("poly", "Custom polynomial (hex)", "0x1021", "Without the top bit, e.g. 0x1021 for x^16+x^12+x^5+1"),
             text("init", "Custom initial value (hex)", "0xFFFF"),
@@ -145,13 +173,18 @@ public:
         };
     }
     std::string validate(const ParamValues& v, const ToolInput& in) const override {
-        if (auto e = fieldCheck(v, in, "data", "data"); !e.empty()) return e;
-        if (auto e = fieldCheck(v, in, "crc", "CRC"); !e.empty()) return e;
-        const auto& crcField = in.fields[static_cast<std::size_t>(v.integer("crc"))];
-        if (crcField.length > 64) return "The CRC field may be at most 64 bits.";
+        const bool packets = v.integer("where") == 1;
+        if (!packets) {
+            if (auto e = fieldCheck(v, in, "data", "data"); !e.empty()) return e;
+            if (auto e = fieldCheck(v, in, "crc", "CRC"); !e.empty()) return e;
+        }
+        const std::uint64_t crcBitsWanted = packets ? static_cast<std::uint64_t>(v.integer("width", 16))
+                                                    : in.fields[static_cast<std::size_t>(v.integer("crc"))].length;
+        if (crcBitsWanted > 64) return "The CRC field may be at most 64 bits.";
         const auto preset = static_cast<std::size_t>(v.integer("preset"));
         if (preset < crcPresets().size()) {
-            if (crcPresets()[preset].width != crcField.length) {
+            if (!packets && crcPresets()[preset].width != crcBitsWanted) {
+                const auto& crcField = in.fields[static_cast<std::size_t>(v.integer("crc"))];
                 return "The CRC field has " + std::to_string(crcField.length) + " bits but " + crcPresets()[preset].name +
                        " has " + std::to_string(crcPresets()[preset].width) + ".";
             }
@@ -164,15 +197,15 @@ public:
         return {};
     }
     void run(const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) const override {
-        const FieldRef& df = in.fields.at(static_cast<std::size_t>(v.integer("data")));
-        const FieldRef& cf = in.fields.at(static_cast<std::size_t>(v.integer("crc")));
+        const bool packets = v.integer("where") == 1;
         const auto preset = static_cast<std::size_t>(v.integer("preset"));
         CrcParams p;
         if (preset < crcPresets().size()) {
             p = crcPresets()[preset];
         } else {
             p.name = "Custom CRC";
-            p.width = static_cast<unsigned>(cf.length);
+            p.width = packets ? static_cast<unsigned>(v.integer("width", 16))
+                              : static_cast<unsigned>(in.fields.at(static_cast<std::size_t>(v.integer("crc"))).length);
             parseHex(v.text("poly"), p.poly);
             parseHex(v.text("init"), p.init);
             parseHex(v.text("xorout"), p.xorOut);
@@ -184,7 +217,23 @@ public:
         const RowGeometry& g = in.frames;
         std::uint64_t good = 0, bad = 0;
         std::vector<std::uint64_t> badRows;
-        for (std::uint64_t row = firstRow(in); g.rowStart(row) + g.rowBits <= in.end; ++row) {
+        if (packets) { // the CRC is the last bits of each packet
+            const auto samples = packetSamples(in, p.width, ~std::size_t{0});
+            for (const PacketSample& smp : samples) {
+                const bool ok = crcBits(p, smp.data.data(), smp.data.size()) == applyFieldOrder(smp.crc, p.width, order);
+                ok ? ++good : ++bad;
+                if (!ok && badRows.size() < 20) badRows.push_back(smp.row);
+                if ((output == 1 && ok) || (output == 2 && !ok)) {
+                    BitReader r(in.source, g.rowStart(smp.row), g.rowStart(smp.row) + g.rowBits);
+                    while (!r.atEnd()) out.bits.writeBit(r.readBit());
+                    out.rowLengths.push_back(smp.data.size() + p.width); // the rows stay packets
+                }
+                if (control.cancelled()) return;
+            }
+        }
+        for (std::uint64_t row = firstRow(in); !packets && g.rowStart(row) + g.rowBits <= in.end; ++row) {
+            const FieldRef& df = in.fields.at(static_cast<std::size_t>(v.integer("data")));
+            const FieldRef& cf = in.fields.at(static_cast<std::size_t>(v.integer("crc")));
             if ((row & 4095) == 0) {
                 control.advance(4096 * g.rowBits);
                 if (control.cancelled()) return;
@@ -207,7 +256,10 @@ public:
         const std::uint64_t total = good + bad;
         r << p.name << " (poly " << hex(p.poly, p.width) << ", init " << hex(p.init, p.width) << ", refin "
           << (p.refIn ? "yes" : "no") << ", refout " << (p.refOut ? "yes" : "no") << ", xorout " << hex(p.xorOut, p.width)
-          << ")\n\nRows checked: " << total << "\nCorrect CRC: " << good;
+          << ")\n\n" << (packets ? (in.rowLengths ? "Packets checked (CRC = the last bits of each packet): "
+                                                 : "Rows checked (no packet lengths: the CRC is the last bits of each row): ")
+                                     : "Rows checked: ")
+          << total << "\nCorrect CRC: " << good;
         if (total) r << " (" << std::fixed << std::setprecision(1) << 100.0 * double(good) / double(total) << " %)";
         r << "\nWrong CRC: " << bad << '\n';
         if (!badRows.empty()) {
@@ -228,27 +280,53 @@ public:
                 "CRCs are tried with the polynomials of known standards."};
     }
     std::vector<ParamDef> params() const override {
-        return {field("data", "Data field"), field("crc", "CRC field", "Its length is the CRC width."),
+        return {choice("where", "Where the CRC is",
+                       {"Data and CRC fields (below)", "The last bits of each packet (rows that are packets of different lengths)"}, 0,
+                       "Packets: each packet's last bits hold the CRC of the rest of it (uses the packet lengths)."),
+                field("data", "Data field"), field("crc", "CRC field", "Its length is the CRC width."),
+                integer("width", "CRC width for packets (bits)", 16, 1, 64),
                 integer("rows", "Rows to use", 64, 4, 100000)};
     }
     std::string validate(const ParamValues& v, const ToolInput& in) const override {
+        if (v.integer("where") == 1) return {};
         if (auto e = fieldCheck(v, in, "data", "data"); !e.empty()) return e;
         if (auto e = fieldCheck(v, in, "crc", "CRC"); !e.empty()) return e;
         if (in.fields[static_cast<std::size_t>(v.integer("crc"))].length > 64) return "The CRC field may be at most 64 bits.";
         return {};
     }
     void run(const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) const override {
-        const FieldRef& df = in.fields.at(static_cast<std::size_t>(v.integer("data")));
-        const FieldRef& cf = in.fields.at(static_cast<std::size_t>(v.integer("crc")));
-        const auto width = static_cast<unsigned>(cf.length);
-        std::vector<CrcSample> samples;
-        const RowGeometry& g = in.frames;
+        const bool packets = v.integer("where") == 1;
         const auto maxRows = static_cast<std::size_t>(v.integer("rows", 64));
-        for (std::uint64_t row = firstRow(in); g.rowStart(row) + g.rowBits <= in.end && samples.size() < maxRows; ++row) {
-            samples.push_back({readField(in, row, df), fieldValue(readField(in, row, cf))});
+        std::vector<CrcSample> samples;
+        std::vector<PacketSample> allPackets;
+        unsigned width = 0;
+        std::uint64_t dataBits = 0;
+        const RowGeometry& g = in.frames;
+        if (packets) {
+            // findCrc compares packets of one length: use the most common length, then check all packets.
+            width = static_cast<unsigned>(v.integer("width", 16));
+            allPackets = packetSamples(in, width, std::max<std::size_t>(maxRows, 4096));
+            std::map<std::size_t, std::size_t> byLength;
+            for (const PacketSample& smp : allPackets) ++byLength[smp.data.size()];
+            std::size_t best = 0, bestCount = 0;
+            for (const auto& [len, n] : byLength) {
+                if (n > bestCount) best = len, bestCount = n;
+            }
+            for (const PacketSample& smp : allPackets) {
+                if (smp.data.size() == best && samples.size() < maxRows) samples.push_back({smp.data, smp.crc});
+            }
+            dataBits = best;
+        } else {
+            const FieldRef& df = in.fields.at(static_cast<std::size_t>(v.integer("data")));
+            const FieldRef& cf = in.fields.at(static_cast<std::size_t>(v.integer("crc")));
+            width = static_cast<unsigned>(cf.length);
+            dataBits = df.length;
+            for (std::uint64_t row = firstRow(in); g.rowStart(row) + g.rowBits <= in.end && samples.size() < maxRows; ++row) {
+                samples.push_back({readField(in, row, df), fieldValue(readField(in, row, cf))});
+            }
         }
         if (samples.size() < 2) {
-            out.report = "Need at least two complete rows.";
+            out.report = packets ? "Need at least two packets of the same length." : "Need at least two complete rows.";
             return;
         }
         control.setTotal(100);
@@ -261,16 +339,33 @@ public:
         });
         if (control.cancelled()) return;
         std::ostringstream r;
-        r << samples.size() << " rows, " << df.length << " data bits, " << width << "-bit CRC.\n\n";
+        if (packets) {
+            r << samples.size() << " packets of " << dataBits / 8 << (dataBits % 8 ? "+" : "") << " data bytes (the most common "
+              << "length) searched, " << width << "-bit CRC; the results are checked on all " << allPackets.size() << " packets.\n\n";
+        } else {
+            r << samples.size() << " rows, " << dataBits << " data bits, " << width << "-bit CRC.\n\n";
+        }
         std::vector<const CrcCandidate*> full;
+        std::map<const CrcCandidate*, std::uint64_t> allMatches; // packets: matches over every length
         for (const auto& c : found) {
-            if (c.matches == samples.size()) full.push_back(&c);
+            if (c.matches != samples.size()) continue;
+            if (packets) {
+                // Packets of other lengths tell apart initial values that equal-length packets cannot.
+                std::uint64_t m = 0;
+                for (const PacketSample& smp : allPackets) {
+                    m += crcBits(c.params, smp.data.data(), smp.data.size()) == applyFieldOrder(smp.crc, width, c.order);
+                }
+                allMatches[&c] = m;
+                if (m != allPackets.size()) continue;
+            }
+            full.push_back(&c);
         }
         if (full.empty()) {
             r << "No CRC matches every row.";
             if (!found.empty()) r << " The best candidate matches " << found.front().matches << " rows.";
             if (width > 16) r << "\nOnly known polynomials are tried for CRCs wider than 16 bits.";
-            r << "\nCheck that the fields cover exactly the protected data and the CRC, and that the rows are aligned.";
+            r << (packets ? "\nCheck the CRC width and that the packets end with the CRC (packet lengths)."
+                          : "\nCheck that the fields cover exactly the protected data and the CRC, and that the rows are aligned.");
             out.report = r.str();
             return;
         }
@@ -283,7 +378,7 @@ public:
               << crcFieldOrderName(c.order) << '\n';
         }
         if (full.size() > 12) r << "\n... " << full.size() - 12 << " more\n";
-        r << "\nFor a fixed data length, other initial values with a matching final XOR give the same CRCs.";
+        if (!packets) r << "\nFor a fixed data length, other initial values with a matching final XOR give the same CRCs.";
         out.report = r.str();
     }
 };
