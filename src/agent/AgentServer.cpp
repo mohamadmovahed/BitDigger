@@ -20,6 +20,7 @@ struct AgentServer::Connection {
     QByteArray buffer;
     std::unique_ptr<McpServer> mcp;
     std::map<QString, std::shared_ptr<JobControl>> running; ///< by JSON-RPC id
+    std::map<QString, int> approvals;                       ///< calls waiting for the user, by JSON-RPC id
 };
 
 namespace {
@@ -95,7 +96,16 @@ void AgentServer::accept() {
             [this, cid](const QJsonValue& requestId) {
                 const auto it = m_connections.find(cid);
                 if (it == m_connections.end()) return;
-                const auto run = it->second->running.find(idKey(requestId));
+                const QString key = idKey(requestId);
+                if (const auto a = it->second->approvals.find(key); a != it->second->approvals.end()) {
+                    const int callId = a->second;
+                    it->second->approvals.erase(a);
+                    it->second->running.erase(key);
+                    m_workspace.withdrawApproval(callId);
+                    finishCall(cid, requestId, callId, {tr("Cancelled before the user answered."), true, tr("cancelled")}, 0);
+                    return;
+                }
+                const auto run = it->second->running.find(key);
                 if (run != it->second->running.end()) run->second->cancel();
             });
         connect(socket, &QLocalSocket::readyRead, this, [this, cid] {
@@ -115,6 +125,7 @@ void AgentServer::accept() {
             const auto it = m_connections.find(cid);
             if (it == m_connections.end()) return;
             for (auto& [key, control] : it->second->running) control->cancel();
+            for (auto& [key, callId] : it->second->approvals) m_workspace.withdrawApproval(callId);
             it->second->socket->deleteLater();
             m_connections.erase(it);
             emit clientsChanged(clientCount());
@@ -145,6 +156,10 @@ void AgentServer::handleCall(int connectionId, const QJsonObject& request) {
     auto prepared = prepareCall(name, args, m_workspace);
     if (auto* done = std::get_if<CallResult>(&prepared)) {
         finishCall(connectionId, id, callId, *done, clock.elapsed() / 1000.0);
+        return;
+    }
+    if (auto* action = std::get_if<ActionRequest>(&prepared)) {
+        handleAction(connectionId, id, callId, std::make_shared<ActionRequest>(std::move(*action)));
         return;
     }
     CallJob job = std::get<CallJob>(std::move(prepared));
@@ -180,6 +195,69 @@ void AgentServer::handleCall(int connectionId, const QJsonObject& request) {
             self->finishCall(connectionId, id, callId, r, seconds);
             emit self->runningChanged(self->m_running);
         }, Qt::QueuedConnection);
+    });
+}
+
+void AgentServer::handleAction(int connectionId, const QJsonValue& id, int callId, std::shared_ptr<ActionRequest> request) {
+    const QString key = idKey(id);
+    auto control = std::make_shared<JobControl>();
+    Connection& conn = *m_connections.at(connectionId);
+    conn.running[key] = control;
+    conn.approvals[key] = callId;
+    QElapsedTimer clock;
+    clock.start();
+    QPointer<AgentServer> self(this);
+    m_workspace.requestApproval(callId, *request, [self, connectionId, id, key, callId, request, control, clock](bool approved, QString reason) {
+        if (!self) return;
+        const auto it = self->m_connections.find(connectionId);
+        if (it == self->m_connections.end() || !it->second->approvals.count(key)) return; // cancelled meanwhile
+        it->second->approvals.erase(key);
+        if (!approved) {
+            it->second->running.erase(key);
+            self->finishCall(connectionId, id, callId,
+                             {tr("The user did not allow this: %1").arg(reason.isEmpty() ? tr("declined") : reason), true, tr("declined")},
+                             clock.elapsed() / 1000.0);
+            return;
+        }
+        auto apply = [self, connectionId, id, key, callId, request, clock](std::any computed, bool cancelled, QString failure) {
+            if (!self) return;
+            if (const auto c = self->m_connections.find(connectionId); c != self->m_connections.end()) c->second->running.erase(key);
+            CallResult r;
+            if (cancelled) {
+                r = {tr("Cancelled."), true, tr("cancelled")};
+            } else if (!failure.isEmpty()) {
+                r = {tr("The action failed: %1").arg(failure), true, tr("failed")};
+            } else {
+                try {
+                    r = request->apply(computed);
+                } catch (const std::exception& e) {
+                    r = {tr("The action failed: %1").arg(QString::fromUtf8(e.what())), true, tr("failed")};
+                }
+            }
+            self->finishCall(connectionId, id, callId, r, clock.elapsed() / 1000.0);
+        };
+        if (!request->compute) {
+            apply(std::any(), false, {});
+            return;
+        }
+        ++self->m_running;
+        emit self->runningChanged(self->m_running);
+        self->m_pool.start([self, request, control, apply]() mutable {
+            std::any computed;
+            std::string failure;
+            try {
+                computed = request->compute(*control);
+            } catch (const std::exception& e) {
+                failure = e.what();
+            }
+            if (!self) return;
+            QMetaObject::invokeMethod(self.data(), [self, apply, computed = std::move(computed), control, failure]() mutable {
+                if (!self) return;
+                --self->m_running;
+                emit self->runningChanged(self->m_running);
+                apply(std::move(computed), control->cancelled(), QString::fromStdString(failure));
+            }, Qt::QueuedConnection);
+        });
     });
 }
 

@@ -73,6 +73,17 @@ QJsonObject tool(const char* name, const char* title, const QString& description
                                                    {"openWorldHint", false}}}};
 }
 
+/// A tool that changes something: shown to clients as not read-only.
+QJsonObject action(const char* name, const char* title, const QString& description, QJsonObject props,
+                   QStringList required = {}) {
+    QJsonObject t = tool(name, title, description, std::move(props), std::move(required));
+    t["annotations"] = QJsonObject{{"title", QLatin1String(title)},
+                                   {"readOnlyHint", false},
+                                   {"destructiveHint", false},
+                                   {"openWorldHint", false}};
+    return t;
+}
+
 // ---- argument access ---------------------------------------------------------------------------------
 
 std::optional<std::int64_t> intArg(const QJsonObject& a, const char* key) {
@@ -98,7 +109,7 @@ bool boolArg(const QJsonObject& a, const char* key, bool fallback) {
 }
 
 /// The tab an argument names (or the current one).
-std::optional<TabSnapshot> findTab(const QJsonObject& a, const Workspace& ws, QString* err) {
+std::optional<TabSnapshot> findTabImpl(const QJsonObject& a, const Workspace& ws, QString* err) {
     auto tabs = ws.tabs();
     if (tabs.empty()) {
         *err = QStringLiteral("No data is open in BitDigger. Ask the user to open a file.");
@@ -406,7 +417,85 @@ const ITool* findAnalysisTool(const Workspace& ws, const QString& id) {
     return nullptr;
 }
 
+QString outputStatistics(const BitSource& data) {
+    JobControl c2;
+    const std::uint64_t scan = std::min(data.bitSize(), kStatsScanBits);
+    const BitStats st = bitStats(data, 0, scan, c2);
+    const ByteStats b = byteStats(data, 0, std::min<std::uint64_t>(scan, std::uint64_t{1} << 26), 4);
+    return QStringLiteral("Output statistics: ones %1, byte entropy %2 bits per byte, longest run of 0s %3, of 1s %4\n")
+        .arg(pct(double(st.ones) / double(std::max<std::uint64_t>(1, st.bits))))
+        .arg(b.entropy, 0, 'f', 3)
+        .arg(st.longestZeros)
+        .arg(st.longestOnes);
+}
+
 } // namespace
+
+// ---- public helpers ----------------------------------------------------------------------------------
+
+const char* actionKindName(ActionKind kind) {
+    switch (kind) {
+    case ActionKind::View: return "change the view";
+    case ActionKind::Create: return "create tabs and packet lengths";
+    case ActionKind::Code: return "add Python tools";
+    }
+    return "";
+}
+
+bool isActionTool(const QString& name) {
+    static const QStringList names{"switch_tab", "set_view", "select", "go_to", "set_fields", "add_bookmark",
+                                   "open_tool_output", "set_packet_lengths", "add_python_tool"};
+    return names.contains(name);
+}
+
+std::optional<TabSnapshot> findTab(const QJsonObject& args, const Workspace& ws, QString* error) {
+    QString e;
+    auto t = findTabImpl(args, ws, &e);
+    if (!t && error) *error = e;
+    return t;
+}
+
+std::optional<ToolCallSetup> toolCallSetup(const QJsonObject& args, const TabSnapshot& tab, const Workspace& ws, QString* err) {
+    const QString id = args.value("tool").toString().trimmed();
+    const ITool* t = findAnalysisTool(ws, id);
+    if (!t) {
+        *err = QStringLiteral("No tool \"%1\". Call list_analysis_tools for the ids.").arg(id);
+        return std::nullopt;
+    }
+    auto r = rangeArg(args, tab, err);
+    if (!r) return std::nullopt;
+    QString perr;
+    ParamValues values = paramValuesFromJson(t->params(), args.value("params").toObject(), &perr);
+    if (!perr.isEmpty()) {
+        *err = perr + QStringLiteral("\n\n") + toolDetails(*t);
+        return std::nullopt;
+    }
+    ToolInput in{*tab.source, r->start, r->end(), tab.geometry, tab.fields};
+    if (tab.lengths) in.rowLengths = &tab.lengths->bits;
+    if (const std::string v = t->validate(values, in); !v.empty()) {
+        *err = QString::fromStdString(v) + QStringLiteral("\n\n") + toolDetails(*t);
+        return std::nullopt;
+    }
+    return ToolCallSetup{t, std::move(values), r->start, r->end()};
+}
+
+ToolRun runTool(const ToolCallSetup& setup, const TabSnapshot& tab, JobControl& control) {
+    ToolInput in{*tab.source, setup.begin, setup.end, tab.geometry, tab.fields};
+    if (tab.lengths) in.rowLengths = &tab.lengths->bits;
+    in.indexBase = 0;
+    BitWriter writer;
+    ToolOutput out{writer, {}, {}, 0, {}};
+    control.setTotal(setup.end - setup.begin);
+    setup.tool->run(in, setup.values, out, control);
+    ToolRun run;
+    run.report = out.report;
+    run.outputName = out.outputName;
+    run.rowBits = out.rowBits;
+    run.rowLengths = std::move(out.rowLengths);
+    if (!control.cancelled() && writer.bitCount() > 0)
+        run.bits = writer.finish(out.outputName.empty() ? setup.tool->info().name : out.outputName);
+    return run;
+}
 
 // ---- policy ------------------------------------------------------------------------------------------
 
@@ -622,6 +711,114 @@ QJsonArray toolDefinitions() {
                                          "entropy of descrambled data). The output is not kept as a tab."),
                           p, {"tool"}));
     }
+    // ---- actions (with the user's permission) ----
+    const QString needs = QStringLiteral(" Needs the user's permission (they may be asked).");
+    tools.append(action("switch_tab", "Switch tab", QStringLiteral("Shows a tab in BitDigger.") + needs,
+                        {{"tab", tabProp()}}, {"tab"}));
+    {
+        QJsonObject p{{"tab", tabProp()}};
+        p["columns"] = intProp(QStringLiteral("Row width in bits (e.g. the frame length)."), 1);
+        p["shift"] = intProp(QStringLiteral("Bits before the first row (aligns frames)."));
+        p["format"] = QJsonObject{{"type", "string"},
+                                  {"enum", QJsonArray{"image", "binary", "hex", "octal", "ascii", "bcd"}},
+                                  {"description", "How the bits are shown."}};
+        tools.append(action("set_view", "Set view",
+                            QStringLiteral("Lays a tab out in rows: sets its column width (bits per row), shift and "
+                                           "display format, and shows the tab. Lines frames up for the user.") + needs,
+                            p));
+    }
+    {
+        QJsonObject p{{"tab", tabProp()}};
+        p["mode"] = QJsonObject{{"type", "string"}, {"enum", QJsonArray{"bits", "rows", "columns"}},
+                                {"description", "bits: start/length; rows: first_row/rows; columns: the same bits "
+                                                "(column, bits) in rows first_row.. (rows)."}};
+        p["start"] = intProp(QStringLiteral("bits: first bit."));
+        p["length"] = intProp(QStringLiteral("bits: number of bits."), 1);
+        p["first_row"] = intProp(QStringLiteral("rows / columns: first row."));
+        p["rows"] = intProp(QStringLiteral("rows / columns: number of rows (default: to the last row)."), 1);
+        p["column"] = intProp(QStringLiteral("columns: first bit inside the row."));
+        p["bits"] = intProp(QStringLiteral("columns: bits inside the row."), 1);
+        tools.append(action("select", "Select",
+                            QStringLiteral("Selects bits, rows or a column block in a tab and scrolls to it, to show "
+                                           "the user what you mean.") + needs,
+                            p, {"mode"}));
+    }
+    tools.append(action("go_to", "Go to", QStringLiteral("Moves the cursor of a tab to a bit and scrolls there.") + needs,
+                        {{"tab", tabProp()}, {"position", intProp(QStringLiteral("Bit position."))}}, {"position"}));
+    {
+        QJsonObject field{{"type", "object"},
+                          {"properties", QJsonObject{{"name", prop("string", QStringLiteral("Field name"))},
+                                                     {"offset", intProp(QStringLiteral("First bit inside the row"))},
+                                                     {"length", intProp(QStringLiteral("Bits"), 1)},
+                                                     {"type", QJsonObject{{"type", "string"},
+                                                                          {"description", "How the value is shown: unsigned (default), signed, unsigned-le, signed-le, hex, binary, ascii, bcd, tbcd"}}},
+                                                     {"note", prop("string", QStringLiteral("What the field means"))}}},
+                          {"required", QJsonArray{"name", "offset", "length"}}};
+        QJsonObject p{{"tab", tabProp()}};
+        p["fields"] = QJsonObject{{"type", "array"}, {"items", field}, {"description", "Fields of the rows (frames)."}};
+        p["replace"] = prop("boolean", QStringLiteral("Replace the tab's fields (default: add to them)."));
+        tools.append(action("set_fields", "Set fields",
+                            QStringLiteral("Defines named fields in the rows (e.g. sync, counter, length, CRC): "
+                                           "BitDigger colours them and shows their values for every row.") + needs,
+                            p, {"fields"}));
+    }
+    {
+        QJsonObject p{{"tab", tabProp()}};
+        p["start"] = intProp(QStringLiteral("First bit."));
+        p["length"] = intProp(QStringLiteral("Bits (default 1)."), 1);
+        p["name"] = prop("string", QStringLiteral("Short name"));
+        p["note"] = prop("string", QStringLiteral("What you found there"));
+        tools.append(action("add_bookmark", "Add bookmark",
+                            QStringLiteral("Marks a finding in a tab with a named bookmark and a note.") + needs,
+                            p, {"start", "name"}));
+    }
+    {
+        QJsonObject p{{"tab", tabProp()}};
+        p["tool"] = prop("string", QStringLiteral("Tool id from list_analysis_tools."));
+        p["params"] = QJsonObject{{"type", "object"}, {"description", "Parameter values by id (as for run_analysis_tool)."}};
+        addRange(p);
+        tools.append(action("open_tool_output", "Open tool output",
+                            QStringLiteral("Runs an analysis tool and opens its output (descrambled data, decoded "
+                                           "frames, packets, ...) as a new tab, recorded as a recipe step. Returns the "
+                                           "new tab's id.") + needs,
+                            p, {"tool"}));
+    }
+    {
+        QJsonObject p{{"tab", tabProp()}};
+        p["field"] = prop("string", QStringLiteral("Name of the field holding each row's length."));
+        p["unit"] = QJsonObject{{"type", "string"}, {"enum", QJsonArray{"bytes", "bits", "words16", "words32"}},
+                                {"description", "Unit of the length value (default bytes)."}};
+        p["little_endian"] = prop("boolean", QStringLiteral("The field is little endian."));
+        p["counts_from"] = QJsonObject{{"type", "string"}, {"enum", QJsonArray{"row_start", "field_start", "field_end"}},
+                                       {"description", "Where the counted length starts (default row_start, e.g. IPv4 total length)."}};
+        p["add_bytes"] = QJsonObject{{"type", "integer"}, {"description", "Added to the length (header or CRC not counted; may be negative)."}};
+        p["clear"] = prop("boolean", QStringLiteral("Remove the tab's packet lengths instead."));
+        tools.append(action("set_packet_lengths", "Set packet lengths",
+                            QStringLiteral("Marks the rows of a tab as packets whose length is read from a field of "
+                                           "each row (or clears that). Packet tools, sorting and filtering then use "
+                                           "the lengths.") + needs,
+                            p));
+    }
+    {
+        QJsonObject p;
+        p["name"] = prop("string", QStringLiteral("File name for the script (letters, digits, _), e.g. \"ccsds_decode\"."));
+        p["code"] = prop("string", QStringLiteral("The Python source."));
+        tools.append(action(
+            "add_python_tool", "Add Python tool",
+            QStringLiteral(
+                "Saves a Python tool script in the user's scripts folder and loads it, so it appears in BitDigger's "
+                "Tools menu and in list_analysis_tools (run it with run_analysis_tool or open_tool_output). The user "
+                "always reviews the code first. API:\n"
+                "import numpy as np\nimport bitdigger as bd\n"
+                "@bd.tool(\"agent.my_tool\", \"My Tool\", \"Agent tools\", \"What it does.\", params=[bd.Int(\"n\", \"N\", 8, 1, 64)])\n"
+                "def my_tool(bits, params, ctx):  # bits: NumPy uint8 array of 0/1; ctx.start, ctx.end, ctx.frame_bits, "
+                "ctx.shift, ctx.fields, ctx.packet_lengths, ctx.progress(f), ctx.cancelled()\n"
+                "    return 1 - bits  # array -> new data; str -> report; (bits, report); 2-D array -> one row per "
+                "frame; dict(bits=, frame_bits=, packet_lengths=, report=, name=)\n"
+                "Settings: bd.Int(id,label,default,min,max), bd.Bool(id,label,default), bd.Choice(id,label,choices,"
+                "default), bd.Text(id,label,default), bd.Pattern(id,label), bd.Field(id,label).") + needs,
+            p, {"name", "code"}));
+    }
     return tools;
 }
 
@@ -635,12 +832,21 @@ QString serverInstructions() {
         "search_pattern (sync words, spacing) -> read_rows / column_statistics with row_bits = frame length -> "
         "list_analysis_tools and run_analysis_tool to test hypotheses (descramble, CRC, decode).\n"
         "- Back claims with tool results and quote bit offsets so the user can check them in BitDigger.\n"
-        "- The user chooses how much raw data you may read; when a call is refused, use statistics instead.");
+        "- The user chooses how much raw data you may read; when a call is refused, use statistics instead.\n"
+        "- Actions (switch_tab, set_view, select, go_to, set_fields, add_bookmark, open_tool_output, "
+        "set_packet_lengths, add_python_tool) change what the user sees and need their permission: use them to show "
+        "your findings (lay frames out, name fields, bookmark sync words) once you are fairly sure, and say why. A "
+        "declined action is the user's choice: do not retry it.");
 }
 
 // ---- calls -------------------------------------------------------------------------------------------
 
-std::variant<CallResult, CallJob> prepareCall(const QString& name, const QJsonObject& args, const Workspace& ws) {
+std::variant<CallResult, CallJob, ActionRequest> prepareCall(const QString& name, const QJsonObject& args, Workspace& ws) {
+    if (isActionTool(name)) {
+        auto a = ws.prepareAction(name, args);
+        if (auto* r = std::get_if<CallResult>(&a)) return *r;
+        return std::get<ActionRequest>(std::move(a));
+    }
     const DataPolicy policy = ws.policy();
     QString err;
 
@@ -685,7 +891,7 @@ std::variant<CallResult, CallJob> prepareCall(const QString& name, const QJsonOb
     }
 
     // Everything else works on a tab.
-    auto tabOpt = findTab(args, ws, &err);
+    auto tabOpt = findTabImpl(args, ws, &err);
     if (!tabOpt) return error(err);
     auto tab = std::make_shared<TabSnapshot>(std::move(*tabOpt));
     if (!tab->source || tab->source->bitSize() == 0) return error(QStringLiteral("Tab %1 is empty.").arg(tab->id));
@@ -1002,21 +1208,9 @@ std::variant<CallResult, CallJob> prepareCall(const QString& name, const QJsonOb
     }
 
     if (name == QLatin1String("run_analysis_tool")) {
-        const QString id = args.value("tool").toString().trimmed();
-        const ITool* t = findAnalysisTool(ws, id);
-        if (!t) return error(QStringLiteral("No tool \"%1\". Call list_analysis_tools for the ids.").arg(id));
-        auto r = rangeArg(args, *tab, &err);
-        if (!r) return error(err);
-        QString perr;
-        const ParamValues values = paramValuesFromJson(t->params(), args.value("params").toObject(), &perr);
-        if (!perr.isEmpty()) return error(perr + QStringLiteral("\n\n") + toolDetails(*t));
-        const Range range = *r;
-        {
-            ToolInput in{src, range.start, range.end(), tab->geometry, tab->fields};
-            if (tab->lengths) in.rowLengths = &tab->lengths->bits;
-            if (const std::string v = t->validate(values, in); !v.empty())
-                return error(QString::fromStdString(v) + QStringLiteral("\n\n") + toolDetails(*t));
-        }
+        auto setup = toolCallSetup(args, *tab, ws, &err);
+        if (!setup) return error(err);
+        const Range range{setup->begin, setup->end - setup->begin};
         // Raw output preview: only when the policy would let the agent read the input range itself.
         std::uint64_t previewBits = 0;
         if (policy.level == DataPolicy::Level::Full) previewBits = kPreviewBits;
@@ -1024,43 +1218,31 @@ std::variant<CallResult, CallJob> prepareCall(const QString& name, const QJsonOb
                  (!policy.selectionOnly || (tab->hasSelection && range.start >= tab->selectionStart && range.end() <= tab->selectionEnd)))
             previewBits = std::min(kPreviewBits, policy.maxBitsPerCall);
         const bool reports = policy.allowToolReports;
-        return CallJob([tab, t, values, range, previewBits, reports](JobControl& control) {
-            ToolInput in{*tab->source, range.start, range.end(), tab->geometry, tab->fields};
-            if (tab->lengths) in.rowLengths = &tab->lengths->bits;
-            in.indexBase = 0;
-            BitWriter writer;
-            ToolOutput out{writer, {}, {}, 0, {}};
-            control.setTotal(range.length);
-            t->run(in, values, out, control);
+        return CallJob([tab, setup = *setup, range, previewBits, reports](JobControl& control) {
+            const ToolRun run = runTool(setup, *tab, control);
             if (control.cancelled()) return CallResult{QStringLiteral("Cancelled."), true, QStringLiteral("cancelled")};
-            const ToolInfo info = t->info();
+            const ToolInfo info = setup.tool->info();
             QString text = QStringLiteral("Tool %1 (%2) on tab %3, %4.\n").arg(QString::fromStdString(info.name),
                                                                           QString::fromStdString(info.id)).arg(tab->id).arg(rangeText(range));
-            if (!out.report.empty()) {
-                text += reports ? QStringLiteral("Report:\n%1\n").arg(QString::fromStdString(out.report))
+            if (!run.report.empty()) {
+                text += reports ? QStringLiteral("Report:\n%1\n").arg(QString::fromStdString(run.report))
                                 : QStringLiteral("Report: hidden by the user's data policy.\n");
             }
-            const std::uint64_t outBits = writer.bitCount();
+            const std::uint64_t outBits = run.bits ? run.bits->bitSize() : 0;
             if (outBits == 0) {
                 text += QStringLiteral("Output: none.\n");
             } else {
-                auto data = writer.finish("agent");
-                text += QStringLiteral("Output: %1 bits (not kept: agent tools are read-only for now; the user can run "
-                                       "this tool in BitDigger to open the output as a tab).\n").arg(outBits);
-                if (out.rowBits) text += QStringLiteral("Output rows: %1 bits\n").arg(out.rowBits);
-                if (!out.rowLengths.empty()) {
-                    auto l = makePacketLengths(out.rowBits ? out.rowBits : tab->geometry.rowBits, out.rowLengths);
-                    if (l) text += QStringLiteral("Output packets: ") + lengthsText(*l, out.rowLengths.size()) + QLatin1Char('\n');
+                const BitSource& data = *run.bits;
+                text += QStringLiteral("Output: %1 bits (not kept; open_tool_output opens it as a new tab).\n").arg(outBits);
+                if (run.rowBits) text += QStringLiteral("Output rows: %1 bits\n").arg(run.rowBits);
+                if (!run.rowLengths.empty()) {
+                    auto l = makePacketLengths(run.rowBits ? run.rowBits : tab->geometry.rowBits, run.rowLengths);
+                    if (l) text += QStringLiteral("Output packets: ") + lengthsText(*l, run.rowLengths.size()) + QLatin1Char('\n');
                 }
-                JobControl c2;
-                const std::uint64_t scan = std::min(outBits, kStatsScanBits);
-                const BitStats st = bitStats(*data, 0, scan, c2);
-                const ByteStats b = byteStats(*data, 0, std::min<std::uint64_t>(scan, std::uint64_t{1} << 26), 4);
-                text += QStringLiteral("Output statistics: ones %1, byte entropy %2 bits per byte, longest run of 0s %3, of 1s %4\n")
-                            .arg(pct(double(st.ones) / double(st.bits))).arg(b.entropy, 0, 'f', 3).arg(st.longestZeros).arg(st.longestOnes);
+                text += outputStatistics(data);
                 if (previewBits) {
                     const std::uint64_t n = std::min(previewBits, outBits);
-                    text += QStringLiteral("Output preview (first %1 bits, hex): %2\n").arg(n).arg(hexText(*data, 0, n));
+                    text += QStringLiteral("Output preview (first %1 bits, hex): %2\n").arg(n).arg(hexText(data, 0, n));
                 }
             }
             return CallResult{text, false, QStringLiteral("%1: %2 output bits").arg(QString::fromStdString(info.id)).arg(outBits)};

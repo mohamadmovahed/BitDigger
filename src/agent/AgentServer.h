@@ -44,6 +44,7 @@ private:
     struct Connection;
     void accept();
     void handleCall(int connectionId, const QJsonObject& request);
+    void handleAction(int connectionId, const QJsonValue& id, int callId, std::shared_ptr<ActionRequest> request);
     void finishCall(int connectionId, const QJsonValue& id, int callId, const CallResult& result, double seconds);
     void send(int connectionId, const QJsonObject& message);
 

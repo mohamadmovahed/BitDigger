@@ -383,7 +383,7 @@ Tool reports can quote decoded content (strings, packet contents): untick *Allow
 Every call agents make is listed in the panel's activity log, with its arguments and result; **Cancel Running
 Calls** stops them, and editing the data waits until running calls finish.
 
-The tools agents get (all read-only for now):
+Tools to look at the data (they change nothing):
 
 | Tool | What it does |
 |---|---|
@@ -393,7 +393,19 @@ The tools agents get (all read-only for now):
 | `column_statistics` | each bit column of the rows: constant (with its value), counter, random or varying |
 | `autocorrelation` | peaks of the ±1 autocorrelation (FFT): the frame period |
 | `search_pattern` | hits of a sync word, the most common distances between them, where they fall in the rows |
-| `list_analysis_tools`, `run_analysis_tool` | BitDigger's tools (CRC finder, descrambler search, HDLC, line codes, DVB, ...) with their reports and statistics of their output; the output is not kept as a tab yet |
+| `list_analysis_tools`, `run_analysis_tool` | BitDigger's tools (CRC finder, descrambler search, HDLC, line codes, DVB, ...) with their reports and statistics of their output |
+
+Actions, so the agent can show you what it found — each needs your permission, set per kind in the panel:
+
+| Kind (default) | Actions |
+|---|---|
+| Change the view (*Allow*) | `switch_tab`; `set_view` (columns, shift, format); `select` (bits, rows or a column block); `go_to`; `set_fields` (named fields with type and note); `add_bookmark` |
+| Open tabs, set lengths (*Ask me*) | `open_tool_output` (run a tool and open its output as a new tab, with the recipe step recorded); `set_packet_lengths` (from a length field, or clear) |
+| Add Python tools (*Ask me*, always) | `add_python_tool`: saves `agent_<name>.py` in your scripts folder and loads it into the Tools menu; you see the code before it is saved |
+
+With *Ask me*, the request appears at the top of the AI Agents panel (the panel opens and the window flashes):
+**Allow**, **Deny**, or **Always Allow** for that kind. *Never* refuses without asking. A request the agent
+cancels disappears. Tabs an agent opens say so in their origin, and their recipe replays the steps without an AI.
 
 `bitdigger-mcp` talks MCP over stdin/stdout and forwards tool calls to the running BitDigger over a local socket
 that only your user account can open. Only one BitDigger window serves agents at a time.

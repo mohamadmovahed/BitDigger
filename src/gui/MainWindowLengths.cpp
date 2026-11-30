@@ -81,19 +81,11 @@ void MainWindow::lengthsFromField() {
     layout->addWidget(buttons);
 
     // The length of row r with the settings in the dialog.
+    static const std::uint64_t units[] = {8, 1, 16, 32};
     auto lengthOf = [&](std::uint64_t r) -> std::uint64_t {
         const Field& f = fields[static_cast<std::size_t>(std::max(0, field->currentIndex()))];
-        const auto n = static_cast<unsigned>(std::min<std::uint64_t>(64, f.length));
-        std::uint64_t v = readBits(*m_source, g.rowStart(r) + f.offset, n);
-        if (order->currentIndex() == 1 && n % 8 == 0 && n > 8) {
-            std::uint64_t swapped = 0;
-            for (unsigned i = 0; i < n / 8; ++i) swapped = (swapped << 8) | ((v >> (8 * i)) & 0xFF);
-            v = swapped;
-        }
-        static const std::uint64_t units[] = {8, 1, 16, 32};
-        const auto base = from->currentIndex() == 0 ? 0 : from->currentIndex() == 1 ? f.offset : f.offset + f.length;
-        const long long bits = static_cast<long long>(base) + static_cast<long long>(v * units[unit->currentIndex()]) + add->value() * 8LL;
-        return static_cast<std::uint64_t>(std::clamp<long long>(bits, 0, static_cast<long long>(g.rowBits)));
+        return packetLengthFromField(*m_source, g, r, f.offset, f.length, units[unit->currentIndex()], order->currentIndex() == 1,
+                                     static_cast<LengthBase>(from->currentIndex()), add->value());
     };
     auto update = [&] {
         const Field& f = fields[static_cast<std::size_t>(std::max(0, field->currentIndex()))];
@@ -122,12 +114,9 @@ void MainWindow::lengthsFromField() {
     settings.setValue("lengths/from", from->currentIndex());
     settings.setValue("lengths/add", add->value());
 
-    auto l = std::make_shared<PacketLengths>();
-    l->rowBits = g.rowBits;
-    l->shift = g.shift;
-    l->bits.reserve(g.rowCount());
-    for (std::uint64_t r = 0; r < g.rowCount(); ++r) l->bits.push_back(std::min(lengthOf(r), g.bitsInRow(r)));
-    setCurrentLengths(std::move(l));
+    const Field& f = fields[static_cast<std::size_t>(std::max(0, field->currentIndex()))];
+    setCurrentLengths(bd::lengthsFromField(*m_source, g, f.offset, f.length, units[unit->currentIndex()], order->currentIndex() == 1,
+                                       static_cast<LengthBase>(from->currentIndex()), add->value()));
     statusBar()->showMessage(tr("Packet lengths set for %L1 rows from field \"%2\"")
                                  .arg(g.rowCount())
                                  .arg(fields[static_cast<std::size_t>(field->currentIndex())].name),

@@ -14,6 +14,7 @@
 #include "gui/SelectionPanel.h"
 #include "gui/MathInput.h"
 #include "gui/AgentPanel.h"
+#include "python/PythonEngine.h"
 #include "agent/AgentTools.h"
 #include "gui/IndexBase.h"
 #include "gui/Report.h"
@@ -34,6 +35,7 @@
 #include <QTabBar>
 #include "gui/Theme.h"
 #include <QCheckBox>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QComboBox>
 #include <QLineEdit>
@@ -3096,8 +3098,9 @@ TEST_CASE("AI agents see the open tabs through MainWindow", "[gui][agent]") {
     CHECK(tabs[0].selectionStart == 8);
     CHECK_FALSE(ws.analysisTools().empty());
 
+    agent::Workspace& wsMutable = w;
     auto run = [&](const char* name, const QJsonObject& args) {
-        auto p = agent::prepareCall(name, args, ws);
+        auto p = agent::prepareCall(name, args, wsMutable);
         if (auto* r = std::get_if<agent::CallResult>(&p)) return *r;
         JobControl c;
         return std::get<agent::CallJob>(p)(c);
@@ -3121,4 +3124,143 @@ TEST_CASE("AI agents see the open tabs through MainWindow", "[gui][agent]") {
     CHECK_FALSE(run("read_bits", {{"selection", true}}).isError);
     CHECK(run("read_bits", {{"start", 100}, {"length", 8}}).isError);
     panel->findChild<QCheckBox*>("agentSelectionOnly")->setChecked(false);
+}
+
+TEST_CASE("AI agent actions change the view, open tabs and wait for approval", "[gui][agent][actions]") {
+    qputenv("BITDIGGER_PLUGIN_PATH", BITDIGGER_TEST_PLUGIN_DIR);
+    QSettings().setValue("agents/enabled", false);
+    QSettings().setValue("agents/permView", 0);   // allow
+    QSettings().setValue("agents/permCreate", 1); // ask
+    QSettings().setValue("agents/permCode", 1);   // ask
+    QTemporaryDir dir;
+    std::vector<std::uint8_t> bytes;
+    for (int p = 0; p < 40; ++p) {
+        bytes.push_back(0x47);
+        bytes.push_back(static_cast<std::uint8_t>(20 + p % 3)); // a length field: 20..22 bytes
+        for (int i = 2; i < 188; ++i) bytes.push_back(static_cast<std::uint8_t>(p * 7 + i * 13));
+    }
+    QFile f(dir.filePath("a.ts"));
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<qint64>(bytes.size()));
+    f.close();
+    MainWindow w;
+    w.resize(1200, 700);
+    w.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&w));
+    REQUIRE(w.openFile(f.fileName()));
+    agent::Workspace& ws = w;
+    auto* panel = w.findChild<AgentPanel*>();
+    REQUIRE(panel);
+
+    // Runs an action the way the server does: approval, compute, apply.
+    auto act = [&](const char* name, const QJsonObject& args, int* asked = nullptr) {
+        auto p = agent::prepareCall(name, args, ws);
+        if (auto* r = std::get_if<agent::CallResult>(&p)) return *r;
+        auto req = std::get<agent::ActionRequest>(std::move(p));
+        std::optional<bool> answer;
+        QString reason;
+        ws.requestApproval(1, req, [&](bool yes, QString why) { answer = yes; reason = why; });
+        if (!answer) {
+            if (asked) ++*asked;
+            REQUIRE(panel->pendingApprovals() == 1);
+            panel->answerFirst(true);
+        }
+        REQUIRE(answer);
+        if (!*answer) return agent::CallResult{reason, true, {}};
+        std::any v;
+        if (req.compute) {
+            JobControl c;
+            v = req.compute(c);
+        }
+        return req.apply(v);
+    };
+
+    auto r = act("set_view", {{"columns", 1504}, {"format", "hex"}});
+    INFO(r.text.toStdString());
+    CHECK_FALSE(r.isError);
+    CHECK(w.view()->rowBits() == 1504);
+    CHECK(w.view()->format() == DisplayFormat::Hex);
+    CHECK(r.text.contains("40 rows"));
+
+    r = act("set_fields", {{"fields", QJsonArray{QJsonObject{{"name", "sync"}, {"offset", 0}, {"length", 8}, {"type", "hex"}},
+                                                 QJsonObject{{"name", "len"}, {"offset", 8}, {"length", 8}}}}});
+    INFO(r.text.toStdString());
+    CHECK_FALSE(r.isError);
+    auto* fields = w.findChild<FieldPanel*>();
+    REQUIRE(fields->fields().size() == 2);
+    CHECK(fields->fields()[0].name == "sync");
+    CHECK(fields->fields()[0].type == FieldType::Hex);
+    CHECK(fields->fields()[0].color != fields->fields()[1].color);
+    CHECK(act("set_fields", {{"fields", QJsonArray{QJsonObject{{"name", "x"}, {"offset", 0}, {"length", 8}, {"type", "weird"}}}}}).isError);
+
+    r = act("select", {{"mode", "columns"}, {"first_row", 2}, {"rows", 3}, {"column", 8}, {"bits", 8}});
+    CHECK_FALSE(r.isError);
+    CHECK(w.view()->selection().mode == SelectionMode::Columns);
+    CHECK(w.view()->selection().firstRow == 2);
+    CHECK(w.view()->selection().lastRow == 4);
+    r = act("select", {{"mode", "bits"}, {"start", 1504}, {"length", 8}});
+    CHECK(w.view()->selectionStart() == 1504);
+    CHECK(act("select", {{"mode", "rows"}, {"first_row", 99}}).isError);
+
+    r = act("add_bookmark", {{"start", 0}, {"length", 8}, {"name", "sync"}, {"note", "0x47 every 188 bytes"}});
+    CHECK_FALSE(r.isError);
+
+    // Packet lengths ask first (Create = Ask); the panel shows the request.
+    int asked = 0;
+    r = act("set_packet_lengths", {{"field", "len"}, {"counts_from", "row_start"}}, &asked);
+    INFO(r.text.toStdString());
+    CHECK(asked == 1);
+    CHECK_FALSE(r.isError);
+    REQUIRE(w.view()->hasRowLengths());
+    CHECK(w.view()->rowLength(0) == 160);
+    CHECK(act("set_packet_lengths", {{"field", "nope"}}).isError);
+
+    // Tool output as a new tab, with its recipe.
+    const int tabsBefore = static_cast<int>(ws.tabs().size());
+    r = act("open_tool_output", {{"tool", "bits.xor"}, {"params", QJsonObject{{"key", "FF"}}}}, &asked);
+    INFO(r.text.toStdString());
+    CHECK_FALSE(r.isError);
+    CHECK(asked == 2);
+    CHECK(r.text.contains("Opened tab"));
+    const auto tabs = ws.tabs();
+    REQUIRE(static_cast<int>(tabs.size()) == tabsBefore + 1);
+    CHECK(tabs.back().current);
+    CHECK(tabs.back().origin.contains("AI agent"));
+    CHECK(readBits(*tabs.back().source, 0, 8) == (0x47 ^ 0xFF));
+
+    // Never: refused without asking.
+    panel->findChild<QComboBox*>("agentPermCreate")->setCurrentIndex(2);
+    r = act("set_packet_lengths", {{"clear", true}});
+    CHECK(r.isError);
+    CHECK(r.text.contains("does not let agents"));
+    CHECK(panel->pendingApprovals() == 0);
+
+    // Withdrawn requests disappear from the panel.
+    panel->findChild<QComboBox*>("agentPermCreate")->setCurrentIndex(1);
+    auto p = agent::prepareCall("switch_tab", {{"tab", tabs.front().id}}, ws);
+    REQUIRE(std::holds_alternative<agent::ActionRequest>(p));
+    agent::ActionRequest slow = std::get<agent::ActionRequest>(p);
+    slow.kind = agent::ActionKind::Create;
+    bool called = false;
+    panel->requestApproval(7, slow, [&](bool, QString) { called = true; });
+    CHECK(panel->pendingApprovals() == 1);
+    CHECK(panel->findChild<QGroupBox*>("agentApproval")->isVisible());
+    panel->withdrawApproval(7);
+    CHECK(panel->pendingApprovals() == 0);
+    CHECK_FALSE(called);
+    CHECK_FALSE(panel->findChild<QGroupBox*>("agentApproval")->isVisible());
+
+    // Python tools: checked here only when Python is missing (the app's own folder has it).
+    if (!PythonEngine::instance().isAvailable()) {
+        r = act("add_python_tool", {{"name", "t"}, {"code", "x = 1"}});
+        CHECK(r.isError);
+        CHECK(r.text.contains("Python is not available"));
+    }
+    CHECK(act("add_python_tool", {{"name", "../evil"}, {"code", "x = 1"}}).isError);
+
+    // switch_tab (view: allowed).
+    r = act("switch_tab", {{"tab", tabs.front().id}});
+    CHECK_FALSE(r.isError);
+    CHECK(ws.tabs().front().current);
+    QSettings().setValue("agents/permCreate", 1);
 }

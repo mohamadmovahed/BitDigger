@@ -70,6 +70,33 @@ AgentPanel::AgentPanel(agent::AgentServer* server, QWidget* parent) : QWidget(pa
     form->addRow(m_selectionOnly);
     form->addRow(m_reports);
 
+    // What agents may change. Defaults: the view is allowed; new tabs, lengths and Python ask first.
+    const char* keys[] = {"agents/permView", "agents/permCreate", "agents/permCode"};
+    const QString labels[] = {tr("Change the view:"), tr("Open tabs, set lengths:"), tr("Add Python tools:")};
+    const QString tips[] = {tr("Switch tabs, set columns / shift / format, select, go to, add fields and bookmarks"),
+                            tr("Open tool output as new tabs, set or clear packet lengths"),
+                            tr("Save and load Python tool scripts written by the agent (you always see the code first)")};
+    const char* names[] = {"agentPermView", "agentPermCreate", "agentPermCode"};
+    for (int k = 0; k < 3; ++k) {
+        auto* c = new QComboBox(policyBox);
+        c->setObjectName(names[k]);
+        if (k == 2) {
+            c->addItem(tr("Ask me"), static_cast<int>(Permission::Ask));
+        } else {
+            c->addItem(tr("Allow"), static_cast<int>(Permission::Allow));
+            c->addItem(tr("Ask me"), static_cast<int>(Permission::Ask));
+        }
+        c->addItem(tr("Never"), static_cast<int>(Permission::Never));
+        const int stored = s.value(keys[k], static_cast<int>(k == 0 ? Permission::Allow : Permission::Ask)).toInt();
+        const int index = c->findData(stored);
+        c->setCurrentIndex(index >= 0 ? index : c->findData(static_cast<int>(Permission::Ask)));
+        c->setToolTip(tips[k]);
+        const QString key = QLatin1String(keys[k]);
+        connect(c, &QComboBox::currentIndexChanged, this, [c, key] { QSettings().setValue(key, c->currentData()); });
+        form->addRow(labels[k], c);
+        m_permission[k] = c;
+    }
+
     auto* setupBox = new QGroupBox(tr("Connect an AI client"), this);
     m_setup = new QPlainTextEdit(setupBox);
     m_setup->setReadOnly(true);
@@ -119,10 +146,47 @@ AgentPanel::AgentPanel(agent::AgentServer* server, QWidget* parent) : QWidget(pa
     buttons->addWidget(m_cancel);
     buttons->addWidget(clear);
 
+    m_approvalBox = new QGroupBox(tr("An AI agent asks"), this);
+    m_approvalBox->setObjectName("agentApproval");
+    m_approvalBox->setStyleSheet(QStringLiteral("QGroupBox#agentApproval { border: 2px solid #e67e22; border-radius: 4px; margin-top: 8px; padding-top: 6px; }"
+                                                "QGroupBox#agentApproval::title { subcontrol-origin: margin; left: 8px; color: #e67e22; font-weight: bold; }"));
+    m_approvalTitle = new QLabel(m_approvalBox);
+    m_approvalTitle->setWordWrap(true);
+    m_approvalTitle->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_approvalDetails = new QPlainTextEdit(m_approvalBox);
+    m_approvalDetails->setReadOnly(true);
+    m_approvalDetails->setLineWrapMode(QPlainTextEdit::NoWrap);
+    m_approvalDetails->setMinimumHeight(140);
+    m_allow = new QPushButton(tr("Allow"), m_approvalBox);
+    m_allow->setObjectName("agentAllow");
+    m_deny = new QPushButton(tr("Deny"), m_approvalBox);
+    m_deny->setObjectName("agentDeny");
+    m_always = new QPushButton(m_approvalBox);
+    m_always->setObjectName("agentAlways");
+    auto* approvalButtons = new QHBoxLayout;
+    approvalButtons->addStretch();
+    approvalButtons->addWidget(m_always);
+    approvalButtons->addWidget(m_deny);
+    approvalButtons->addWidget(m_allow);
+    auto* approvalLayout = new QVBoxLayout(m_approvalBox);
+    approvalLayout->addWidget(m_approvalTitle);
+    approvalLayout->addWidget(m_approvalDetails);
+    approvalLayout->addLayout(approvalButtons);
+    m_approvalBox->hide();
+    connect(m_allow, &QPushButton::clicked, this, [this] { answerFirst(true); });
+    connect(m_deny, &QPushButton::clicked, this, [this] { answerFirst(false); });
+    connect(m_always, &QPushButton::clicked, this, [this] {
+        if (m_pending.empty()) return;
+        QComboBox* c = m_permission[static_cast<int>(m_pending.front().kind)];
+        c->setCurrentIndex(c->findData(static_cast<int>(Permission::Allow)));
+        answerFirst(true);
+    });
+
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(6, 6, 6, 6);
     layout->addWidget(m_enable);
     layout->addWidget(m_status);
+    layout->addWidget(m_approvalBox);
     auto* boxes = new QHBoxLayout;
     boxes->addWidget(policyBox, 2);
     boxes->addWidget(setupBox, 3);
@@ -214,6 +278,65 @@ void AgentPanel::updateStatus() {
     if (m_server->runningCalls() > 0) s += tr(" Working on %n call(s); editing waits until they finish.", nullptr, m_server->runningCalls());
     if (!QFileInfo::exists(bridgePath())) s += tr("\nbitdigger-mcp was not found next to BitDigger.");
     m_status->setText(s);
+}
+
+AgentPanel::Permission AgentPanel::permission(agent::ActionKind kind) const {
+    return static_cast<Permission>(m_permission[static_cast<int>(kind)]->currentData().toInt());
+}
+
+void AgentPanel::requestApproval(int callId, const agent::ActionRequest& request, std::function<void(bool, QString)> answer) {
+    switch (permission(request.kind)) {
+    case Permission::Allow:
+        answer(true, {});
+        return;
+    case Permission::Never:
+        answer(false, tr("the user does not let agents %1 (View > AI Agents).").arg(QLatin1String(agent::actionKindName(request.kind))));
+        return;
+    case Permission::Ask:
+        break;
+    }
+    if (const auto it = m_items.find(callId); it != m_items.end()) it->second->setText(3, tr("waiting for your approval..."));
+    m_pending.push_back({callId, request.kind, request.title, request.details, std::move(answer)});
+    showPending();
+    emit approvalNeeded(request.title);
+}
+
+void AgentPanel::withdrawApproval(int callId) {
+    for (auto it = m_pending.begin(); it != m_pending.end(); ++it) {
+        if (it->callId == callId) {
+            m_pending.erase(it);
+            break;
+        }
+    }
+    showPending();
+    if (m_pending.empty()) emit approvalNeeded(QString());
+}
+
+void AgentPanel::answerFirst(bool allow) {
+    if (m_pending.empty()) return;
+    Pending p = std::move(m_pending.front());
+    m_pending.pop_front();
+    showPending();
+    if (const auto it = m_items.find(p.callId); it != m_items.end()) it->second->setText(3, allow ? tr("running...") : tr("declined"));
+    p.answer(allow, allow ? QString() : tr("the user declined."));
+    if (m_pending.empty()) emit approvalNeeded(QString());
+}
+
+void AgentPanel::showPending() {
+    if (m_pending.empty()) {
+        m_approvalBox->hide();
+        return;
+    }
+    const Pending& p = m_pending.front();
+    m_approvalBox->setTitle(m_pending.size() > 1 ? tr("An AI agent asks (%1 more waiting)").arg(m_pending.size() - 1)
+                                                 : tr("An AI agent asks"));
+    m_approvalTitle->setText(p.title);
+    m_approvalDetails->setPlainText(p.details);
+    m_approvalDetails->setVisible(!p.details.isEmpty());
+    m_always->setVisible(p.kind != agent::ActionKind::Code);
+    m_always->setText(tr("Always Allow: %1").arg(QLatin1String(agent::actionKindName(p.kind))));
+    m_approvalBox->show();
+    m_allow->setFocus();
 }
 
 } // namespace bd

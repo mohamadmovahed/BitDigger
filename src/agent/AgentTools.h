@@ -14,7 +14,9 @@
 #include <QJsonObject>
 #include <QString>
 
+#include <any>
 #include <functional>
+#include <optional>
 #include <memory>
 #include <variant>
 #include <vector>
@@ -55,20 +57,6 @@ struct TabSnapshot {
     int indexBase = 1;         ///< the user sees indexes from this base; agent tools always count from 0
 };
 
-class Workspace {
-public:
-    virtual ~Workspace() = default;
-    /// Called on the GUI thread.
-    virtual std::vector<TabSnapshot> tabs() const = 0;
-    virtual std::vector<const ITool*> analysisTools() const = 0;
-    virtual DataPolicy policy() const = 0;
-};
-
-/// MCP tool definitions (name, description, inputSchema) of every agent tool.
-QJsonArray toolDefinitions();
-/// Guidance for agents, sent as the server instructions when a client connects.
-QString serverInstructions();
-
 struct CallResult {
     QString text;
     bool isError = false;
@@ -77,9 +65,77 @@ struct CallResult {
 /// The slow part of a call, run on a worker thread. It only uses what prepareCall captured.
 using CallJob = std::function<CallResult(JobControl&)>;
 
+/// What an action changes, for the user's permissions (View > AI Agents).
+enum class ActionKind {
+    View,   ///< the view: columns, selection, fields, bookmarks, the current tab
+    Create, ///< new tabs (tool output), packet lengths
+    Code    ///< Python tools: code that runs in BitDigger
+};
+const char* actionKindName(ActionKind kind);
+
+/// An agent action: approved by the user (or their standing permission), optionally computed on a worker
+/// thread, then applied on the GUI thread.
+struct ActionRequest {
+    ActionKind kind = ActionKind::View;
+    QString title;   ///< what will happen, e.g. "Set the columns of tab 1 to 1504 bits"
+    QString details; ///< more to review before approving (e.g. the code of a Python tool)
+    std::function<std::any(JobControl&)> compute; ///< optional, worker thread, after approval
+    std::function<CallResult(std::any& computed)> apply; ///< GUI thread
+};
+
+class Workspace {
+public:
+    virtual ~Workspace() = default;
+    /// Called on the GUI thread.
+    virtual std::vector<TabSnapshot> tabs() const = 0;
+    virtual std::vector<const ITool*> analysisTools() const = 0;
+    virtual DataPolicy policy() const = 0;
+
+    /// Actions (tools that change something). A workspace that offers none refuses them.
+    virtual std::variant<CallResult, ActionRequest> prepareAction(const QString& name, const QJsonObject& args) {
+        (void)args;
+        return CallResult{QStringLiteral("\"%1\" is not available here.").arg(name), true, QStringLiteral("not available")};
+    }
+    /// Asks the user (or applies their standing permission) and calls `answer` once, now or later.
+    virtual void requestApproval(int callId, const ActionRequest& request, std::function<void(bool approved, QString reason)> answer) {
+        (void)callId;
+        (void)request;
+        answer(false, QStringLiteral("Actions are not available."));
+    }
+    /// The client cancelled a call that waits for approval.
+    virtual void withdrawApproval(int callId) { (void)callId; }
+};
+
+/// MCP tool definitions (name, description, inputSchema) of every agent tool.
+QJsonArray toolDefinitions();
+/// Guidance for agents, sent as the server instructions when a client connects.
+QString serverInstructions();
+
 /// Checks the arguments and takes what the call needs from the workspace (on the GUI thread). Returns either
 /// the result (quick calls and errors) or a job to run on a worker thread.
-std::variant<CallResult, CallJob> prepareCall(const QString& name, const QJsonObject& args, const Workspace& workspace);
+/// Action tools go to workspace.prepareAction().
+std::variant<CallResult, CallJob, ActionRequest> prepareCall(const QString& name, const QJsonObject& args, Workspace& workspace);
+/// True for the tools that change something (they need the user's permission).
+bool isActionTool(const QString& name);
+
+/// What running an analysis tool gives (for opening its output as a tab).
+struct ToolRun {
+    std::shared_ptr<const BitSource> bits; ///< nullptr: no output data
+    std::string report;
+    std::string outputName;
+    std::uint64_t rowBits = 0;
+    std::vector<std::uint64_t> rowLengths;
+};
+/// Validates and prepares an analysis tool call from agent arguments (tool, params, range) on a tab.
+struct ToolCallSetup {
+    const ITool* tool = nullptr;
+    ParamValues values;
+    BitPos begin = 0, end = 0;
+};
+std::optional<ToolCallSetup> toolCallSetup(const QJsonObject& args, const TabSnapshot& tab, const Workspace& ws, QString* error);
+ToolRun runTool(const ToolCallSetup& setup, const TabSnapshot& tab, JobControl& control);
+/// The tab an argument "tab" names, or the current one.
+std::optional<TabSnapshot> findTab(const QJsonObject& args, const Workspace& ws, QString* error);
 
 /// The parameters of an analysis tool from JSON: numbers, booleans, choice indexes or names, texts.
 ParamValues paramValuesFromJson(const std::vector<ParamDef>& defs, const QJsonObject& json, QString* error);

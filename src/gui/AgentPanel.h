@@ -5,10 +5,13 @@
 
 #include <QWidget>
 
+#include <deque>
+#include <functional>
 #include <map>
 
 class QCheckBox;
 class QComboBox;
+class QGroupBox;
 class QLabel;
 class QPlainTextEdit;
 class QPushButton;
@@ -35,8 +38,20 @@ public:
     /// Starts the server when the user left agent access on last time.
     void restore();
 
+    enum class Permission { Allow, Ask, Never };
+    Permission permission(agent::ActionKind kind) const;
+    /// Applies the user's permission for the kind of action: answers now (allow / never) or queues the request
+    /// in the panel until the user allows or denies it.
+    void requestApproval(int callId, const agent::ActionRequest& request, std::function<void(bool, QString)> answer);
+    void withdrawApproval(int callId);
+    int pendingApprovals() const { return static_cast<int>(m_pending.size()); }
+    /// Answers the first waiting request (as the Allow / Deny buttons do).
+    void answerFirst(bool allow);
+
 signals:
     void accessChanged(bool on);
+    /// A request waits for the user (show the panel); an empty title when none waits any more.
+    void approvalNeeded(const QString& title);
 
 private:
     void setEnabledAccess(bool on);
@@ -54,6 +69,22 @@ private:
     QTreeWidget* m_log;
     QPushButton* m_cancel;
     std::map<int, QTreeWidgetItem*> m_items; ///< running calls
+
+    struct Pending {
+        int callId;
+        agent::ActionKind kind;
+        QString title, details;
+        std::function<void(bool, QString)> answer;
+    };
+    void showPending();
+    std::deque<Pending> m_pending;
+    QComboBox* m_permission[3] = {};
+    QGroupBox* m_approvalBox;
+    QLabel* m_approvalTitle;
+    QPlainTextEdit* m_approvalDetails;
+    QPushButton* m_allow;
+    QPushButton* m_deny;
+    QPushButton* m_always;
 };
 
 } // namespace bd

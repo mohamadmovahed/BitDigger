@@ -70,9 +70,10 @@ TabSnapshot tab(int id, std::shared_ptr<const BitSource> src, std::uint64_t rowB
     return t;
 }
 
-CallResult call(const QString& name, const QJsonObject& args, const Workspace& ws) {
+CallResult call(const QString& name, const QJsonObject& args, Workspace& ws) {
     auto p = prepareCall(name, args, ws);
     if (auto* r = std::get_if<CallResult>(&p)) return *r;
+    if (std::holds_alternative<ActionRequest>(p)) return {QStringLiteral("action"), true, {}};
     JobControl control;
     return std::get<CallJob>(p)(control);
 }
@@ -217,7 +218,10 @@ TEST_CASE("MCP protocol: initialize, list, call, errors", "[agent][mcp]") {
     CHECK(sent.size() == 2);
     mcp.handleLine(R"({"jsonrpc":"2.0","id":"a","method":"tools/list"})");
     const QJsonArray tools = sent[2]["result"].toObject()["tools"].toArray();
-    CHECK(tools.size() == 10);
+    CHECK(tools.size() == 19);
+    int actions = 0;
+    for (const QJsonValue& t : tools) actions += t["annotations"].toObject()["readOnlyHint"].toBool() ? 0 : 1;
+    CHECK(actions == 9);
     for (const QJsonValue& t : tools) {
         CHECK(t["inputSchema"].toObject()["type"].toString() == "object");
         CHECK_FALSE(t["description"].toString().isEmpty());
@@ -320,6 +324,101 @@ TEST_CASE("bitdigger-mcp bridge forwards tool calls to the running application",
     server.stop();
     text = client.callText(5, "list_tabs", {}, &isError);
     CHECK(isError);
+}
+
+namespace {
+/// A workspace with one action ("set_view") that computes on a worker thread and waits for approval.
+class ActionWorkspace : public FakeWorkspace {
+public:
+    std::variant<CallResult, ActionRequest> prepareAction(const QString& name, const QJsonObject& args) override {
+        if (name != QLatin1String("set_view")) return CallResult{QStringLiteral("no"), true, {}};
+        ActionRequest r;
+        r.kind = ActionKind::View;
+        r.title = QStringLiteral("Set columns to %1").arg(args.value("columns").toInt());
+        const int columns = args.value("columns").toInt();
+        r.compute = [columns](JobControl&) -> std::any { return columns * 2; };
+        r.apply = [this](std::any& v) {
+            applied = std::any_cast<int>(v);
+            return CallResult{QStringLiteral("columns doubled: %1").arg(applied), false, QStringLiteral("ok")};
+        };
+        return r;
+    }
+    void requestApproval(int callId, const ActionRequest& request, std::function<void(bool, QString)> answer) override {
+        titles.push_back(request.title);
+        pending[callId] = std::move(answer);
+    }
+    void withdrawApproval(int callId) override {
+        pending.erase(callId);
+        ++withdrawn;
+    }
+    void answer(bool yes) {
+        auto it = pending.begin();
+        auto a = std::move(it->second);
+        pending.erase(it);
+        a(yes, yes ? QString() : QStringLiteral("not now"));
+    }
+    std::map<int, std::function<void(bool, QString)>> pending;
+    QStringList titles;
+    int applied = 0;
+    int withdrawn = 0;
+};
+} // namespace
+
+TEST_CASE("Agent actions wait for the user's approval", "[agent][bridge][actions]") {
+    const QString socket = QStringLiteral("bitdigger-test-") + QUuid::createUuid().toString(QUuid::Id128).left(12);
+    qputenv("BITDIGGER_MCP_SOCKET", socket.toUtf8());
+    ActionWorkspace ws;
+    ws.m_tabs.push_back(tab(1, tsData(5), 1504, true));
+    AgentServer server(ws);
+    REQUIRE(server.start());
+    BridgeClient client(socket);
+    client.send({{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"}, {"params", QJsonObject{}}});
+    client.response(1);
+
+    // Approved: computed on a worker thread, then applied.
+    client.send({{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/call"},
+                 {"params", QJsonObject{{"name", "set_view"}, {"arguments", QJsonObject{{"columns", 21}}}}}});
+    QElapsedTimer t;
+    t.start();
+    while (ws.pending.empty() && t.elapsed() < 5000) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    REQUIRE(ws.pending.size() == 1);
+    CHECK(ws.titles.front() == "Set columns to 21");
+    ws.answer(true);
+    QJsonObject r = client.response(2).value("result").toObject();
+    CHECK_FALSE(r.value("isError").toBool());
+    CHECK(r.value("content").toArray().at(0).toObject().value("text").toString() == "columns doubled: 42");
+    CHECK(ws.applied == 42);
+
+    // Declined.
+    bool isError = false;
+    client.send({{"jsonrpc", "2.0"}, {"id", 3}, {"method", "tools/call"},
+                 {"params", QJsonObject{{"name", "set_view"}, {"arguments", QJsonObject{{"columns", 5}}}}}});
+    t.restart();
+    while (ws.pending.empty() && t.elapsed() < 5000) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    ws.answer(false);
+    r = client.response(3).value("result").toObject();
+    CHECK(r.value("isError").toBool());
+    CHECK(r.value("content").toArray().at(0).toObject().value("text").toString().contains("not now"));
+    CHECK(ws.applied == 42);
+
+    // Cancelled by the client while waiting: the request is withdrawn.
+    client.send({{"jsonrpc", "2.0"}, {"id", 4}, {"method", "tools/call"},
+                 {"params", QJsonObject{{"name", "set_view"}, {"arguments", QJsonObject{{"columns", 7}}}}}});
+    t.restart();
+    while (ws.pending.empty() && t.elapsed() < 5000) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    client.send({{"jsonrpc", "2.0"}, {"method", "notifications/cancelled"}, {"params", QJsonObject{{"requestId", 4}}}});
+    r = client.response(4).value("result").toObject();
+    CHECK(r.value("isError").toBool());
+    CHECK(ws.withdrawn == 1);
+    CHECK(ws.pending.empty());
+
+    // A workspace without actions refuses them.
+    FakeWorkspace plain;
+    plain.m_tabs = ws.m_tabs;
+    auto p = prepareCall("set_view", {{"columns", 8}}, plain);
+    REQUIRE(std::holds_alternative<CallResult>(p));
+    CHECK(std::get<CallResult>(p).isError);
+    (void)isError;
 }
 
 int main(int argc, char* argv[]) {

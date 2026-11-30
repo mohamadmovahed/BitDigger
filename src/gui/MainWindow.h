@@ -314,6 +314,11 @@ private:
     std::vector<agent::TabSnapshot> tabs() const override;
     std::vector<const ITool*> analysisTools() const override;
     agent::DataPolicy policy() const override;
+    std::variant<agent::CallResult, agent::ActionRequest> prepareAction(const QString& name, const QJsonObject& args) override;
+    void requestApproval(int callId, const agent::ActionRequest& request, std::function<void(bool, QString)> answer) override;
+    void withdrawApproval(int callId) override;
+    /// Shows the tab with this agent id; false when it is gone.
+    bool showAgentTab(int agentId);
     void createAgentPanel();
     /// True while agent tool calls read the tabs' data (edits must wait).
     bool agentReading() const;
