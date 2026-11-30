@@ -5,6 +5,8 @@ add_library(bitdigger_agent STATIC
     AgentTools.h AgentTools.cpp
     McpServer.h McpServer.cpp
     AgentServer.h AgentServer.cpp
+    McpHttpServer.h McpHttpServer.cpp
+    ChatAgent.h ChatAgent.cpp
 )
 target_include_directories(bitdigger_agent PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(bitdigger_agent PUBLIC bitdigger_core bitdigger_plugin_api Qt6::Core Qt6::Network)

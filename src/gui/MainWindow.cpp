@@ -969,6 +969,7 @@ void MainWindow::createDocks() {
             menu->addAction(tmpl);
             menu->addAction(m_voiceDock->toggleViewAction());
             menu->addAction(m_agentDock->toggleViewAction());
+            menu->addAction(m_chatDock->toggleViewAction());
             m_inspectorDock->toggleViewAction()->setIcon(lineIcon("inspector"));
             m_bookmarkDock->toggleViewAction()->setIcon(lineIcon("bookmark"));
             m_fieldDock->toggleViewAction()->setIcon(lineIcon("field"));

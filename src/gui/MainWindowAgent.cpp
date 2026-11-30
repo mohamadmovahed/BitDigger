@@ -5,6 +5,7 @@
 
 #include "agent/AgentServer.h"
 #include "gui/AgentPanel.h"
+#include "gui/ChatPanel.h"
 #include "gui/BitView.h"
 #include "gui/FieldPanel.h"
 #include "gui/IndexBase.h"
@@ -125,6 +126,20 @@ void MainWindow::createAgentPanel() {
         statusBar()->showMessage(tr("An AI agent asks: %1").arg(title), 8000);
     });
     m_agentPanel->restore();
+
+    // View > AI Chat: the same tools, policy and permissions, with a model the user picks.
+    m_chatPanel = new ChatPanel(*m_agentServer, this);
+    m_chatDock = new QDockWidget(tr("AI Chat"), this);
+    m_chatDock->setObjectName("chatDock");
+    m_chatDock->setWidget(m_chatPanel);
+    addDockWidget(Qt::RightDockWidgetArea, m_chatDock);
+    tabifyDockWidget(m_selectionDock, m_chatDock); // full height on the right, a tab next to Selection
+    m_chatDock->hide();
+    connect(m_chatPanel, &ChatPanel::selectBits, this, [this](quint64 start, quint64 length) {
+        if (!m_source || start >= m_source->bitSize()) return;
+        m_view->selectRange(start, std::min<std::uint64_t>(length, m_source->bitSize() - start));
+        m_view->scrollToRow(m_view->displayRowOf(start));
+    });
 }
 
 

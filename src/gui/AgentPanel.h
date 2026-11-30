@@ -13,6 +13,7 @@ class QCheckBox;
 class QComboBox;
 class QGroupBox;
 class QLabel;
+class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
@@ -57,6 +58,8 @@ private:
     void setEnabledAccess(bool on);
     void updateStatus();
     void savePolicy();
+    void restartHttp();
+    void updateSetupText();
 
     agent::AgentServer* m_server;
     QCheckBox* m_enable;
@@ -66,6 +69,11 @@ private:
     QCheckBox* m_selectionOnly;
     QCheckBox* m_reports;
     QPlainTextEdit* m_setup;
+    QCheckBox* m_httpEnable;
+    QSpinBox* m_httpPort;
+    QCheckBox* m_httpRemote;
+    QLineEdit* m_httpToken;
+    QString m_httpError;
     QTreeWidget* m_log;
     QPushButton* m_cancel;
     std::map<int, QTreeWidgetItem*> m_items; ///< running calls

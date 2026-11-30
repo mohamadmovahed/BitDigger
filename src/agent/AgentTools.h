@@ -104,6 +104,15 @@ public:
     }
     /// The client cancelled a call that waits for approval.
     virtual void withdrawApproval(int callId) { (void)callId; }
+
+    /// Tools only this workspace offers (e.g. open_file in headless mode), listed after the standard ones.
+    virtual QJsonArray extraToolDefinitions() const { return {}; }
+    /// Handles an extra tool; nullopt for any other name.
+    virtual std::optional<std::variant<CallResult, CallJob, ActionRequest>> prepareExtra(const QString& name, const QJsonObject& args) {
+        (void)name;
+        (void)args;
+        return std::nullopt;
+    }
 };
 
 /// MCP tool definitions (name, description, inputSchema) of every agent tool.

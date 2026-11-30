@@ -842,6 +842,7 @@ QString serverInstructions() {
 // ---- calls -------------------------------------------------------------------------------------------
 
 std::variant<CallResult, CallJob, ActionRequest> prepareCall(const QString& name, const QJsonObject& args, Workspace& ws) {
+    if (auto extra = ws.prepareExtra(name, args)) return std::move(*extra);
     if (isActionTool(name)) {
         auto a = ws.prepareAction(name, args);
         if (auto* r = std::get_if<CallResult>(&a)) return *r;
@@ -1121,7 +1122,10 @@ std::variant<CallResult, CallJob, ActionRequest> prepareCall(const QString& name
                                .arg(p.value, 0, 'f', 4)
                                .arg(p.value / (noise), 0, 'f', 0);
                 }
-                const Peak& best = found.front();
+                // The period is the shortest strong lag: the top peak can be a multiple of it (3008 vs 1504).
+                Peak best = found.front();
+                for (const Peak& p : found)
+                    if (p.lag < best.lag && p.value >= 0.75 * found.front().value && found.front().lag % p.lag == 0) best = p;
                 int multiples = 0;
                 for (const Peak& p : found)
                     if (p.lag != best.lag && p.lag % best.lag == 0) ++multiples;
@@ -1130,7 +1134,7 @@ std::variant<CallResult, CallJob, ActionRequest> prepareCall(const QString& name
                                .arg(multiples ? QStringLiteral(" (%1 of the listed peaks are multiples of it)").arg(multiples) : QString());
                 }
             }
-            return CallResult{out, false, found.empty() ? QStringLiteral("no peaks") : QStringLiteral("top peak at lag %1").arg(found.front().lag)};
+            return CallResult{out, false, found.empty() ? QStringLiteral("no peaks") : QStringLiteral("peaks at %1").arg(found.front().lag)};
         });
     }
 

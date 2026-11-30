@@ -325,6 +325,8 @@ private:
     std::unique_ptr<agent::AgentServer> m_agentServer;
     class AgentPanel* m_agentPanel = nullptr;
     QDockWidget* m_agentDock = nullptr;
+    class ChatPanel* m_chatPanel = nullptr;
+    QDockWidget* m_chatDock = nullptr;
     class QLabel* m_agentStatus = nullptr;
     int m_nextAgentId = 1;
     QMenu* m_toolsMenu = nullptr;

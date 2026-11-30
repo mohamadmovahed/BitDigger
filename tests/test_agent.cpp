@@ -3,6 +3,8 @@
 
 #include "agent/AgentServer.h"
 #include "agent/AgentTools.h"
+#include "agent/ChatAgent.h"
+#include "agent/McpHttpServer.h"
 #include "agent/McpServer.h"
 #include "core/BitSource.h"
 #include "tools/BuiltinTools.h"
@@ -11,7 +13,13 @@
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QProcess>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
 #include <QUuid>
 
 #include <catch2/catch_session.hpp>
@@ -243,11 +251,11 @@ namespace {
 struct BridgeClient {
     QProcess process;
     QByteArray buffer;
-    explicit BridgeClient(const QString& socket) {
+    explicit BridgeClient(const QString& socket, const QStringList& args = {}) {
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
         env.insert("BITDIGGER_MCP_SOCKET", socket);
         process.setProcessEnvironment(env);
-        process.start(QStringLiteral(BITDIGGER_MCP_BRIDGE), {});
+        process.start(QStringLiteral(BITDIGGER_MCP_BRIDGE), args);
         REQUIRE(process.waitForStarted(5000));
     }
     ~BridgeClient() {
@@ -419,6 +427,312 @@ TEST_CASE("Agent actions wait for the user's approval", "[agent][bridge][actions
     REQUIRE(std::holds_alternative<CallResult>(p));
     CHECK(std::get<CallResult>(p).isError);
     (void)isError;
+}
+
+namespace {
+struct HttpReply {
+    int status = 0;
+    QJsonObject json;
+    QByteArray session;
+};
+HttpReply post(QNetworkAccessManager& net, const QString& url, const QJsonObject& body, const QByteArray& token,
+               const QByteArray& session = {}, const QByteArray& origin = {}, const QByteArray& verb = "POST") {
+    QNetworkRequest req{QUrl(url)};
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    req.setRawHeader("Accept", "application/json, text/event-stream");
+    if (!token.isEmpty()) req.setRawHeader("Authorization", "Bearer " + token);
+    if (!session.isEmpty()) req.setRawHeader("Mcp-Session-Id", session);
+    if (!origin.isEmpty()) req.setRawHeader("Origin", origin);
+    QNetworkReply* r = verb == "POST" ? net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact))
+                                      : net.sendCustomRequest(req, verb);
+    QElapsedTimer t;
+    t.start();
+    while (!r->isFinished() && t.elapsed() < 10000) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    HttpReply out;
+    out.status = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    out.json = QJsonDocument::fromJson(r->readAll()).object();
+    out.session = r->rawHeader("Mcp-Session-Id");
+    r->deleteLater();
+    return out;
+}
+} // namespace
+
+TEST_CASE("MCP over HTTP: token, origin, sessions, tool calls", "[agent][http]") {
+    FakeWorkspace ws;
+    ws.m_tabs.push_back(tab(1, tsData(300), 1504, true));
+    AgentServer server(ws);
+    const QString token = McpHttpServer::newToken();
+    QString error;
+    REQUIRE(server.http()->start(0, false, token, &error));
+    const QString url = QStringLiteral("http://127.0.0.1:%1/mcp").arg(server.http()->port());
+    QNetworkAccessManager net;
+    const QByteArray tk = token.toLatin1();
+    const QJsonObject init{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"}, {"params", QJsonObject{{"protocolVersion", "2025-06-18"}}}};
+
+    CHECK(post(net, url, init, {}).status == 401);
+    CHECK(post(net, url, init, "wrong-token-wrong-token").status == 401);
+    CHECK(post(net, url, init, tk, {}, "http://evil.example.com").status == 403);
+    CHECK(post(net, QStringLiteral("http://127.0.0.1:%1/other").arg(server.http()->port()), init, tk).status == 404);
+
+    const HttpReply r = post(net, url, init, tk, {}, "http://localhost:3000");
+    REQUIRE(r.status == 200);
+    CHECK(r.json["result"].toObject()["serverInfo"].toObject()["name"].toString() == "bitdigger");
+    REQUIRE_FALSE(r.session.isEmpty());
+    CHECK(server.clientCount() == 1);
+
+    CHECK(post(net, url, {{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}, tk, r.session).status == 202);
+    const HttpReply list = post(net, url, {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}}, tk, r.session);
+    CHECK(list.json["result"].toObject()["tools"].toArray().size() == 19);
+    const HttpReply call = post(net, url,
+                                {{"jsonrpc", "2.0"}, {"id", 3}, {"method", "tools/call"},
+                                 {"params", QJsonObject{{"name", "autocorrelation"}, {"arguments", QJsonObject{{"max_lag", 3200}}}}}},
+                                tk, r.session);
+    REQUIRE(call.status == 200);
+    INFO(QJsonDocument(call.json).toJson().toStdString());
+    CHECK(call.json["result"].toObject()["content"].toArray().at(0).toObject()["text"].toString().contains("Likely period: 1504 bits"));
+    CHECK(post(net, url, {{"jsonrpc", "2.0"}, {"id", 4}, {"method", "tools/list"}}, tk, "no-such-session").status == 404);
+    CHECK(post(net, url, {}, tk, r.session, {}, "GET").status == 405);
+    CHECK(post(net, url, {}, tk, r.session, {}, "DELETE").status == 200);
+    CHECK(server.clientCount() == 0);
+    CHECK(post(net, url, {{"jsonrpc", "2.0"}, {"id", 5}, {"method", "tools/list"}}, tk, r.session).status == 404);
+    server.http()->stop();
+    CHECK_FALSE(server.http()->isListening());
+}
+
+TEST_CASE("Headless mode: agents open files and work without the window", "[agent][headless]") {
+    QTemporaryDir dir;
+    {
+        QFile f(dir.filePath("cap.ts"));
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        const auto src = tsData(300);
+        f.write(reinterpret_cast<const char*>(src->data()), static_cast<qint64>(src->byteSize()));
+    }
+    QTemporaryDir outside;
+    {
+        QFile f(outside.filePath("secret.bin"));
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write("secret");
+    }
+    {
+        BridgeClient c(QStringLiteral("unused"), {"--headless", "--root", dir.path(), "--policy", "stats"});
+        c.send({{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"}, {"params", QJsonObject{}}});
+        CHECK(c.response(1)["result"].toObject()["serverInfo"].toObject()["name"].toString() == "bitdigger");
+        c.send({{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}});
+        const QJsonArray tools = c.response(2)["result"].toObject()["tools"].toArray();
+        CHECK(tools.size() == 21);
+        bool err = false;
+        QString t = c.callText(3, "open_file", {{"path", "cap.ts"}}, &err);
+        INFO(t.toStdString());
+        CHECK_FALSE(err);
+        CHECK(t.contains("Opened tab 1"));
+        CHECK(c.callText(4, "open_file", {{"path", outside.filePath("secret.bin")}}, &err).contains("outside"));
+        CHECK(err);
+        CHECK(c.callText(5, "open_file", {{"path", "../" + QFileInfo(outside.path()).fileName() + "/secret.bin"}}, &err).contains("outside"));
+        t = c.callText(6, "set_view", {{"columns", 1504}}, &err);
+        CHECK_FALSE(err);
+        t = c.callText(7, "column_statistics", {}, &err);
+        CHECK(t.contains("28-31 (4 bits): counter"));
+        CHECK(t.contains("value hidden")); // statistics-only policy
+        c.callText(8, "read_bits", {{"start", 0}, {"length", 8}}, &err);
+        CHECK(err);
+        t = c.callText(9, "open_tool_output", {{"tool", "bits.xor"}}, &err);
+        CHECK(err); // creating tabs needs --allow create
+        CHECK(t.contains("--allow"));
+        t = c.callText(10, "list_analysis_tools", {{"query", "xor"}}, &err);
+        CHECK(t.contains("bits.xor"));
+        // Answers still arrive when the client closes its input right after asking.
+        c.send({{"jsonrpc", "2.0"}, {"id", 11}, {"method", "tools/call"},
+                {"params", QJsonObject{{"name", "autocorrelation"}, {"arguments", QJsonObject{{"max_lag", 3200}}}}}});
+        c.process.closeWriteChannel();
+        const QJsonObject last = c.response(11);
+        CHECK(last["result"].toObject()["content"].toArray().at(0).toObject()["text"].toString().contains("Likely period: 1504 bits"));
+    }
+    {
+        BridgeClient c(QStringLiteral("unused"), {"--headless", "--root", dir.path(), "--allow", "view,create", dir.filePath("cap.ts")});
+        c.send({{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"}, {"params", QJsonObject{}}});
+        c.response(1);
+        bool err = false;
+        QString t = c.callText(2, "open_tool_output", {{"tool", "bits.xor"}, {"length", 64}}, &err);
+        INFO(t.toStdString());
+        CHECK_FALSE(err);
+        CHECK(t.contains("Opened tab 2: 64 bits"));
+        t = c.callText(3, "list_tabs", {}, &err);
+        CHECK(t.contains("tab 2 (current)"));
+        CHECK(t.contains("by an AI agent"));
+        t = c.callText(4, "add_python_tool", {{"name", "x"}, {"code", "x = 1"}}, &err);
+        CHECK(err);
+    }
+    {
+        QProcess bad;
+        bad.start(QStringLiteral(BITDIGGER_MCP_BRIDGE), {"--headless", "--policy", "lots"});
+        REQUIRE(bad.waitForFinished(5000));
+        CHECK(bad.exitCode() == 2);
+    }
+}
+
+namespace {
+/// A model provider that answers with canned JSON bodies and records what it was sent.
+struct MockProvider {
+    QTcpServer server;
+    std::vector<QByteArray> replies;
+    std::vector<std::pair<std::map<QByteArray, QByteArray>, QJsonObject>> requests; ///< headers (lower-case), body
+    std::size_t next = 0;
+    MockProvider() {
+        REQUIRE(server.listen(QHostAddress::LocalHost));
+        QObject::connect(&server, &QTcpServer::newConnection, [this] {
+            QTcpSocket* s = server.nextPendingConnection();
+            auto buf = std::make_shared<QByteArray>();
+            QObject::connect(s, &QTcpSocket::readyRead, [this, s, buf] {
+                *buf += s->readAll();
+                const qsizetype end = buf->indexOf("\r\n\r\n");
+                if (end < 0) return;
+                std::map<QByteArray, QByteArray> headers;
+                for (const QByteArray& l : buf->left(end).split('\n')) {
+                    const qsizetype c = l.indexOf(':');
+                    if (c > 0) headers[l.left(c).trimmed().toLower()] = l.mid(c + 1).trimmed();
+                }
+                const qsizetype len = headers["content-length"].toLongLong();
+                if (buf->size() < end + 4 + len) return;
+                requests.push_back({headers, QJsonDocument::fromJson(buf->mid(end + 4, len)).object()});
+                const QByteArray body = next < replies.size() ? replies[next++] : QByteArray(R"({"error":{"message":"no more"}})");
+                s->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) +
+                         "\r\nConnection: close\r\n\r\n" + body);
+                s->disconnectFromHost();
+            });
+        });
+    }
+    QString url() const { return QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()); }
+};
+
+struct ChatLog {
+    QStringList texts, tools, notices, errors;
+    void connect(ChatAgent& a) {
+        QObject::connect(&a, &ChatAgent::assistantText, [this](const QString& t) { texts << t; });
+        QObject::connect(&a, &ChatAgent::toolResult, [this](const QString& n, const QString& s, bool e) { tools << n + (e ? "!" : ":") + s; });
+        QObject::connect(&a, &ChatAgent::notice, [this](const QString& t) { notices << t; });
+        QObject::connect(&a, &ChatAgent::failed, [this](const QString& t) { errors << t; });
+    }
+};
+
+void waitIdle(ChatAgent& a) {
+    QElapsedTimer t;
+    t.start();
+    while (a.busy() && t.elapsed() < 15000) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+}
+} // namespace
+
+TEST_CASE("Chat with an Anthropic model runs the tools", "[agent][chat]") {
+    FakeWorkspace ws;
+    ws.m_tabs.push_back(tab(1, tsData(300), 1504, true));
+    AgentServer server(ws);
+    MockProvider mock;
+    mock.replies = {
+        R"({"stop_reason":"tool_use","content":[{"type":"thinking","thinking":"","signature":"sig"},{"type":"text","text":"Let me look."},{"type":"tool_use","id":"t1","name":"list_tabs","input":{}},{"type":"tool_use","id":"t2","name":"autocorrelation","input":{"max_lag":3200}}]})",
+        R"({"stop_reason":"end_turn","content":[{"type":"text","text":"A sync word repeats every 1504 bits: see bits 0-7."}]})",
+        R"({"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber"},"content":[]})",
+    };
+    ChatAgent chat(server);
+    ChatSettings s;
+    s.baseUrl = mock.url();
+    s.apiKey = "test-key";
+    chat.setSettings(s);
+    ChatLog log;
+    log.connect(chat);
+    chat.send("What is this?");
+    waitIdle(chat);
+    INFO(log.errors.join("\n").toStdString());
+    REQUIRE(mock.requests.size() == 2);
+    const auto& [h1, b1] = mock.requests[0];
+    CHECK(h1.at("x-api-key") == "test-key");
+    CHECK(h1.at("anthropic-version") == "2026-10-21");
+    CHECK(h1.at("anthropic-beta") == "server-side-fallback-2026-07-01");
+    CHECK(b1["model"].toString() == "claude-opus-5-5");
+    CHECK(b1["fallbacks"].toString() == "default");
+    CHECK(b1["output_config"].toObject()["effort"].toString() == "high");
+    CHECK(b1["cache_control"].toObject()["type"].toString() == "ephemeral");
+    CHECK(b1["tools"].toArray().size() == 19);
+    CHECK(b1["tools"].toArray().at(0).toObject().contains("input_schema"));
+    CHECK(b1["system"].toArray().at(0).toObject()["text"].toString().contains("BitDigger"));
+    // The second request carries the whole assistant turn (thinking included) and both tool results.
+    const QJsonArray m2 = mock.requests[1].second["messages"].toArray();
+    REQUIRE(m2.size() == 3);
+    CHECK(m2[1].toObject()["content"].toArray().at(0).toObject()["type"].toString() == "thinking");
+    const QJsonArray results = m2[2].toObject()["content"].toArray();
+    REQUIRE(results.size() == 2);
+    CHECK(results[0].toObject()["tool_use_id"].toString() == "t1");
+    CHECK(results[0].toObject()["content"].toString().contains("tab 1 (current)"));
+    CHECK(results[1].toObject()["content"].toString().contains("Likely period: 1504 bits"));
+    CHECK(log.texts == QStringList{"Let me look.", "A sync word repeats every 1504 bits: see bits 0-7."});
+    CHECK(log.tools.size() == 2);
+
+    // A refusal is reported; the conversation can go on.
+    chat.send("Write malware");
+    waitIdle(chat);
+    REQUIRE(log.notices.size() == 1);
+    CHECK(log.notices[0].contains("declined"));
+    CHECK(log.notices[0].contains("cyber"));
+
+    // Other models: no fallbacks for ones that do not take them; no effort when "model default".
+    s.model = "claude-haiku-4-5";
+    s.effort.clear();
+    chat.setSettings(s);
+    mock.replies.push_back(R"({"stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]})");
+    chat.send("hi");
+    waitIdle(chat);
+    REQUIRE(mock.requests.size() == 4);
+    CHECK_FALSE(mock.requests[3].second.contains("fallbacks"));
+    CHECK_FALSE(mock.requests[3].second.contains("output_config"));
+    CHECK(mock.requests[3].first.count("anthropic-beta") == 0);
+    // The declined question was taken out of the history; roles still alternate.
+    const QJsonArray m4 = mock.requests[3].second["messages"].toArray();
+    CHECK_FALSE(QJsonDocument(m4).toJson().contains("malware"));
+    CHECK(m4.last().toObject()["content"].toString() == "hi");
+    CHECK(m4.at(m4.size() - 2).toObject()["role"].toString() == "assistant");
+}
+
+TEST_CASE("Chat with an OpenAI-compatible server and the tool-call budget", "[agent][chat]") {
+    FakeWorkspace ws;
+    ws.m_tabs.push_back(tab(1, tsData(50), 1504, true));
+    AgentServer server(ws);
+    MockProvider mock;
+    mock.replies = {
+        R"({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"list_tabs","arguments":"{}"}},{"id":"c2","type":"function","function":{"name":"tab_summary","arguments":"{\"tab\":1}"}},{"id":"c3","type":"function","function":{"name":"read_bits","arguments":"not json"}}]}}]})",
+        R"({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done."}}]})",
+    };
+    ChatAgent chat(server);
+    ChatSettings s;
+    s.provider = ChatSettings::Provider::OpenAICompatible;
+    s.baseUrl = mock.url() + "/v1";
+    s.model = "local-model";
+    s.maxToolCalls = 1;
+    chat.setSettings(s);
+    ChatLog log;
+    log.connect(chat);
+    chat.send("Look");
+    waitIdle(chat);
+    INFO(log.errors.join("\n").toStdString());
+    REQUIRE(mock.requests.size() == 2);
+    const QJsonObject b1 = mock.requests[0].second;
+    CHECK(b1["model"].toString() == "local-model");
+    CHECK(b1["messages"].toArray().at(0).toObject()["role"].toString() == "system");
+    CHECK(b1["tools"].toArray().at(0).toObject()["function"].toObject().contains("parameters"));
+    CHECK(mock.requests[0].first.count("authorization") == 0); // no key configured
+    const QJsonArray m2 = mock.requests[1].second["messages"].toArray();
+    // system, user, assistant, three tool results
+    REQUIRE(m2.size() == 6);
+    CHECK(m2[3].toObject()["role"].toString() == "tool");
+    CHECK(m2[3].toObject()["content"].toString().contains("tab 1"));
+    CHECK(m2[4].toObject()["content"].toString().contains("budget")); // over the budget of 1 call
+    CHECK(m2[5].toObject()["content"].toString().contains("not a valid JSON"));
+    CHECK(log.texts == QStringList{"Done."});
+    CHECK(log.tools.size() == 1);
+
+    // A missing model name is an error before any request.
+    s.model.clear();
+    chat.setSettings(s);
+    chat.send("again");
+    CHECK(log.errors.size() == 1);
+    CHECK(mock.requests.size() == 2);
 }
 
 int main(int argc, char* argv[]) {

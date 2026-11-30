@@ -14,6 +14,8 @@
 #include "gui/SelectionPanel.h"
 #include "gui/MathInput.h"
 #include "gui/AgentPanel.h"
+#include "gui/ChatPanel.h"
+#include <QTextBrowser>
 #include "python/PythonEngine.h"
 #include "agent/AgentTools.h"
 #include "gui/IndexBase.h"
@@ -3263,4 +3265,30 @@ TEST_CASE("AI agent actions change the view, open tabs and wait for approval", "
     CHECK_FALSE(r.isError);
     CHECK(ws.tabs().front().current);
     QSettings().setValue("agents/permCreate", 1);
+}
+
+TEST_CASE("AI chat panel: bit links select data", "[gui][agent][chat]") {
+    CHECK(ChatPanel::linkify("sync at bit 1504 and bits 8-15, bits 3 to 5") ==
+          "sync at [bit 1504](bd://bits/1504/1504) and [bits 8-15](bd://bits/8/15), [bits 3 to 5](bd://bits/3/5)");
+    CHECK(ChatPanel::linkify("`bit 7` stays code, bit 9 does not") == "`bit 7` stays code, [bit 9](bd://bits/9/9) does not");
+    CHECK(ChatPanel::linkify("bits 9-3 backwards") == "bits 9-3 backwards");
+
+    qputenv("BITDIGGER_PLUGIN_PATH", BITDIGGER_TEST_PLUGIN_DIR);
+    QTemporaryDir dir;
+    QFile f(dir.filePath("a.bin"));
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(QByteArray(1000, 'x'));
+    f.close();
+    MainWindow w;
+    w.resize(1200, 700);
+    w.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&w));
+    REQUIRE(w.openFile(f.fileName()));
+    auto* chat = w.findChild<ChatPanel*>();
+    REQUIRE(chat);
+    auto* browser = chat->findChild<QTextBrowser*>("chatTranscript");
+    REQUIRE(browser);
+    emit browser->anchorClicked(QUrl("bd://bits/80/95"));
+    CHECK(w.view()->selectionStart() == 80);
+    CHECK(w.view()->selectionEnd() == 96);
 }

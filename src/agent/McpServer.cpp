@@ -16,8 +16,9 @@ constexpr int kInvalidRequest = -32600;
 constexpr int kMethodNotFound = -32601;
 } // namespace
 
-McpServer::McpServer(QString serverName, Send send, CallHandler onCall, CancelHandler onCancel)
-    : m_name(std::move(serverName)), m_send(std::move(send)), m_onCall(std::move(onCall)), m_onCancel(std::move(onCancel)) {}
+McpServer::McpServer(QString serverName, Send send, CallHandler onCall, CancelHandler onCancel, ToolList tools)
+    : m_name(std::move(serverName)), m_send(std::move(send)), m_onCall(std::move(onCall)), m_onCancel(std::move(onCancel)),
+      m_tools(std::move(tools)) {}
 
 const QStringList& McpServer::protocolVersions() {
     static const QStringList versions{QStringLiteral("2025-11-25"), QStringLiteral("2025-06-18"),
@@ -91,7 +92,7 @@ void McpServer::handleMessage(const QJsonObject& msg) {
         return;
     }
     if (method == QLatin1String("tools/list")) {
-        m_send({{"jsonrpc", "2.0"}, {"id", id}, {"result", QJsonObject{{"tools", toolDefinitions()}}}});
+        m_send({{"jsonrpc", "2.0"}, {"id", id}, {"result", QJsonObject{{"tools", m_tools ? m_tools() : toolDefinitions()}}}});
         return;
     }
     if (method == QLatin1String("tools/call")) {

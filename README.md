@@ -410,6 +410,38 @@ cancels disappears. Tabs an agent opens say so in their origin, and their recipe
 `bitdigger-mcp` talks MCP over stdin/stdout and forwards tool calls to the running BitDigger over a local socket
 that only your user account can open. Only one BitDigger window serves agents at a time.
 
+**Over HTTP.** For clients that connect by URL, tick *Also serve MCP over HTTP* in the panel (port 8765 by
+default). It listens on this computer only unless you tick *Allow other computers*, and every request needs the
+access token shown there (*New Token* replaces it), e.g.
+`claude mcp add --transport http bitdigger http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"`.
+Requests from web pages of other sites are refused. Clients that only connect to public HTTPS servers (such as
+ChatGPT) need the endpoint published through a tunnel or reverse proxy you trust.
+
+**Without the window (headless).** `bitdigger-mcp --headless` serves the same tools on its own, for scripts, servers
+and batch work: the agent opens files with `open_file` (only inside `--root`, the current folder by default) or you
+name them on the command line, and tabs live in memory. Nobody is there to ask, so the command line decides:
+`--policy stats|limited[:BITS]|full`, `--no-reports`, `--allow none|view|view,create` (Python tools need the window),
+`--plugins DIR`. With `--http PORT` it serves HTTP on 127.0.0.1 instead of stdio (token from `BITDIGGER_MCP_TOKEN`,
+or printed at start). `bitdigger-mcp --help` lists everything.
+
+### AI Chat
+
+**View → AI Chat** talks with a model inside BitDigger, using the same tools, data policy, permissions and
+activity log as MCP clients — no other program needed.
+
+- **Anthropic (Claude):** an API key (or `ANTHROPIC_API_KEY`); `claude-opus-5-5` by default, with an effort setting.
+  Requests ask for an automatic fallback model when a safety classifier declines (`fallbacks: "default"`), and use
+  prompt caching, since every turn resends the tools and the conversation.
+- **OpenAI-compatible:** OpenAI, or a local server such as Ollama (`http://localhost:11434/v1`) or LM Studio
+  (`http://localhost:1234/v1`), with the model name it serves. Agent quality depends on the model: small local
+  models handle a few tool calls, larger ones longer investigations.
+
+The panel says where your questions and tool results go. Each question may use up to *Tool calls per question*
+tools (40 by default); then the assistant sums up and you can ask it to continue. **Stop** ends a request and its
+tool calls; **New Chat** forgets the conversation. "bit N" and "bits A-B" in answers are links: click one to
+select those bits. The API key is kept for the session unless you tick *Remember* (stored unencrypted in
+BitDigger's settings).
+
 ## Building
 
 Requirements: CMake 3.21+, Ninja, a C++20 compiler (GCC 13+, Clang 17+ or MSVC 2022) and Qt 6.4 or newer.
@@ -536,8 +568,8 @@ src/python      Embedded Python (pybind11) module and its runtime loader: consol
 scripts         Python tool scripts (examples)
 src/tools       Built-in tools
 src/gui         Qt Widgets UI: BitView (virtualized view), main window, panels, dialogs
-src/agent       AI agent tools and the MCP server (Qt Core / Network)
-src/mcp_bridge  bitdigger-mcp: the stdio MCP server AI clients start
+src/agent       AI agent tools, MCP over local socket and HTTP, the chat agent (Qt Core / Network)
+src/mcp_bridge  bitdigger-mcp: the stdio MCP server AI clients start, and headless mode
 plugins/example Example external plugin (Bit Statistics)
 src/app    Executable entry point
 tests      Catch2 unit tests and offscreen GUI tests

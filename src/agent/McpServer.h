@@ -5,6 +5,7 @@
 // tools/list, tools/call and cancellation. What a tools/call does is up to the owner (run it here, or forward
 // it to the running application).
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QString>
@@ -20,7 +21,8 @@ public:
     using CallHandler = std::function<void(const QJsonObject& request)>;
     using CancelHandler = std::function<void(const QJsonValue& requestId)>;
 
-    McpServer(QString serverName, Send send, CallHandler onCall, CancelHandler onCancel = {});
+    using ToolList = std::function<QJsonArray()>;
+    McpServer(QString serverName, Send send, CallHandler onCall, CancelHandler onCancel = {}, ToolList tools = {});
 
     /// One line (one JSON-RPC message) from the client.
     void handleLine(const QByteArray& line);
@@ -38,6 +40,7 @@ private:
     Send m_send;
     CallHandler m_onCall;
     CancelHandler m_onCancel;
+    ToolList m_tools;
 };
 
 /// The local socket name the application listens on (per user). BITDIGGER_MCP_SOCKET overrides it.

@@ -2,6 +2,7 @@
 #include "gui/AgentPanel.h"
 
 #include "agent/AgentServer.h"
+#include "agent/McpHttpServer.h"
 #include "gui/MathInput.h"
 
 #include <QApplication>
@@ -16,6 +17,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSettings>
@@ -101,16 +103,60 @@ AgentPanel::AgentPanel(agent::AgentServer* server, QWidget* parent) : QWidget(pa
     m_setup = new QPlainTextEdit(setupBox);
     m_setup->setReadOnly(true);
     m_setup->setLineWrapMode(QPlainTextEdit::NoWrap);
-    const QString path = bridgePath();
-    const QString quoted = path.contains(QLatin1Char(' ')) ? QStringLiteral("\"%1\"").arg(path) : path;
-    QString json = path;
-    json.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
-    m_setup->setPlainText(tr("# Claude Code\nclaude mcp add bitdigger -- %1\n\n"
-                             "# Codex CLI\ncodex mcp add bitdigger -- %1\n\n"
-                             "# Gemini CLI\ngemini mcp add bitdigger %1\n\n"
-                             "# JSON config (Claude Desktop, Cursor, LM Studio and others)\n"
-                             "{\"mcpServers\": {\"bitdigger\": {\"command\": \"%2\"}}}\n")
-                              .arg(quoted, json));
+    // HTTP endpoint for clients that connect by URL.
+    m_httpEnable = new QCheckBox(tr("Also serve MCP over HTTP on port"), setupBox);
+    m_httpEnable->setObjectName("agentHttp");
+    m_httpEnable->setToolTip(tr("For clients that connect by URL instead of starting bitdigger-mcp. Every request needs the "
+                                "access token below."));
+    m_httpEnable->setChecked(s.value("agents/http", false).toBool());
+    m_httpPort = new ExprSpinBox(setupBox);
+    m_httpPort->setObjectName("agentHttpPort");
+    m_httpPort->setRange(0, 65535);
+    m_httpPort->setSpecialValueText(tr("any free"));
+    m_httpPort->setValue(s.value("agents/httpPort", 8765).toInt());
+    m_httpRemote = new QCheckBox(tr("Allow other computers"), setupBox);
+    m_httpRemote->setObjectName("agentHttpRemote");
+    m_httpRemote->setToolTip(tr("Listen on every network interface, not only this computer. Anyone on the network with the "
+                                "token can then read your data within the policy: use it only on networks you trust."));
+    m_httpRemote->setChecked(s.value("agents/httpRemote", false).toBool());
+    QString token = s.value("agents/httpToken").toString();
+    if (token.size() < 16) {
+        token = agent::McpHttpServer::newToken();
+        s.setValue("agents/httpToken", token);
+    }
+    m_httpToken = new QLineEdit(token, setupBox);
+    m_httpToken->setObjectName("agentHttpToken");
+    m_httpToken->setReadOnly(true);
+    m_httpToken->setEchoMode(QLineEdit::PasswordEchoOnEdit);
+    auto* newToken = new QPushButton(tr("New Token"), setupBox);
+    newToken->setToolTip(tr("Replace the token: clients configured with the old one stop working"));
+    auto* httpRow = new QHBoxLayout;
+    httpRow->addWidget(m_httpEnable);
+    httpRow->addWidget(m_httpPort);
+    httpRow->addWidget(m_httpRemote);
+    httpRow->addStretch();
+    auto* tokenRow = new QHBoxLayout;
+    tokenRow->addWidget(new QLabel(tr("Token:"), setupBox));
+    tokenRow->addWidget(m_httpToken, 1);
+    tokenRow->addWidget(newToken);
+    connect(newToken, &QPushButton::clicked, this, [this] {
+        m_httpToken->setText(agent::McpHttpServer::newToken());
+        QSettings().setValue("agents/httpToken", m_httpToken->text());
+        restartHttp();
+    });
+    connect(m_httpEnable, &QCheckBox::toggled, this, [this](bool on) {
+        QSettings().setValue("agents/http", on);
+        restartHttp();
+    });
+    connect(m_httpRemote, &QCheckBox::toggled, this, [this](bool on) {
+        QSettings().setValue("agents/httpRemote", on);
+        restartHttp();
+    });
+    connect(m_httpPort, &QSpinBox::editingFinished, this, [this] {
+        QSettings().setValue("agents/httpPort", m_httpPort->value());
+        restartHttp();
+    });
+    updateSetupText();
     m_setup->setMaximumHeight(130);
     auto* copy = new QPushButton(tr("Copy"), setupBox);
     connect(copy, &QPushButton::clicked, this, [this] { QApplication::clipboard()->setText(m_setup->toPlainText()); });
@@ -120,6 +166,8 @@ AgentPanel::AgentPanel(agent::AgentServer* server, QWidget* parent) : QWidget(pa
     setupLayout->addWidget(hint);
     setupLayout->addWidget(m_setup);
     setupLayout->addWidget(copy, 0, Qt::AlignRight);
+    setupLayout->addLayout(httpRow);
+    setupLayout->addLayout(tokenRow);
 
     m_log = new QTreeWidget(this);
     m_log->setObjectName("agentLog");
@@ -262,6 +310,7 @@ void AgentPanel::setEnabledAccess(bool on) {
         m_server->stop();
     }
     QSettings().setValue("agents/enabled", on);
+    if (on) restartHttp();
     updateStatus();
     emit accessChanged(on);
 }
@@ -275,6 +324,8 @@ void AgentPanel::updateStatus() {
     }
     QString s = m_server->clientCount() == 0 ? tr("On, waiting for an AI client.")
                                              : tr("On, %n client(s) connected.", nullptr, m_server->clientCount());
+    if (m_server->http()->isListening()) s += tr(" HTTP: %1").arg(m_server->http()->url());
+    else if (!m_httpError.isEmpty()) s += tr(" HTTP failed: %1").arg(m_httpError);
     if (m_server->runningCalls() > 0) s += tr(" Working on %n call(s); editing waits until they finish.", nullptr, m_server->runningCalls());
     if (!QFileInfo::exists(bridgePath())) s += tr("\nbitdigger-mcp was not found next to BitDigger.");
     m_status->setText(s);
@@ -337,6 +388,42 @@ void AgentPanel::showPending() {
     m_always->setText(tr("Always Allow: %1").arg(QLatin1String(agent::actionKindName(p.kind))));
     m_approvalBox->show();
     m_allow->setFocus();
+}
+
+void AgentPanel::restartHttp() {
+    m_httpError.clear();
+    m_server->http()->stop();
+    if (m_server->isListening() && m_httpEnable->isChecked()) {
+        QString error;
+        if (!m_server->http()->start(static_cast<quint16>(m_httpPort->value()), m_httpRemote->isChecked(), m_httpToken->text(), &error))
+            m_httpError = error;
+    }
+    updateSetupText();
+    updateStatus();
+}
+
+void AgentPanel::updateSetupText() {
+    const QString path = bridgePath();
+    const QString quoted = path.contains(QLatin1Char(' ')) ? QStringLiteral("\"%1\"").arg(path) : path;
+    QString json = path;
+    json.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    QString text = tr("# Claude Code\nclaude mcp add bitdigger -- %1\n\n"
+                      "# Codex CLI\ncodex mcp add bitdigger -- %1\n\n"
+                      "# Gemini CLI\ngemini mcp add bitdigger %1\n\n"
+                      "# JSON config (Claude Desktop, Cursor, LM Studio and others)\n"
+                      "{\"mcpServers\": {\"bitdigger\": {\"command\": \"%2\"}}}\n")
+                       .arg(quoted, json);
+    if (m_server->http()->isListening()) {
+        const QString url = QStringLiteral("http://127.0.0.1:%1/mcp").arg(m_server->http()->port());
+        const QString token = m_httpToken->text();
+        text += tr("\n# Over HTTP (URL and token)\n"
+                   "claude mcp add --transport http bitdigger %1 --header \"Authorization: Bearer %2\"\n"
+                   "{\"mcpServers\": {\"bitdigger\": {\"type\": \"http\", \"url\": \"%1\", "
+                   "\"headers\": {\"Authorization\": \"Bearer %2\"}}}}\n")
+                    .arg(url, token);
+        if (m_httpRemote->isChecked()) text += tr("# From other computers use this computer's address instead of 127.0.0.1.\n");
+    }
+    m_setup->setPlainText(text);
 }
 
 } // namespace bd
