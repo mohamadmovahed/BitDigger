@@ -971,6 +971,48 @@ TEST_CASE("Framing plugin: sync word align, frame period, HDLC", "[gui][plugins]
         hexpected += bytesToBits(row);
     }
     CHECK(hframes == hexpected);
+    // Byte stuffing (asynchronous HDLC / PPP): 0x7D escapes 0x7E, 0x7D and control bytes (XOR 0x20).
+    std::vector<std::uint8_t> ppp{0x55, 0xAA, 0x13}; // junk before the first flag
+    std::vector<std::vector<std::uint8_t>> pppGood;
+    auto pppFrame = [&](std::vector<std::uint8_t> payload, bool corrupt) {
+        const std::uint16_t c = crc16(payload);
+        payload.push_back(std::uint8_t(c));
+        payload.push_back(std::uint8_t(c >> 8));
+        if (corrupt) payload[1] ^= 0x01;
+        ppp.push_back(0x7E);
+        for (std::uint8_t b : payload) {
+            if (b == 0x7E || b == 0x7D || b < 0x20) {
+                ppp.push_back(0x7D);
+                ppp.push_back(static_cast<std::uint8_t>(b ^ 0x20));
+            } else {
+                ppp.push_back(b);
+            }
+        }
+    };
+    pppGood.push_back({0xFF, 0x03, 0xC0, 0x21, 0x01, 0x7E, 0x00, 0x7D, 0x05, 0x06}); // LCP-like, needs escapes
+    pppGood.push_back({0xFF, 0x03, 0x00, 0x21, 0x45, 0x00, 0x00, 0x14, 0x7E, 0x7E, 0x7D});
+    pppFrame(pppGood[0], false);
+    pppFrame({0x01, 0x02, 0x03, 0x04, 0x05}, true); // wrong FCS
+    ppp.insert(ppp.end(), {0x7E, 0xFF, 0x03, 0x11, 0x7D, 0x7E}); // aborted frame
+    pppFrame(pppGood[1], false);
+    ppp.push_back(0x7E);
+    ParamValues bp = hp;
+    bp.set("stuffing", 1);
+    const auto [bframes, breport] = runRegistryTool(*hdlc, *fromBits(bytesToBits(ppp)), bp);
+    INFO(breport);
+    CHECK(breport.find("Frames: 3 (2 with a correct FCS, 1 wrong)") != std::string::npos);
+    CHECK(breport.find("Aborted: 1") != std::string::npos);
+    std::string bexpected;
+    for (const auto& g : pppGood) {
+        auto row = g;
+        row.resize(11, 0);
+        bexpected += bytesToBits(row);
+    }
+    CHECK(bframes == bexpected);
+    // All frames, FCS kept: the wrong one appears too.
+    bp.set("keep", 1);
+    bp.set("strip", 0);
+    CHECK(runRegistryTool(*hdlc, *fromBits(bytesToBits(ppp)), bp).first.size() == 3 * 13 * 8);
 }
 
 namespace {

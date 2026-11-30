@@ -377,16 +377,21 @@ std::uint32_t crc32(const std::vector<std::uint8_t>& d) {
 class HdlcTool final : public ITool {
 public:
     ToolInfo info() const override {
-        return {"framing.hdlc", "HDLC / Bit-Stuffing Decode", "Framing",
-                "Finds HDLC flags (0111 1110), removes stuffed zero bits and checks the frame check sequence. "
-                "Frames open one per row, padded with zeros. Apply NRZ-I decoding (Differential tool) first if needed."};
+        return {"framing.hdlc", "HDLC / PPP Decode", "Framing",
+                "Finds HDLC flags (0x7E), undoes the transparency and checks the frame check sequence. Bit stuffing "
+                "(synchronous HDLC): the zero bit after five ones is removed. Byte stuffing (asynchronous HDLC, PPP): "
+                "0x7D escapes the next byte, which is XORed with 0x20; 0x7D 0x7E aborts the frame; bytes are read as "
+                "shown from the start of the input (use LSB First in the toolbar for bit-reversed bytes). Frames open "
+                "one per row, padded with zeros. Apply NRZ-I decoding (Differential tool) first if needed."};
     }
     std::vector<ParamDef> params() const override {
         return {
+            choice("stuffing", "Transparency",
+                   {"Bit stuffing (synchronous HDLC)", "Byte stuffing (asynchronous HDLC / PPP: 0x7D escape, XOR 0x20)"}),
             choice("fcs", "Frame check sequence", {"Auto (CRC-16 or CRC-32)", "CRC-16 (X.25 / PPP)", "CRC-32", "None"}),
             choice("keep", "Output", {"Frames with a correct FCS", "All frames"}),
             boolean("strip", "Remove the FCS from the output", true),
-            choice("order", "Bit order of octets", {"LSB first (standard HDLC)", "MSB first"}),
+            choice("order", "Bit order of octets (bit stuffing)", {"LSB first (standard HDLC)", "MSB first"}),
             integer("min", "Minimum frame length (bytes)", 4, 1, 65535, "Including the FCS."),
             integer("max_len", "Maximum frame length (bytes)", 4096, 2, 1'000'000),
             integer("max", "Maximum frames", 1'000'000, 1, 100'000'000),
@@ -415,30 +420,35 @@ public:
         BitPos frameStart = 0;
         unsigned ones = 0;
 
+        // A complete frame (between two flags, transparency undone): check its FCS and keep it.
+        auto addFrame = [&](BitPos pos, std::vector<std::uint8_t> bytes) {
+            if (bytes.size() < minBytes) return;
+            ++total;
+            Frame f{pos, std::move(bytes), -1};
+            if (fcsMode != 3) {
+                f.fcs = 0;
+                if ((fcsMode == 0 || fcsMode == 1) && f.bytes.size() >= 3 && crc16x25(f.bytes) == 0xF0B8) {
+                    f.fcs = 16;
+                } else if ((fcsMode == 0 || fcsMode == 2) && f.bytes.size() >= 5 && crc32(f.bytes) == 0xDEBB20E3u) {
+                    f.fcs = 32;
+                }
+                bad += f.fcs == 0;
+            }
+            if (keepAll || f.fcs != 0) {
+                frames.push_back(std::move(f));
+            }
+        };
         auto finishFrame = [&](BitPos pos) {
             if (inFrame && !bits.empty()) {
                 if (bits.size() % 8 != 0) {
                     ++unaligned;
-                } else if (bits.size() / 8 >= minBytes) {
-                    ++total;
-                    Frame f{frameStart, {}, -1};
-                    f.bytes.resize(bits.size() / 8);
+                } else {
+                    std::vector<std::uint8_t> bytes(bits.size() / 8);
                     for (std::size_t i = 0; i < bits.size(); ++i) {
                         const unsigned k = lsbFirst ? i % 8 : 7 - i % 8;
-                        f.bytes[i / 8] = static_cast<std::uint8_t>(f.bytes[i / 8] | (bits[i] << k));
+                        bytes[i / 8] = static_cast<std::uint8_t>(bytes[i / 8] | (bits[i] << k));
                     }
-                    if (fcsMode != 3) {
-                        f.fcs = 0;
-                        if ((fcsMode == 0 || fcsMode == 1) && f.bytes.size() >= 3 && crc16x25(f.bytes) == 0xF0B8) {
-                            f.fcs = 16;
-                        } else if ((fcsMode == 0 || fcsMode == 2) && f.bytes.size() >= 5 && crc32(f.bytes) == 0xDEBB20E3u) {
-                            f.fcs = 32;
-                        }
-                        bad += f.fcs == 0;
-                    }
-                    if (keepAll || f.fcs != 0) {
-                        frames.push_back(std::move(f));
-                    }
+                    addFrame(frameStart, std::move(bytes));
                 }
             }
             bits.clear();
@@ -446,7 +456,57 @@ public:
             frameStart = pos;
         };
 
-        BitReader reader(in.source, in.begin, in.end);
+        const bool byteStuffing = v.integer("stuffing") == 1;
+        std::uint64_t escapes = 0;
+        if (byteStuffing) {
+            // Asynchronous HDLC / PPP (RFC 1662): 0x7E flags, 0x7D + (byte XOR 0x20), 0x7D 0x7E = abort.
+            std::vector<std::uint8_t> bytes;
+            bool escaped = false;
+            BitPos startPos = in.begin;
+            const BitPos end = std::min(in.end, in.source.bitSize());
+            std::uint64_t counter = 0;
+            for (BitPos pos = in.begin; pos + 8 <= end && frames.size() < maxFrames; pos += 8) {
+                if (++counter == (1u << 17)) {
+                    control.advance(counter * 8);
+                    counter = 0;
+                    if (control.cancelled()) return;
+                }
+                const auto c = static_cast<std::uint8_t>(readBits(in.source, pos, 8));
+                if (c == 0x7E) {
+                    ++flags;
+                    if (escaped) { // 0x7D 0x7E: abort
+                        ++aborts;
+                        bytes.clear();
+                    } else if (inFrame && !bytes.empty()) {
+                        addFrame(startPos, std::move(bytes));
+                    }
+                    bytes.clear();
+                    escaped = false;
+                    inFrame = true;
+                    startPos = pos + 8;
+                    continue;
+                }
+                if (!inFrame) continue;
+                if (escaped) {
+                    bytes.push_back(static_cast<std::uint8_t>(c ^ 0x20));
+                    escaped = false;
+                } else if (c == 0x7D) {
+                    escaped = true;
+                    ++escapes;
+                    continue;
+                } else {
+                    bytes.push_back(c);
+                }
+                if (bytes.size() > maxBytes) {
+                    ++tooLong;
+                    inFrame = false; // wait for the next flag
+                    bytes.clear();
+                }
+            }
+            control.advance(counter * 8);
+        }
+
+        BitReader reader(in.source, byteStuffing ? in.end : in.begin, in.end);
         std::uint64_t counter = 0;
         while (!reader.atEnd() && frames.size() < maxFrames) {
             if (++counter == (1u << 20)) {
@@ -504,14 +564,15 @@ public:
             }
         }
         out.rowBits = rowBytes * 8;
-        out.outputName = "HDLC frames";
+        out.outputName = byteStuffing ? "HDLC / PPP frames (byte stuffing)" : "HDLC frames";
 
         std::ostringstream r;
         r << "Flags: " << flags << ". Frames: " << total;
         if (fcsMode != 3) {
             r << " (" << total - bad << " with a correct FCS, " << bad << " wrong)";
         }
-        r << ".\nAborted: " << aborts << ", not a whole number of bytes: " << unaligned << ", too long: " << tooLong
+        if (byteStuffing) r << ".\nEscaped bytes (0x7D): " << escapes;
+        r << ".\nAborted: " << aborts << (byteStuffing ? "" : ", not a whole number of bytes: " + std::to_string(unaligned)) << ", too long: " << tooLong
           << ".\nOutput: " << frames.size() << " frame" << (frames.size() == 1 ? "" : "s") << ", rows of " << rowBytes
           << " bytes.\n\n";
         for (std::size_t i = 0; i < frames.size() && i < 20; ++i) {

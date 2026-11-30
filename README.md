@@ -254,8 +254,10 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   length, or up to the next sync word (zero-padded). The report shows the spacing histogram.
 - **Frame Period Finder** (Tools → Framing): autocorrelation over a sample of the data finds the frame length
   from bits that repeat (sync words, headers, counters) and sets the row width to it.
-- **HDLC / Bit-Stuffing Decode** (Tools → Framing): finds 0111 1110 flags, removes stuffed zeros, handles aborts,
-  checks the FCS (CRC-16 X.25/PPP or CRC-32) and opens the frames one per row.
+- **HDLC / PPP Decode** (Tools → Framing): finds 0x7E flags and undoes the transparency — **bit stuffing**
+  (synchronous HDLC: the zero after five ones is removed) or **byte stuffing** (asynchronous HDLC / PPP:
+  0x7D escapes the next byte, which is XORed with 0x20) — handles aborts, checks the FCS (CRC-16 X.25 / PPP or
+  CRC-32) and opens the frames one per row.
 - **Column Statistics** (Frames → Column Statistics, Ctrl+Shift+T): how often every bit position in the rows is 1
   and how often it changes between rows, as a colour strip under the ruler: constant bits (grey), counters
   (green), random / scrambled bits (red), other varying bits (amber). A table lists the detected fields
