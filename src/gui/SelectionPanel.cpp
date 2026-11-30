@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/IndexBase.h"
+#include "gui/MathInput.h"
 #include "gui/SelectionPanel.h"
 
 #include "core/FrameSort.h"
@@ -101,8 +102,8 @@ SelectionPanel::Range SelectionPanel::makeRange(QGroupBox* box, const QString& l
     auto edit = [box](const QString& tip) {
         auto* e = new QLineEdit(box);
         e->setToolTip(tip);
-        e->setPlaceholderText(QObject::tr("number or 0x hex"));
-        return e;
+        e->setPlaceholderText(QObject::tr("number, 0x hex or e.g. 188*8"));
+        return enableMath(e);
     };
     r.start = edit(tr("First index. Changing it moves the range and keeps its length."));
     r.end = edit(tr("Last index, included. Changing it changes the length."));

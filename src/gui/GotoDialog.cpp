@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/IndexBase.h"
+#include "gui/MathInput.h"
 #include "gui/GotoDialog.h"
 
 #include "core/Offsets.h"
@@ -17,7 +18,8 @@ namespace bd {
 GotoDialog::GotoDialog(std::uint64_t totalBits, QWidget* parent) : QDialog(parent), m_totalBits(totalBits) {
     setWindowTitle(tr("Go to Offset"));
     m_edit = new QLineEdit(this);
-    m_edit->setPlaceholderText(tr("e.g. 1024, 0x400, 0x400.3"));
+    m_edit->setPlaceholderText(tr("e.g. 1024, 0x400, 0x400.3, 188*16"));
+    enableMath(m_edit);
     m_unit = new QComboBox(this);
     m_unit->addItem(tr("Byte offset"));
     m_unit->addItem(tr("Bit offset"));

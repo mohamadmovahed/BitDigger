@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/VoicePanel.h"
+#include "gui/MathInput.h"
 
 #include "gui/Theme.h"
 
@@ -308,18 +309,18 @@ VoicePanel::VoicePanel(QWidget* parent) : QWidget(parent), m_player(std::make_un
     m_encoding = new QComboBox(this);
     m_encoding->setObjectName("encoding");
     m_encoding->addItems({tr("Signed PCM"), tr("Unsigned PCM"), tr("A-law (G.711)"), tr("µ-law (G.711)")});
-    m_bits = new QSpinBox(this);
+    m_bits = new ExprSpinBox(this);
     m_bits->setObjectName("bits");
     m_bits->setRange(1, 32);
     m_bits->setSuffix(tr(" bits"));
-    m_slot = new QSpinBox(this);
+    m_slot = new ExprSpinBox(this);
     m_slot->setObjectName("slot");
     m_slot->setRange(0, 64);
     m_slot->setSpecialValueText(tr("same as sample"));
     m_slot->setSuffix(tr(" bits"));
     m_slot->setToolTip(tr("Bits each sample takes in the data, when it is wider than the sample (for example 12-bit "
                           "samples in 16-bit words). The sample is the first bits of the slot; the rest is skipped."));
-    m_channels = new QSpinBox(this);
+    m_channels = new ExprSpinBox(this);
     m_channels->setObjectName("channels");
     m_channels->setRange(1, 8);
     m_channels->setToolTip(tr("Interleaved channels: one sample of each channel in turn"));

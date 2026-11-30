@@ -19,7 +19,8 @@ std::string formatDecimal(std::uint64_t value, int minDigits = 0);
 enum class OffsetUnit { Byte, Bit };
 
 /// Parses a user-entered offset. Accepts decimal ("1234"), hex ("0x4D2", "4D2h"), and for byte units an
-/// optional bit part ("0x4D2.5" = byte 0x4D2, bit 5). Returns the position in bits.
+/// optional bit part ("0x4D2.5" = byte 0x4D2, bit 5). Simple arithmetic works too ("188*8", "(0x100+4)*2").
+/// Returns the position in bits.
 std::optional<BitPos> parseOffset(std::string_view text, OffsetUnit unit);
 
 } // namespace bd

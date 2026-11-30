@@ -1,6 +1,7 @@
 qt_add_library(bitdigger_gui STATIC
     BitView.h BitView.cpp
     MainWindow.h MainWindow.cpp MainWindowEdit.cpp MainWindowDvb.cpp MainWindowAutocorr.cpp MainWindowInsert.cpp MainWindowLengths.cpp
+    MathInput.h MathInput.cpp
     GotoDialog.h GotoDialog.cpp
     InspectorPanel.h InspectorPanel.cpp
     BookmarkPanel.h BookmarkPanel.cpp

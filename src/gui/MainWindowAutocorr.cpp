@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Autocorrelation of the selection or the whole data (Tools > Framing).
 #include "gui/MainWindow.h"
+#include "gui/MathInput.h"
 
 #include "core/Autocorrelation.h"
 #include "gui/AutocorrelationWindow.h"
@@ -41,7 +42,7 @@ void MainWindow::autocorrelationTool() {
     scope->addItem(tr("Selection (%L1 bits)").arg(selectedBits));
     scope->setCurrentIndex(hasSelection ? 1 : 0);
     scope->setEnabled(hasSelection);
-    auto* lag = new QSpinBox(&d);
+    auto* lag = new ExprSpinBox(&d);
     lag->setObjectName("maxLag");
     lag->setRange(1, 1 << 24);
     lag->setGroupSeparatorShown(true);

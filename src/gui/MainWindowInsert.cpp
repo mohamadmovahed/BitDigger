@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Insert the data of another tab into this one: rows or columns at one place, interleaved rows, every N rows.
 #include "gui/MainWindow.h"
+#include "gui/MathInput.h"
 
 #include "core/ExtractRows.h"
 #include "gui/BitView.h"
@@ -76,10 +77,10 @@ void MainWindow::insertTab() {
     side->setObjectName("side");
     side->addItems({tr("Before"), tr("After")});
     side->setCurrentIndex(QSettings().value("insert/after", true).toBool() ? 1 : 0);
-    auto* position = new QSpinBox(&d);
+    auto* position = new ExprSpinBox(&d);
     position->setObjectName("position");
     position->setGroupSeparatorShown(true);
-    auto* every = new QSpinBox(&d);
+    auto* every = new ExprSpinBox(&d);
     every->setObjectName("every");
     every->setRange(1, 1 << 30);
     every->setValue(QSettings().value("insert/every", 1).toInt());

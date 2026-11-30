@@ -12,6 +12,7 @@
 #include "gui/TemplatePanel.h"
 #include "gui/SelectRangeDialog.h"
 #include "gui/SelectionPanel.h"
+#include "gui/MathInput.h"
 #include "gui/IndexBase.h"
 #include "gui/Report.h"
 #include "gui/ComparePane.h"
@@ -1926,6 +1927,11 @@ TEST_CASE("Selection panel: four tools with linked start, end and length", "[gui
     typeInto(field("streamStart"), "10");
     CHECK(field("streamEnd")->text() == "109");
     CHECK(view.selection().end == 110);
+    // Arithmetic is evaluated and the result shown.
+    typeInto(field("streamLength"), "(8+2)*5");
+    CHECK(field("streamLength")->text() == "50");
+    CHECK(field("streamEnd")->text() == "59");
+    CHECK(view.selection().end == 60);
 
     // Rows: start 5, height 3 -> rows 5..7.
     view.setSelectTool(BitView::SelectTool::Rows);
@@ -3008,4 +3014,51 @@ TEST_CASE("Self-synchronizing descrambler takes taps and needs no seed", "[gui][
     ParamValues a = s;
     a.set("type", 0);
     CHECK_FALSE(scrambler->validate(a, ToolInput{*source, 0, source->bitSize(), RowGeometry{source->bitSize(), 8, 0}, {}}).empty());
+}
+
+TEST_CASE("Spin boxes and number edits take arithmetic", "[gui][expression]") {
+    ExprSpinBox spin;
+    spin.setRange(1, 100000);
+    spin.setValue(8);
+    spin.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&spin));
+    auto type = [&](const QString& text) {
+        spin.setFocus();
+        spin.selectAll();
+        QTest::keyClicks(&spin, text);
+        QTest::keyClick(&spin, Qt::Key_Return);
+    };
+    type("8*10");
+    CHECK(spin.value() == 80);
+    CHECK(spin.text() == "80");
+    type("(8+10)*2");
+    CHECK(spin.value() == 36);
+    CHECK(spin.text() == "36");
+    type("1504/8");
+    CHECK(spin.value() == 188);
+    type("8-10"); // out of range: the box goes back to its last good value (the "8" typed before the "-")
+    CHECK(spin.value() == 8);
+    CHECK(spin.text() == "8");
+
+    ExprDoubleSpinBox real;
+    real.setRange(0, 1000);
+    real.setDecimals(2);
+    real.show();
+    real.setFocus();
+    real.selectAll();
+    QTest::keyClicks(&real, "1.5*4");
+    QTest::keyClick(&real, Qt::Key_Return);
+    CHECK(real.value() == 6.0);
+
+    QLineEdit edit;
+    enableMath(&edit);
+    edit.show();
+    edit.setFocus();
+    QTest::keyClicks(&edit, "0x100+0x10");
+    QTest::keyClick(&edit, Qt::Key_Return);
+    CHECK(edit.text() == "0x110");
+    edit.selectAll();
+    QTest::keyClicks(&edit, "2^10");
+    QTest::keyClick(&edit, Qt::Key_Return);
+    CHECK(edit.text() == "1024");
 }

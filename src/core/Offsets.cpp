@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/Offsets.h"
 
+#include "core/Expression.h"
+
 #include <cctype>
 #include <charconv>
 #include <limits>
@@ -25,7 +27,18 @@ std::string_view trim(std::string_view s) {
     return s;
 }
 
+std::optional<std::uint64_t> parsePlainNumber(std::string_view s);
+
+/// A number, or simple arithmetic such as "8*188" or "(0x100+4)*8".
 std::optional<std::uint64_t> parseNumber(std::string_view s) {
+    if (auto v = parsePlainNumber(s)) return v;
+    if (!isExpression(s)) return std::nullopt;
+    const auto v = evaluateInteger(s);
+    if (!v || *v < 0) return std::nullopt;
+    return static_cast<std::uint64_t>(*v);
+}
+
+std::optional<std::uint64_t> parsePlainNumber(std::string_view s) {
     s = trim(s);
     int base = 10;
     if (s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {

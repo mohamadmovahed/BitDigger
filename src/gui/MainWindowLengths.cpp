@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Packet lengths from a field of each row, and clearing them.
 #include "gui/MainWindow.h"
+#include "gui/MathInput.h"
 
 #include "gui/BitView.h"
 #include "gui/IndexBase.h"
@@ -52,7 +53,7 @@ void MainWindow::lengthsFromField() {
     from->addItems({tr("The start of the row (e.g. IPv4 total length)"), tr("The start of the field"),
                     tr("The end of the field (e.g. the bytes after a length field)")});
     from->setCurrentIndex(settings.value("lengths/from", 0).toInt());
-    auto* add = new QSpinBox(&d);
+    auto* add = new ExprSpinBox(&d);
     add->setObjectName("add");
     add->setRange(-65536, 65536);
     add->setSuffix(tr(" bytes"));

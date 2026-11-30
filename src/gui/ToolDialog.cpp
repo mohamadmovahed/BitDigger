@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/ToolDialog.h"
+#include "gui/MathInput.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -63,7 +64,7 @@ ToolDialog::ToolDialog(const ITool& tool, const ToolInput& input, BitPos selecti
         QWidget* editor = nullptr;
         switch (p.type) {
         case ParamDef::Type::Integer: {
-            auto* spin = new QSpinBox(this);
+            auto* spin = new ExprSpinBox(this);
             spin->setRange(static_cast<int>(std::max<std::int64_t>(p.min, INT32_MIN)),
                            static_cast<int>(std::min<std::int64_t>(p.max, INT32_MAX)));
             spin->setValue(settings.value(key, static_cast<qlonglong>(p.defaultValue)).toInt());

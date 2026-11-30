@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/IndexBase.h"
+#include "gui/MathInput.h"
 #include "gui/FieldPanel.h"
 
 #include "core/BitSource.h"
@@ -33,7 +34,7 @@ class BitsDelegate : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
     QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem&, const QModelIndex& index) const override {
-        auto* spin = new QSpinBox(parent);
+        auto* spin = new ExprSpinBox(parent);
         spin->setRange(index.column() == LengthColumn ? 1 : indexBase(), 1 << 20);
         return spin;
     }

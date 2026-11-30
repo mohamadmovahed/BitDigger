@@ -309,6 +309,11 @@ the Qt and Microsoft C++ runtimes. They are attached to each
 - **Columns** (toolbar): the number of bits in each row (the frame width); next to it, what that is in the
   current format and the total number of rows.
 - Go to offset (`Ctrl+G`): decimal, hex (`0x400`, `400h`) and byte.bit (`0x400.3`).
+- **Arithmetic in number boxes**: the Columns box and every other number spin box, the selection panel,
+  Select Range, Go to and the float-search limits take simple math such as `8*10`, `(8+10)*2`, `188*8 - 0x10`,
+  `2^10` or `1 << 12`. Supported: `+ - * / %`, parentheses, `^` or `**` (power), `<< >>`, decimal, `0x` hex,
+  `0b` binary and `h`-suffix hex. Press Enter (or leave the box) and the result replaces the expression and is used;
+  division is whole-number (`7/2` = 3) except in real-number boxes. A result out of range is not applied.
 - **Copy** (`Ctrl+C`, toolbar button with a dropdown, right-click menu): as shown, binary, hex bytes, C array,
   Base64, the cursor offset, or the view as an image.
 - **Hand tool** (`H`, toolbar): drag to move the view like a map, with a short glide on release. `V` returns to

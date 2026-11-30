@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/SelectRangeDialog.h"
+#include "gui/MathInput.h"
 
 #include "core/Offsets.h"
 
@@ -21,8 +22,8 @@ namespace bd {
 namespace {
 QLineEdit* numberEdit(QWidget* parent, std::uint64_t value) {
     auto* e = new QLineEdit(QString::number(value), parent);
-    e->setPlaceholderText(QObject::tr("number, or 0x hex"));
-    return e;
+    e->setPlaceholderText(QObject::tr("number, 0x hex or e.g. 188*8"));
+    return enableMath(e);
 }
 
 std::optional<std::uint64_t> number(const QLineEdit* e) {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/SearchDialogs.h"
+#include "gui/MathInput.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -58,7 +59,7 @@ QComboBox* bitOrderCombo(QWidget* parent, bool lsb) {
 }
 
 QSpinBox* maxHitsSpin(QWidget* parent, int value) {
-    auto* s = new QSpinBox(parent);
+    auto* s = new ExprSpinBox(parent);
     s->setRange(1000, 100'000'000);
     s->setSingleStep(1'000'000);
     s->setGroupSeparatorShown(true);
@@ -114,7 +115,7 @@ StringFinderDialog::StringFinderDialog(const SearchScope& scope, const BcdOption
     m_asciiBox = new QGroupBox(tr("ASCII text"), this);
     m_asciiBox->setCheckable(true);
     m_asciiBox->setChecked(s.value("ascii", true).toBool());
-    m_minAscii = new QSpinBox(this);
+    m_minAscii = new ExprSpinBox(this);
     m_minAscii->setRange(1, 10000);
     m_minAscii->setValue(s.value("minAscii", 4).toInt());
     m_minAscii->setSuffix(tr(" characters"));
@@ -131,7 +132,7 @@ StringFinderDialog::StringFinderDialog(const SearchScope& scope, const BcdOption
     m_bcdBox = new QGroupBox(tr("BCD digits"), this);
     m_bcdBox->setCheckable(true);
     m_bcdBox->setChecked(s.value("bcd", false).toBool());
-    m_minBcd = new QSpinBox(this);
+    m_minBcd = new ExprSpinBox(this);
     m_minBcd->setRange(1, 10000);
     m_minBcd->setValue(s.value("minBcd", 6).toInt());
     m_minBcd->setSuffix(tr(" digits"));
@@ -278,7 +279,7 @@ PatternSearchDialog::PatternSearchDialog(const SearchScope& scope, const BcdOpti
     bf->addRow(m_tbcd);
 
     m_alignment = alignmentCombo(this, s.value("alignment", static_cast<int>(Alignment::AnyBit)).toInt());
-    m_maxErrors = new QSpinBox(this);
+    m_maxErrors = new ExprSpinBox(this);
     m_maxErrors->setRange(0, 64);
     m_maxErrors->setValue(s.value("maxErrors", 0).toInt());
     m_maxErrors->setSpecialValueText(tr("0 (exact)"));
@@ -431,6 +432,7 @@ FloatSearchDialog::FloatSearchDialog(const SearchScope& scope, QWidget* parent) 
     auto number = [this](const QString& text, const QString& tip) {
         auto* e = new QLineEdit(text, this);
         e->setToolTip(tip);
+        enableMath(e, MathKind::Real);
         connect(e, &QLineEdit::textChanged, this, &FloatSearchDialog::validate);
         return e;
     };
@@ -441,7 +443,7 @@ FloatSearchDialog::FloatSearchDialog(const SearchScope& scope, QWidget* parent) 
     m_zero = new QCheckBox(tr("Zero counts as a valid number"), this);
     m_zero->setChecked(s.value("zero", false).toBool());
     m_zero->setToolTip(tr("Off by default: runs of zero bytes would be found everywhere"));
-    m_count = new QSpinBox(this);
+    m_count = new ExprSpinBox(this);
     m_count->setRange(1, 65535);
     m_count->setValue(s.value("count", 4).toInt());
     m_count->setToolTip(tr("How many valid numbers must follow each other to make a result"));
@@ -491,9 +493,9 @@ FloatSearchDialog::FloatSearchDialog(const SearchScope& scope, QWidget* parent) 
 
 void FloatSearchDialog::validate() {
     bool a = false, b = false, c = false;
-    const double lo = m_min->text().trimmed().toDouble(&a);
-    const double hi = m_max->text().trimmed().toDouble(&b);
-    const double abs = m_minAbs->text().trimmed().toDouble(&c);
+    const double lo = [&] { const auto v = evaluateRealText(m_min->text()); a = v.has_value(); return v.value_or(0); }();
+    const double hi = [&] { const auto v = evaluateRealText(m_max->text()); b = v.has_value(); return v.value_or(0); }();
+    const double abs = [&] { const auto v = evaluateRealText(m_minAbs->text()); c = v.has_value(); return v.value_or(0); }();
     QString error;
     if (!a || !b || !c) error = tr("Enter numbers, e.g. -1000, 0.5 or 1e6.");
     else if (lo > hi) error = tr("The smallest value is larger than the largest.");
@@ -508,9 +510,9 @@ FloatSearchOptions FloatSearchDialog::options() const {
     o.float64 = m_format->currentIndex() != 1;
     o.bigEndian = m_order->currentIndex() != 2;
     o.littleEndian = m_order->currentIndex() != 1;
-    o.minValue = m_min->text().trimmed().toDouble();
-    o.maxValue = m_max->text().trimmed().toDouble();
-    o.minAbs = m_minAbs->text().trimmed().toDouble();
+    o.minValue = evaluateRealText(m_min->text()).value_or(0);
+    o.maxValue = evaluateRealText(m_max->text()).value_or(0);
+    o.minAbs = evaluateRealText(m_minAbs->text()).value_or(0);
     o.allowZero = m_zero->isChecked();
     o.minCount = static_cast<unsigned>(m_count->value());
     o.start = static_cast<FloatSearchOptions::Start>(m_start->currentIndex());

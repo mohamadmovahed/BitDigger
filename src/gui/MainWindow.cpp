@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/MainWindow.h"
+#include "gui/MathInput.h"
 
 #include "core/Export.h"
 #include "core/ExtractRows.h"
@@ -626,11 +627,11 @@ void MainWindow::createToolBar() {
 
     tb->addSeparator();
     tb->addWidget(new QLabel(tr(" Columns: "), tb));
-    m_rowSpin = new QSpinBox(tb);
+    m_rowSpin = new ExprSpinBox(tb);
     m_rowSpin->setRange(1, kMaxRowBits);
     m_rowSpin->setSuffix(tr(" bits"));
     m_rowSpin->setToolTip(tr("Columns: the number of bits in each row (frame width) — any value. "
-                             "Ctrl+[ / Ctrl+] to adjust."));
+                             "Ctrl+[ / Ctrl+] to adjust. Arithmetic works, e.g. 188*8 or (8+10)*2."));
     m_rowSpin->setKeyboardTracking(false);
     tb->addWidget(m_rowSpin);
     m_rowUnitsLabel = new QLabel(tb);
@@ -639,7 +640,7 @@ void MainWindow::createToolBar() {
     connect(m_rowSpin, &QSpinBox::valueChanged, this, &MainWindow::onRowBitsChanged);
 
     tb->addSeparator();
-    m_groupSpin = new QSpinBox(tb);
+    m_groupSpin = new ExprSpinBox(tb);
     m_groupSpin->setRange(0, kMaxRowBits);
     m_groupSpin->setSpecialValueText(tr("none"));
     m_groupSpin->setSuffix(tr(" bits"));
@@ -649,7 +650,7 @@ void MainWindow::createToolBar() {
     connect(m_groupSpin, &QSpinBox::valueChanged, this, &MainWindow::onGroupBitsChanged);
 
     // Image format controls
-    m_pixelBitsSpin = new QSpinBox(tb);
+    m_pixelBitsSpin = new ExprSpinBox(tb);
     m_pixelBitsSpin->setRange(1, static_cast<int>(kMaxPixelBits));
     m_pixelBitsSpin->setSuffix(tr(" bits"));
     m_pixelBitsSpin->setToolTip(tr("Bits per pixel. With N > 1 the gray level is proportional to the N-bit value "
@@ -660,7 +661,7 @@ void MainWindow::createToolBar() {
         syncSpinBoxes();
     });
 
-    m_pixelSizeSpin = new QSpinBox(tb);
+    m_pixelSizeSpin = new ExprSpinBox(tb);
     m_pixelSizeSpin->setRange(1, 64);
     m_pixelSizeSpin->setSuffix(tr(" px"));
     m_pixelSizeSpin->setToolTip(tr("Size of one pixel on screen (Ctrl+wheel or Ctrl+= / Ctrl+- to zoom)"));
@@ -708,7 +709,7 @@ void MainWindow::createToolBar() {
 
     tb->addSeparator();
     tb->addWidget(new QLabel(tr(" Shift: "), tb));
-    m_shiftSpin = new QSpinBox(tb);
+    m_shiftSpin = new ExprSpinBox(tb);
     m_shiftSpin->setRange(0, 63);
     m_shiftSpin->setSuffix(tr(" bits"));
     m_shiftSpin->setToolTip(tr("Skip the first N bits so rows start at a different bit (frame alignment)"));
@@ -2246,7 +2247,7 @@ bool MainWindow::chooseOtherTab(const QString& title, const QString& okText, con
             indexes.push_back(i);
         }
     }
-    auto* offset = new QSpinBox(&dialog);
+    auto* offset = new ExprSpinBox(&dialog);
     offset->setRange(0, INT_MAX);
     offset->setGroupSeparatorShown(true);
     offset->setToolTip(tr("The other tab is read from after this many bits, so the first bit of this tab meets bit "
@@ -2725,7 +2726,7 @@ void MainWindow::filterRows() {
     auto* equal = new QRadioButton(tr("Keep rows where these bits equal the pattern"), &dialog);
     auto* differ = new QRadioButton(tr("Keep rows where they differ from the pattern"), &dialog);
     (settings.value("filterRows/differ", false).toBool() ? differ : equal)->setChecked(true);
-    auto* errors = new QSpinBox(&dialog);
+    auto* errors = new ExprSpinBox(&dialog);
     errors->setObjectName("allowedErrors");
     errors->setRange(0, static_cast<int>(std::max<std::uint64_t>(width, 1)));
     errors->setValue(std::min(settings.value("filterRows/errors", 0).toInt(), static_cast<int>(width)));
@@ -2758,12 +2759,12 @@ void MainWindow::filterRows() {
                             QStringLiteral("≥"), tr("between")});
         lengthOp->setCurrentIndex(settings.value("filterRows/lengthOp", 0).toInt());
         const int maxBytes = static_cast<int>(std::min<std::uint64_t>((g.rowBits + 7) / 8, 1u << 30));
-        lengthA = new QSpinBox(&dialog);
+        lengthA = new ExprSpinBox(&dialog);
         lengthA->setObjectName("lengthA");
         lengthA->setRange(0, maxBytes);
         lengthA->setSuffix(tr(" bytes"));
         lengthA->setValue(static_cast<int>(lengths->at(g.rowOf(m_view->cursor())) / 8)); // the cursor row's packet
-        lengthB = new QSpinBox(&dialog);
+        lengthB = new ExprSpinBox(&dialog);
         lengthB->setObjectName("lengthB");
         lengthB->setRange(0, maxBytes);
         lengthB->setSuffix(tr(" bytes"));
