@@ -2,6 +2,8 @@
 #include "core/Analysis.h"
 #include "core/FrameFinder.h"
 #include "core/Randomness.h"
+#include "core/Compressed.h"
+#include "core/Timestamps.h"
 #include <catch2/catch_approx.hpp>
 #include "core/BitWriter.h"
 
@@ -450,4 +452,163 @@ TEST_CASE("Randomness tests: random passes, an LFSR and text fail", "[analysis][
     const auto plain = randomnessTests(ascii, 0, ascii.bitSize(), c);
     CHECK(plain.failed() >= 3);
     CHECK(plain.verdict().rfind("not random", 0) == 0);
+}
+
+namespace {
+std::vector<std::uint8_t> fromHex(const char* hex) {
+    std::vector<std::uint8_t> out;
+    for (const char* c = hex; c[0] && c[1]; c += 2) out.push_back(static_cast<std::uint8_t>(std::stoi(std::string(c, 2), nullptr, 16)));
+    return out;
+}
+std::vector<std::uint8_t> sampleText() {
+    std::string t;
+    for (int i = 0; i < 40; ++i) t += "BitDigger finds compressed data. ";
+    std::vector<std::uint8_t> v(t.begin(), t.end());
+    for (int i = 0; i < 256; ++i) v.push_back(static_cast<std::uint8_t>(i));
+    return v;
+}
+// Made with Python's zlib, gzip and zipfile modules.
+const char* kZlib9 =
+    "78DA73CA2C71C94C4F4F2D5248CBCC4B295648CECF2D284A2D2E4E4D5148492C49D453701A5530AA6054C1A88291AD808191"
+    "899985958D9D83938B9B87978F5F4050485844544C5C42524A5A46564E5E4151495945554D5D43534B5B47574FDFC0D0C8D8"
+    "C4D4CCDCC2D2CADAC6D6CEDEC1D1C9D9C5D5CDDDC3D3CBDBC7D7CF3F2030283824342C3C22322A3A26362E3E213129392535"
+    "2D3D23332B3B27372FBFA0B0A8B8A4B4ACBCA2B2AABAA6B6AEBEA1B1A9B9A5B5ADBDA3B3ABBBA7B7AF7FC2C44993A74C9D36"
+    "7DC6CC59B3E7CC9D377FC1C2458B972C5DB67CC5CA55ABD7AC5DB77EC3C64D9BB76CDDB67DC7CE5DBBF7ECDDB7FFC0C14387"
+    "8F1C3D76FCC4C953A7CF9C3D77FEC2C54B97AF5CBD76FDC6CD5BB7EFDCBD77FFC1C3478F9F3C7DF6FCC5CB57AFDFBC7DF7FE"
+    "C3C74F9FBF7CFDF6FDC7CF5FBFFFFCFDF71F006C055FEF";
+const char* kZlibStored = "7801011100EEFF73746F72656420626C6F636B20686572653BE90681";
+const char* kZlibFixed = "78014BCBAC484D51C8284D4BCB4DCC5348CE4F492DD65148C3145404003F200EF4";
+const char* kGzip =
+    "1F8B08080000000002FF6E6F7465732E7478740073CA2C71C94C4F4F2D5248CBCC4B295648CECF2D284A2D2E4E4D5148492C"
+    "49D453701A5530AA6054C1A88291AD808191899985958D9D83938B9B87978F5F4050485844544C5C42524A5A46564E5E4151"
+    "495945554D5D43534B5B47574FDFC0D0C8D8C4D4CCDCC2D2CADAC6D6CEDEC1D1C9D9C5D5CDDDC3D3CBDBC7D7CF3F20302838"
+    "24342C3C22322A3A26362E3E2131293925352D3D23332B3B27372FBFA0B0A8B8A4B4ACBCA2B2AABAA6B6AEBEA1B1A9B9A5B5"
+    "ADBDA3B3ABBBA7B7AF7FC2C44993A74C9D367DC6CC59B3E7CC9D377FC1C2458B972C5DB67CC5CA55ABD7AC5DB77EC3C64D9B"
+    "B76CDDB67DC7CE5DBBF7ECDDB7FFC0C143878F1C3D76FCC4C953A7CF9C3D77FEC2C54B97AF5CBD76FDC6CD5BB7EFDCBD77FF"
+    "C1C3478F9F3C7DF6FCC5CB57AFDFBC7DF7FEC3C74F9FBF7CFDF6FDC7CF5FBFFFFCFDF71F00818C2FBB28060000";
+const char* kZip =
+    "504B030414000000080000002158818C2FBB3D0100002806000005000000612E74787473CA2C71C94C4F4F2D5248CBCC4B29"
+    "5648CECF2D284A2D2E4E4D5148492C49D453701A5530AA6054C1A88291AD808191899985958D9D83938B9B87978F5F405048"
+    "5844544C5C42524A5A46564E5E4151495945554D5D43534B5B47574FDFC0D0C8D8C4D4CCDCC2D2CADAC6D6CEDEC1D1C9D9C5"
+    "D5CDDDC3D3CBDBC7D7CF3F2030283824342C3C22322A3A26362E3E2131293925352D3D23332B3B27372FBFA0B0A8B8A4B4AC"
+    "BCA2B2AABAA6B6AEBEA1B1A9B9A5B5ADBDA3B3ABBBA7B7AF7FC2C44993A74C9D367DC6CC59B3E7CC9D377FC1C2458B972C5D"
+    "B67CC5CA55ABD7AC5DB77EC3C64D9BB76CDDB67DC7CE5DBBF7ECDDB7FFC0C143878F1C3D76FCC4C953A7CF9C3D77FEC2C54B"
+    "97AF5CBD76FDC6CD5BB7EFDCBD77FFC1C3478F9F3C7DF6FCC5CB57AFDFBC7DF7FEC3C74F9FBF7CFDF6FDC7CF5FBFFFFCFDF7"
+    "1F00504B03041400000000000000215868C8E9260C0000000C00000005000000622E62696E706C61696E2073746F72656450"
+    "4B0102140314000000080000002158818C2FBB3D01000028060000050000000000000000000000800100000000612E747874"
+    "504B010214031400000000000000215868C8E9260C0000000C000000050000000000000000000000800160010000622E6269"
+    "6E504B05060000000002000200660000008F0100000000";
+} // namespace
+
+TEST_CASE("Inflate and the compressed data finder", "[analysis][compressed]") {
+    const auto text = sampleText();
+    for (const char* hex : {kZlib9, kZlibFixed, kZlibStored}) {
+        const auto z = fromHex(hex);
+        std::size_t used = 0;
+        std::string err;
+        const auto out = inflateRaw(z.data() + 2, z.size() - 2, &used, 1 << 20, &err);
+        INFO(err);
+        REQUIRE(out);
+        CHECK(used == z.size() - 6);
+        CHECK(adler32(out->data(), out->size()) == ((std::uint32_t(z[z.size() - 4]) << 24) | (z[z.size() - 3] << 16) | (z[z.size() - 2] << 8) | z[z.size() - 1]));
+    }
+    CHECK(*inflateRaw(fromHex(kZlib9).data() + 2, fromHex(kZlib9).size() - 2, nullptr) == text);
+    CHECK(crc32(reinterpret_cast<const std::uint8_t*>("123456789"), 9) == 0xCBF43926u);
+    CHECK(adler32(reinterpret_cast<const std::uint8_t*>("Wikipedia"), 9) == 0x11E60398u);
+
+    // Everything embedded in random bytes.
+    std::mt19937 rng(8);
+    std::vector<std::uint8_t> blob;
+    auto noise = [&](int n) {
+        for (int i = 0; i < n; ++i) blob.push_back(static_cast<std::uint8_t>(rng()));
+    };
+    noise(1000);
+    const std::size_t zlibAt = blob.size();
+    for (auto b : fromHex(kZlib9)) blob.push_back(b);
+    noise(777);
+    const std::size_t gzipAt = blob.size();
+    for (auto b : fromHex(kGzip)) blob.push_back(b);
+    noise(500);
+    const std::size_t zipAt = blob.size();
+    for (auto b : fromHex(kZip)) blob.push_back(b);
+    noise(300);
+    for (int b : {0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00}) blob.push_back(static_cast<std::uint8_t>(b));
+    noise(200000);
+    JobControl c;
+    const auto found = findCompressed(blob, c);
+    std::vector<const CompressedStream*> verified;
+    for (const auto& s : found)
+        if (s.verified) verified.push_back(&s);
+    REQUIRE(verified.size() == 4);
+    CHECK(verified[0]->byteOffset == zlibAt);
+    CHECK(verified[0]->format == "zlib");
+    CHECK(verified[0]->data == text);
+    CHECK(verified[1]->byteOffset == gzipAt);
+    CHECK(verified[1]->format == "gzip");
+    CHECK(verified[1]->detail == "name \"notes.txt\"");
+    CHECK(verified[1]->data == text);
+    CHECK(verified[2]->byteOffset == zipAt);
+    CHECK(verified[2]->detail == "\"a.txt\"");
+    CHECK(verified[2]->data == text);
+    CHECK(verified[3]->format == "ZIP entry (stored)");
+    CHECK(std::string(verified[3]->data.begin(), verified[3]->data.end()) == "plain stored");
+    CHECK(std::any_of(found.begin(), found.end(), [](const CompressedStream& s) { return s.format == "xz"; }));
+    // Random bytes alone: no verified stream.
+    std::vector<std::uint8_t> random(300000);
+    for (auto& b : random) b = static_cast<std::uint8_t>(rng());
+    const auto none = findCompressed(random, c);
+    CHECK(std::none_of(none.begin(), none.end(), [](const CompressedStream& s) { return s.verified; }));
+}
+
+TEST_CASE("Timestamps in columns and in a stream", "[analysis][timestamps]") {
+    CHECK(formatUtc(1714521600) == "2024-05-01 00:00:00 UTC");
+    CHECK(formatUtc(0) == "1970-01-01 00:00:00 UTC");
+    CHECK(formatUtc(951782400) == "2000-02-29 00:00:00 UTC");
+    CHECK(toUnixSeconds(TimeFormat::Ntp64BE, std::uint64_t{3923510400} << 32) == 1714521600.0);
+    CHECK(toUnixSeconds(TimeFormat::FileTime64LE, 133590528000000000ull) == 1714579200.0);
+
+    // 64-byte records: Unix seconds (big endian) at byte 8, FILETIME (little endian) at byte 20, random elsewhere.
+    std::mt19937 rng(12);
+    std::vector<std::uint8_t> bytes;
+    for (int r = 0; r < 300; ++r) {
+        std::vector<std::uint8_t> rec(64);
+        for (auto& b : rec) b = static_cast<std::uint8_t>(rng());
+        const std::uint32_t t = 1714521600 + 60 * static_cast<std::uint32_t>(r);
+        for (int k = 0; k < 4; ++k) rec[static_cast<std::size_t>(8 + k)] = static_cast<std::uint8_t>(t >> (24 - 8 * k));
+        const std::uint64_t ft = (std::uint64_t(t) + 11644473600ull) * 10000000ull;
+        for (int k = 0; k < 8; ++k) rec[static_cast<std::size_t>(20 + k)] = static_cast<std::uint8_t>(ft >> (8 * k));
+        bytes.insert(bytes.end(), rec.begin(), rec.end());
+    }
+    MemorySource src(bytes);
+    JobControl c;
+    const auto cols = findTimestampColumns(src, RowGeometry{src.bitSize(), 512, 0}, 0, 100000, 1995, 2040, c);
+    REQUIRE(cols.size() == 2);
+    CHECK(cols[0].offset == 64);
+    CHECK(cols[0].format == TimeFormat::Unix32BE);
+    CHECK(cols[0].typicalStep == 60);
+    CHECK(formatUtc(cols[0].first) == "2024-05-01 00:00:00 UTC");
+    CHECK(cols[1].offset == 160);
+    CHECK(cols[1].format == TimeFormat::FileTime64LE);
+    REQUIRE(cols[0].alsoAs.size() == 1);
+    CHECK(cols[0].alsoAs[0] == TimeFormat::Gps32BE);
+
+    // A stream: random bytes with little-endian Unix times every ~100 bytes for a stretch.
+    std::vector<std::uint8_t> stream(400000);
+    for (auto& b : stream) b = static_cast<std::uint8_t>(rng());
+    std::size_t at = 50000;
+    for (int k = 0; k < 12; ++k, at += 90 + rng() % 20) {
+        const std::uint32_t t = 1700000000 + 5 * static_cast<std::uint32_t>(k);
+        for (int i = 0; i < 4; ++i) stream[at + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(t >> (8 * i));
+    }
+    MemorySource s2(stream);
+    const auto runs = findTimestampRuns(s2, 0, s2.bitSize(), 2000, 2035, 6, c);
+    REQUIRE_FALSE(runs.empty());
+    CHECK(runs[0].format == TimeFormat::Unix32LE);
+    CHECK(runs[0].pos == 50000u * 8);
+    CHECK(runs[0].count >= 12);
+    // Random bytes alone: no chains of six.
+    std::vector<std::uint8_t> random(400000);
+    for (auto& b : random) b = static_cast<std::uint8_t>(rng());
+    MemorySource s3(random);
+    CHECK(findTimestampRuns(s3, 0, s3.bitSize(), 2000, 2035, 6, c).empty());
 }

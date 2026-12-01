@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "tools/BuiltinTools.h"
 
+#include "core/Compressed.h"
 #include "core/Randomness.h"
+#include "core/Timestamps.h"
 #include "core/Search.h"
 
 #include <algorithm>
@@ -483,10 +485,112 @@ public:
     }
 };
 
+// ---- compressed data --------------------------------------------------------------------------------
+
+class CompressedTool : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"analysis.compressed", "Find Compressed Data", "Analysis",
+                "Finds compressed streams at byte positions: zlib, gzip and ZIP entries are decompressed and their "
+                "checksum checked (so every hit is real); xz, zstd, bzip2, LZ4 and 7z are recognised by their headers. "
+                "Can open the decompressed data, one stream per row."};
+    }
+    std::vector<ParamDef> params() const override {
+        return {choice("output", "Output", {"Report only", "Decompressed streams, one per row"}, 1),
+                integer("max", "Streams at most", 200, 1, 100000)};
+    }
+    void run(const ToolInput& in, const ParamValues& p, ToolOutput& out, JobControl& control) const override {
+        std::vector<std::uint8_t> bytes;
+        for (BitPos pos = in.begin; pos + 8 <= in.end && bytes.size() < (std::size_t{512} << 20); pos += 8)
+            bytes.push_back(static_cast<std::uint8_t>(readBits(in.source, pos, 8)));
+        const bool keep = p.integer("output") == 1;
+        const auto found = findCompressed(bytes, control, static_cast<std::size_t>(p.integer("max", 200)), keep);
+        std::ostringstream r;
+        std::size_t verified = 0, width = 0;
+        for (const auto& s : found) {
+            if (s.verified) ++verified;
+            width = std::max(width, s.data.size());
+        }
+        r << found.size() << " compressed streams (" << verified << " decompressed and checked):\n";
+        for (const auto& s : found) {
+            r << "  byte " << (in.begin / 8 + s.byteOffset + in.indexBase) << ": " << s.format;
+            if (s.compressedBytes) r << ", " << s.compressedBytes << " bytes";
+            if (s.verified) r << " -> " << s.data.size() << " bytes decompressed, checksum ok";
+            else if (s.compressedBytes) r << ", decompressed but not checked";
+            else r << " (header only: not decompressed here)";
+            if (!s.detail.empty()) r << ", " << s.detail;
+            r << '\n';
+        }
+        if (in.begin % 8) r << "The input does not start at a byte boundary of the file: positions are counted from its first bit.\n";
+        out.report = r.str();
+        if (!keep || width == 0) return;
+        for (const auto& s : found) {
+            if (s.data.empty()) continue;
+            for (std::uint8_t b : s.data) out.bits.writeBits(b, 8);
+            for (std::size_t k = s.data.size(); k < width; ++k) out.bits.writeBits(0, 8);
+            out.rowLengths.push_back(8 * s.data.size());
+        }
+        out.rowBits = 8 * width;
+        out.outputName = "Decompressed";
+    }
+};
+
+// ---- timestamps -------------------------------------------------------------------------------------
+
+class TimestampsTool : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"analysis.timestamps", "Find Timestamps", "Analysis",
+                "Finds dates stored as numbers: Unix seconds / milliseconds / microseconds, NTP, GPS and Windows "
+                "FILETIME, big or little endian. In rows (frames, packets): byte-aligned columns whose values are dates "
+                "that rarely go backwards. In a plain stream: chains of increasing dates."};
+    }
+    std::vector<ParamDef> params() const override {
+        return {choice("mode", "Look", {"In the columns of the rows", "Anywhere in the data (chains of dates)"}),
+                integer("from", "Dates from the year", 1995, 1601, 2200), integer("to", "Dates up to the year", 2040, 1601, 2200),
+                integer("chain", "Stream: dates in a chain at least", 5, 3, 1000),
+                integer("sample", "Stream: bytes to search (KB)", 1024, 1, 65536)};
+    }
+    std::string validate(const ParamValues& p, const ToolInput&) const override {
+        return p.integer("from") <= p.integer("to") ? std::string() : std::string("The first year must not be after the last.");
+    }
+    void run(const ToolInput& in, const ParamValues& p, ToolOutput& out, JobControl& control) const override {
+        const int from = static_cast<int>(p.integer("from", 1995)), to = static_cast<int>(p.integer("to", 2040));
+        std::ostringstream r;
+        if (p.integer("mode") == 0) {
+            const RowGeometry& g = in.frames;
+            const std::uint64_t first = g.rowOf(in.begin);
+            const auto cols = findTimestampColumns(in.source, g, first, 100000, from, to, control);
+            r << "Timestamp columns in rows of " << g.rowBits << " bits (dates " << from << "-" << to << "):\n";
+            if (cols.empty()) r << "  none. (Rows must line up with the records; or try \"Anywhere in the data\".)\n";
+            for (const auto& c : cols) {
+                r << "  bits " << c.offset << "-" << (c.offset + timeFormatBits(c.format) - 1) << ": " << timeFormatName(c.format) << ", "
+                  << formatUtc(c.first) << " .. " << formatUtc(c.last) << ", " << c.rows << " rows, "
+                  << static_cast<int>(c.nondecreasing * 100 + 0.5) << " % never go back, typical step " << c.typicalStep << " s";
+                for (TimeFormat f : c.alsoAs) r << "; also reads as " << timeFormatName(f) << ": " << formatUtc(toUnixSeconds(f, 0) + c.first - toUnixSeconds(c.format, 0));
+                r << '\n';
+            }
+        } else {
+            const BitPos end = std::min<BitPos>(in.end, in.begin + static_cast<BitPos>(p.integer("sample", 1024)) * 8192);
+            const auto runs = findTimestampRuns(in.source, in.begin, end, from, to, static_cast<unsigned>(p.integer("chain", 5)), control);
+            r << "Chains of increasing dates (" << from << "-" << to << ") in " << (end - in.begin) / 8 << " bytes:\n";
+            if (runs.empty()) r << "  none.\n";
+            for (std::size_t i = 0; i < std::min<std::size_t>(runs.size(), 50); ++i) {
+                const auto& t = runs[i];
+                r << "  bit " << (t.pos + in.indexBase) << ": " << t.count << " x " << timeFormatName(t.format) << ", " << formatUtc(t.first)
+                  << " .. " << formatUtc(t.last) << ", usually " << t.typicalGapBytes << " bytes apart\n";
+            }
+        }
+        out.report = r.str();
+    }
+};
+
 } // namespace
 
 void registerBuiltinTools(ToolSink& sink) {
     sink.add(std::make_unique<RandomnessTool>());
+    sink.add(std::make_unique<CompressedTool>());
+    sink.add(std::make_unique<TimestampsTool>());
     sink.add(std::make_unique<DifferentialTool>());
     sink.add(std::make_unique<ManchesterTool>());
     sink.add(std::make_unique<ExtractFieldTool>());

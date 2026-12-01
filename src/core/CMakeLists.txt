@@ -31,6 +31,8 @@ add_library(bitdigger_core STATIC
     Expression.h Expression.cpp
     FrameFinder.h FrameFinder.cpp
     Randomness.h Randomness.cpp
+    Compressed.h Compressed.cpp
+    Timestamps.h Timestamps.cpp
     Template.h Template.cpp
 )
 target_include_directories(bitdigger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

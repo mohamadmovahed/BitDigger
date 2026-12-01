@@ -321,6 +321,13 @@ the Qt and Microsoft C++ runtimes. They are attached to each
     position reports, base stations, static and voyage data.
   - **Mode S / ADS-B** (Protocols): DF17/18 squitters and DF11 replies found at any bit by their CRC-24; call sign,
     altitude, CPR position (even + odd frame) and velocity.
+- **Find Compressed Data** (Tools → Analysis): zlib, gzip and ZIP entries (deflate or stored) are decompressed by
+  BitDigger's own decoder and their checksums checked, so every hit is real; xz, zstd, bzip2, LZ4 and 7z are
+  recognised by their headers. Opens the decompressed streams one per row.
+- **Find Timestamps** (Tools → Analysis): Unix seconds / milliseconds / microseconds, NTP, GPS and Windows
+  FILETIME, big or little endian, in a year range — byte-aligned columns of the rows whose values are dates that
+  rarely go back (with the typical step), or chains of increasing dates anywhere in the data. Readings one byte
+  off and the same bits in another format are recognised and not listed twice.
 - **Randomness Tests (NIST)** (Tools → Analysis): frequency, block frequency, runs, longest run, serial, approximate
   entropy, cumulative sums and linear complexity after NIST SP 800-22, with P-values and a verdict. Encrypted or
   well-compressed data passes; scrambled-but-structured data fails (an LFSR fails linear complexity).
