@@ -30,6 +30,7 @@ add_library(bitdigger_core STATIC
     PacketLengths.h PacketLengths.cpp
     Expression.h Expression.cpp
     FrameFinder.h FrameFinder.cpp
+    Randomness.h Randomness.cpp
     Template.h Template.cpp
 )
 target_include_directories(bitdigger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

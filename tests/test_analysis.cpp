@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/Analysis.h"
 #include "core/FrameFinder.h"
+#include "core/Randomness.h"
+#include <catch2/catch_approx.hpp>
 #include "core/BitWriter.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -389,4 +391,63 @@ TEST_CASE("Frame structure: period, start and sync word", "[analysis][frames]") 
     for (auto& b : noise) b = static_cast<std::uint8_t>(rng());
     MemorySource random(noise);
     CHECK(findFrameStructure(random, FrameFinderOptions{}, control).empty());
+}
+
+namespace {
+std::vector<std::uint8_t> bitsOf(const char* text) {
+    std::vector<std::uint8_t> v;
+    for (const char* c = text; *c; ++c) v.push_back(static_cast<std::uint8_t>(*c == '1'));
+    return v;
+}
+} // namespace
+
+TEST_CASE("NIST SP 800-22 tests match the worked examples", "[analysis][randomness]") {
+    using Catch::Approx;
+    CHECK(nist::monobit(bitsOf("1011010101")) == Approx(0.527089).epsilon(1e-5));
+    CHECK(nist::blockFrequency(bitsOf("0110011010"), 3) == Approx(0.801252).epsilon(1e-5));
+    CHECK(nist::runs(bitsOf("1001101011")) == Approx(0.147232).epsilon(1e-5));
+    CHECK(nist::cumulativeSums(bitsOf("1011010111"), true) == Approx(0.4116588).epsilon(1e-5));
+    CHECK(nist::approximateEntropy(bitsOf("0100110101"), 3) == Approx(0.261961).epsilon(1e-5));
+    const auto [p1, p2] = nist::serial(bitsOf("0011011101"), 3);
+    CHECK(p1 == Approx(0.808792).epsilon(1e-5));
+    CHECK(p2 == Approx(0.670320).epsilon(1e-5));
+    CHECK(nist::linearComplexityOf(bitsOf("1101011110001").data(), 13) == 4);
+    CHECK(nist::igamc(1, 1) == Approx(std::exp(-1.0)));
+}
+
+TEST_CASE("Randomness tests: random passes, an LFSR and text fail", "[analysis][randomness]") {
+    std::mt19937_64 rng(42);
+    std::vector<std::uint8_t> bytes(250000);
+    for (auto& b : bytes) b = static_cast<std::uint8_t>(rng());
+    MemorySource random(bytes);
+    JobControl c;
+    const auto good = randomnessTests(random, 0, random.bitSize(), c);
+    INFO(good.verdict());
+    CHECK(good.failed() <= 1);
+    CHECK(good.tests.size() == 9);
+
+    // A PRBS-15 passes the simple tests but its linear complexity is 15.
+    std::vector<std::uint8_t> prbs(250000);
+    std::uint16_t reg = 0x7FFF;
+    for (auto& b : prbs) {
+        std::uint8_t v = 0;
+        for (int k = 0; k < 8; ++k) {
+            const int bit = ((reg >> 14) ^ (reg >> 13)) & 1;
+            reg = static_cast<std::uint16_t>(((reg << 1) | bit) & 0x7FFF);
+            v = static_cast<std::uint8_t>((v << 1) | bit);
+        }
+        b = v;
+    }
+    MemorySource lfsr(prbs);
+    const auto bad = randomnessTests(lfsr, 0, lfsr.bitSize(), c);
+    const auto lc = std::find_if(bad.tests.begin(), bad.tests.end(), [](const RandomnessTest& t) { return t.name.rfind("Linear", 0) == 0; });
+    REQUIRE(lc != bad.tests.end());
+    CHECK_FALSE(lc->passed());
+
+    std::string text;
+    while (text.size() < 200000) text += "The quick brown fox jumps over the lazy dog. ";
+    MemorySource ascii(std::vector<std::uint8_t>(text.begin(), text.end()));
+    const auto plain = randomnessTests(ascii, 0, ascii.bitSize(), c);
+    CHECK(plain.failed() >= 3);
+    CHECK(plain.verdict().rfind("not random", 0) == 0);
 }

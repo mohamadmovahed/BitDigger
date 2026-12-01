@@ -308,6 +308,9 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   bit under the mouse pointer as it moves over the data.
 - **Columns** (toolbar): the number of bits in each row (the frame width); next to it, what that is in the
   current format and the total number of rows.
+- **Randomness Tests (NIST)** (Tools → Analysis): frequency, block frequency, runs, longest run, serial, approximate
+  entropy, cumulative sums and linear complexity after NIST SP 800-22, with P-values and a verdict. Encrypted or
+  well-compressed data passes; scrambled-but-structured data fails (an LFSR fails linear complexity).
 - **Find Frame Structure** (Tools → Framing, `Ctrl+Alt+F`): the frame length (autocorrelation, checked at its
   multiples), where frames start and the sync word (bits constant in every frame), verified against the data with a
   confidence. **Apply** sets the columns and shift and adds a `sync` field.

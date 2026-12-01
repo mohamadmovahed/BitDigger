@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "tools/BuiltinTools.h"
 
+#include "core/Randomness.h"
 #include "core/Search.h"
 
 #include <algorithm>
@@ -443,9 +444,49 @@ private:
     }
 };
 
+// ---- randomness tests -------------------------------------------------------------------------------
+
+class RandomnessTool : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"analysis.randomness", "Randomness Tests (NIST)", "Analysis",
+                "Statistical tests from NIST SP 800-22: frequency, block frequency, runs, longest run, serial, "
+                "approximate entropy, cumulative sums and linear complexity. Encrypted or well-compressed data passes; "
+                "scrambled-but-structured, biased or patterned data fails. A P-value below 0.01 fails a test."};
+    }
+    std::vector<ParamDef> params() const override {
+        return {integer("max", "Bits to test (Mbit)", 8, 1, 64, "Tests the first bits of the input, up to this many")};
+    }
+    void run(const ToolInput& in, const ParamValues& p, ToolOutput& out, JobControl& control) const override {
+        const std::uint64_t maxBits = static_cast<std::uint64_t>(p.integer("max", 8)) << 20;
+        const RandomnessReport rep = randomnessTests(in.source, in.begin, in.end - in.begin, control, maxBits);
+        std::ostringstream r;
+        r << "Randomness tests (NIST SP 800-22) on " << rep.bits << " bits";
+        if (rep.bits < in.end - in.begin) r << " (the first of " << (in.end - in.begin) << ")";
+        r << ":\n";
+        for (const RandomnessTest& t : rep.tests) {
+            r << "  " << t.name << ": ";
+            if (t.pValues.empty()) {
+                r << "not run (too few bits)\n";
+                continue;
+            }
+            r << "P = ";
+            for (std::size_t i = 0; i < t.pValues.size(); ++i) {
+                char buf[32];
+                std::snprintf(buf, sizeof buf, t.pValues[i] < 0.0001 ? "%.2e" : "%.4f", t.pValues[i]);
+                r << (i ? ", " : "") << buf;
+            }
+            r << (t.passed() ? "  pass" : "  FAIL") << "  (" << t.note << ")\n";
+        }
+        r << "Verdict: " << rep.verdict() << ".";
+        out.report = r.str();
+    }
+};
+
 } // namespace
 
 void registerBuiltinTools(ToolSink& sink) {
+    sink.add(std::make_unique<RandomnessTool>());
     sink.add(std::make_unique<DifferentialTool>());
     sink.add(std::make_unique<ManchesterTool>());
     sink.add(std::make_unique<ExtractFieldTool>());
