@@ -321,6 +321,17 @@ the Qt and Microsoft C++ runtimes. They are attached to each
     position reports, base stations, static and voyage data.
   - **Mode S / ADS-B** (Protocols): DF17/18 squitters and DF11 replies found at any bit by their CRC-24; call sign,
     altitude, CPR position (even + odd frame) and velocity.
+- **Position Reports** (Tools → Protocols): finds and decodes positions anywhere in the data —
+  NMEA 0183 (GGA, RMC, GLL, GNS, checksums checked), APRS, **MGRS** and **UTM** grid references, Plus Codes,
+  coordinates written as text (decimal degrees, degrees and decimal minutes, degrees-minutes-seconds), GPX, KML,
+  Cursor on Target, SBS-1 (BaseStation), u-blox UBX NAV-PVT / NAV-POSLLH (Fletcher checksum) and RTCM 3 reference
+  stations 1005 / 1006 (CRC-24Q, Earth-centred coordinates converted to latitude, longitude and height). Each
+  position is also given as MGRS; altitudes say what they are measured from. Save them as GPX, KML or CSV.
+  AIS and ADS-B have their own decoders (above).
+- **Find Coordinates (Binary)** (Tools → Analysis): in records of an unknown binary format, one per row, the byte
+  offsets of latitude / longitude pairs that are plausible and change smoothly — 32-bit integers in 1e-7 or 1e-6
+  degrees, Garmin semicircles, float or double, either byte order. When the same bits fit several scales, the most
+  common is shown first and the others are named.
 - **Find Compressed Data** (Tools → Analysis): zlib, gzip and ZIP entries (deflate or stored) are decompressed by
   BitDigger's own decoder and their checksums checked, so every hit is real; xz, zstd, bzip2, LZ4 and 7z are
   recognised by their headers. Opens the decompressed streams one per row.

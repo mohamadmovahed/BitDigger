@@ -2,11 +2,15 @@
 #include "tools/BuiltinTools.h"
 
 #include "core/Compressed.h"
+#include "core/Geo.h"
+#include "core/Positions.h"
 #include "core/Randomness.h"
 #include "core/Timestamps.h"
 #include "core/Search.h"
 
 #include <algorithm>
+#include <fstream>
+#include <map>
 #include <sstream>
 
 namespace bd {
@@ -585,12 +589,152 @@ public:
     }
 };
 
+// ---- position reports --------------------------------------------------------------------------------
+
+std::string fixedNumber(double v, int digits) {
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "%.*f", digits, v);
+    return buf;
+}
+
+std::string xmlEscape(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        if (c == '&') out += "&amp;";
+        else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else if (c == '"') out += "&quot;";
+        else out += c;
+    }
+    return out;
+}
+
+class PositionsTool : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"protocols.positions", "Position Reports", "Protocols",
+                "Finds and decodes position reports: NMEA 0183 (GGA, RMC, GLL, GNS; checksums checked), APRS, MGRS and "
+                "UTM grid references, Plus Codes, coordinates written as text (decimal degrees, degrees and minutes, "
+                "DMS), GPX, KML, Cursor on Target, SBS-1 (BaseStation), u-blox UBX NAV-PVT / NAV-POSLLH and RTCM 3 "
+                "reference stations (1005 / 1006). Shows every position also as MGRS, and can save them as GPX, KML "
+                "or CSV. (AIS and ADS-B have their own decoders.)"};
+    }
+    std::vector<ParamDef> params() const override {
+        ParamDef save;
+        save.id = "save";
+        save.label = "Save positions as (optional)";
+        save.type = ParamDef::Type::SaveFile;
+        save.choices = {"GPX (*.gpx);;KML (*.kml);;CSV (*.csv)"};
+        save.tooltip = "The format follows the file name: .gpx, .kml or .csv";
+        return {integer("list", "Positions to list in the report", 100, 0, 1000000), save};
+    }
+    void run(const ToolInput& in, const ParamValues& p, ToolOutput& out, JobControl& control) const override {
+        std::vector<std::uint8_t> bytes;
+        for (BitPos pos = in.begin; pos + 8 <= in.end && bytes.size() < (std::size_t{256} << 20); pos += 8)
+            bytes.push_back(static_cast<std::uint8_t>(readBits(in.source, pos, 8)));
+        const auto found = findPositionReports(bytes, control);
+        std::ostringstream r;
+        std::map<std::string, std::size_t> counts;
+        double minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+        for (const auto& x : found) {
+            ++counts[x.protocol];
+            minLat = std::min(minLat, x.lat);
+            maxLat = std::max(maxLat, x.lat);
+            minLon = std::min(minLon, x.lon);
+            maxLon = std::max(maxLon, x.lon);
+        }
+        r << found.size() << " position reports";
+        if (!found.empty())
+            r << " within " << geo::formatLatLon({minLat, minLon}) << " .. " << geo::formatLatLon({maxLat, maxLon});
+        r << ".\n";
+        for (const auto& [name, n] : counts) r << "  " << name << ": " << n << '\n';
+        const auto list = static_cast<std::size_t>(p.integer("list", 100));
+        for (std::size_t i = 0; i < std::min(list, found.size()); ++i) {
+            const auto& x = found[i];
+            r << "byte " << (in.begin / 8 + x.byteOffset + in.indexBase) << ": " << x.protocol << (x.checked ? " (checksum ok)" : "") << ": "
+              << geo::formatLatLon({x.lat, x.lon}, 6);
+            if (const auto mgrs = geo::toMgrs({x.lat, x.lon})) r << " = MGRS " << *mgrs;
+            if (x.altitude) r << ", altitude " << fixedNumber(*x.altitude, 1) << " m " << x.altitudeNote;
+            if (!x.time.empty()) r << ", " << x.time;
+            if (!x.detail.empty()) r << ", " << x.detail;
+            r << '\n';
+        }
+        if (found.size() > list) r << "... " << (found.size() - list) << " more\n";
+        const std::string path = p.text("save");
+        if (!path.empty() && !found.empty()) {
+            std::ofstream f(path, std::ios::binary);
+            std::string ext = path.size() > 4 ? path.substr(path.size() - 4) : "";
+            for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (ext == ".kml") {
+                f << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<kml xmlns=\"http://www.opengis.net/kml/2.2\"><Document>\n";
+                for (const auto& x : found)
+                    f << "<Placemark><name>" << xmlEscape(x.protocol) << "</name><description>" << xmlEscape(x.time + " " + x.detail)
+                      << "</description><Point><coordinates>" << fixedNumber(x.lon, 7) << ',' << fixedNumber(x.lat, 7)
+                      << (x.altitude ? "," + fixedNumber(*x.altitude, 2) : std::string()) << "</coordinates></Point></Placemark>\n";
+                f << "</Document></kml>\n";
+            } else if (ext == ".csv") {
+                f << "byte,protocol,latitude,longitude,altitude_m,mgrs,time,detail,checked\n";
+                for (const auto& x : found) {
+                    auto quote = [](std::string v) {
+                        std::string q = "\"";
+                        for (char c : v) q += c == '"' ? std::string("\"\"") : std::string(1, c);
+                        return q + "\"";
+                    };
+                    f << x.byteOffset << ',' << quote(x.protocol) << ',' << fixedNumber(x.lat, 7) << ',' << fixedNumber(x.lon, 7) << ','
+                      << (x.altitude ? fixedNumber(*x.altitude, 2) : "") << ',' << geo::toMgrs({x.lat, x.lon}).value_or("") << ','
+                      << quote(x.time) << ',' << quote(x.detail) << ',' << (x.checked ? 1 : 0) << '\n';
+                }
+            } else {
+                f << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gpx version=\"1.1\" creator=\"BitDigger\" "
+                     "xmlns=\"http://www.topografix.com/GPX/1/1\">\n";
+                for (const auto& x : found) {
+                    f << "<wpt lat=\"" << fixedNumber(x.lat, 7) << "\" lon=\"" << fixedNumber(x.lon, 7) << "\">";
+                    if (x.altitude) f << "<ele>" << fixedNumber(*x.altitude, 2) << "</ele>";
+                    f << "<name>" << xmlEscape(x.protocol) << "</name><desc>" << xmlEscape(x.time + " " + x.detail) << "</desc></wpt>\n";
+                }
+                f << "</gpx>\n";
+            }
+            r << (f ? "Saved to " + path : "Could not write " + path) << '\n';
+        }
+        out.report = r.str();
+    }
+};
+
+class CoordinatesTool : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"analysis.coordinates", "Find Coordinates (Binary)", "Analysis",
+                "For records of an unknown binary format laid out one per row: finds byte-aligned latitude / longitude "
+                "pairs whose values are plausible and change smoothly from row to row - 32-bit integers in 1e-7 or 1e-6 "
+                "degrees, Garmin semicircles, float or double degrees, either byte order."};
+    }
+    std::vector<ParamDef> params() const override { return {integer("rows", "Rows to check at most", 20000, 4, 1000000)}; }
+    void run(const ToolInput& in, const ParamValues& p, ToolOutput& out, JobControl& control) const override {
+        const RowGeometry& g = in.frames;
+        const auto cols = findCoordinateColumns(in.source, g, g.rowOf(in.begin), static_cast<std::uint64_t>(p.integer("rows", 20000)), control);
+        std::ostringstream r;
+        r << "Latitude / longitude columns in rows of " << g.rowBits << " bits:\n";
+        if (cols.empty()) r << "  none. (The rows must line up with the records; Find Frame Structure can help.)\n";
+        for (const auto& c : cols) {
+            r << "  latitude bits " << c.latOffset << "-" << (c.latOffset + coordFormatBits(c.format) - 1) << ", longitude bits " << c.lonOffset << "-"
+              << (c.lonOffset + coordFormatBits(c.format) - 1) << ": " << coordFormatName(c.format) << "; " << c.rows << " rows, "
+              << static_cast<int>(c.valid * 100 + 0.5) << " % plausible; first " << geo::formatLatLon({c.firstLat, c.firstLon}, 6)
+              << ", area " << geo::formatLatLon({c.minLat, c.minLon}, 4) << " .. " << geo::formatLatLon({c.maxLat, c.maxLon}, 4);
+            for (CoordFormat f : c.alsoAs) r << "; also plausible as " << coordFormatName(f);
+            r << '\n';
+        }
+        out.report = r.str();
+    }
+};
+
 } // namespace
 
 void registerBuiltinTools(ToolSink& sink) {
     sink.add(std::make_unique<RandomnessTool>());
     sink.add(std::make_unique<CompressedTool>());
     sink.add(std::make_unique<TimestampsTool>());
+    sink.add(std::make_unique<PositionsTool>());
+    sink.add(std::make_unique<CoordinatesTool>());
     sink.add(std::make_unique<DifferentialTool>());
     sink.add(std::make_unique<ManchesterTool>());
     sink.add(std::make_unique<ExtractFieldTool>());

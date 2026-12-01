@@ -33,6 +33,8 @@ add_library(bitdigger_core STATIC
     Randomness.h Randomness.cpp
     Compressed.h Compressed.cpp
     Timestamps.h Timestamps.cpp
+    Geo.h Geo.cpp
+    Positions.h Positions.cpp
     Template.h Template.cpp
 )
 target_include_directories(bitdigger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

@@ -9,6 +9,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstring>
+#include <map>
 #include <random>
 
 using namespace bd;
@@ -611,4 +613,202 @@ TEST_CASE("Timestamps in columns and in a stream", "[analysis][timestamps]") {
     for (auto& b : random) b = static_cast<std::uint8_t>(rng());
     MemorySource s3(random);
     CHECK(findTimestampRuns(s3, 0, s3.bitSize(), 2000, 2035, 6, c).empty());
+}
+
+#include "core/Geo.h"
+#include "core/Positions.h"
+
+TEST_CASE("Geodesy: UTM, MGRS, ECEF, Plus Codes", "[analysis][positions]") {
+    using Catch::Approx;
+    // The White House (checked against an independent Krueger-series computation: 323390.07 E, 4307393.06 N).
+    CHECK(*geo::toMgrs({38.897676, -77.036548}) == "18SUJ2339007393");
+    const auto wh = *geo::fromMgrs("18S UJ 23390 07393", true);
+    CHECK(wh.lat == Approx(38.897676).margin(2e-5));
+    CHECK(wh.lon == Approx(-77.036548).margin(2e-5));
+    // Round trips north and south, and the zone exceptions.
+    for (geo::LatLon p : {geo::LatLon{-33.856784, 151.215297}, geo::LatLon{60.39, 5.32}, geo::LatLon{78.22, 15.65},
+                          geo::LatLon{-79.9, -179.9}, geo::LatLon{83.9, 179.9}, geo::LatLon{0.0001, 0.0001}}) {
+        const auto ref = geo::toMgrs(p);
+        REQUIRE(ref);
+        const auto back = geo::fromMgrs(*ref, true);
+        INFO(*ref);
+        REQUIRE(back);
+        CHECK(back->lat == Approx(p.lat).margin(2e-5));
+        CHECK(back->lon == Approx(p.lon).margin(2e-5));
+    }
+    CHECK(geo::toUtm({60.39, 5.32})->zone == 32);   // Norway
+    CHECK(geo::toUtm({78.22, 15.65})->zone == 33);  // Svalbard
+    CHECK_FALSE(geo::fromMgrs("18SUJ233710651"));   // odd number of digits
+    CHECK_FALSE(geo::toMgrs({85, 0}));              // polar: UPS, not MGRS
+
+    double x, y, z;
+    geo::toEcef({0, 0, 0}, x, y, z);
+    CHECK(x == Approx(6378137.0));
+    geo::toEcef({48.1173, 11.5167, 545.4}, x, y, z);
+    const auto g = geo::fromEcef(x, y, z);
+    CHECK(g.lat == Approx(48.1173).margin(1e-9));
+    CHECK(g.lon == Approx(11.5167).margin(1e-9));
+    CHECK(g.height == Approx(545.4).margin(1e-3));
+
+    const auto zurich = *geo::fromPlusCode("8FVC9G8F+6W");
+    CHECK(zurich.lat == Approx(47.365562).margin(1e-6));
+    CHECK(zurich.lon == Approx(8.524813).margin(1e-6));
+}
+
+namespace {
+std::vector<std::uint8_t> ubx(std::uint8_t cls, std::uint8_t id, std::vector<std::uint8_t> payload) {
+    std::vector<std::uint8_t> m{0xB5, 0x62, cls, id, static_cast<std::uint8_t>(payload.size()), static_cast<std::uint8_t>(payload.size() >> 8)};
+    m.insert(m.end(), payload.begin(), payload.end());
+    std::uint8_t a = 0, b = 0;
+    for (std::size_t i = 2; i < m.size(); ++i) {
+        a = static_cast<std::uint8_t>(a + m[i]);
+        b = static_cast<std::uint8_t>(b + a);
+    }
+    m.push_back(a);
+    m.push_back(b);
+    return m;
+}
+void putLe32(std::vector<std::uint8_t>& v, std::size_t at, std::int32_t x) {
+    for (int k = 0; k < 4; ++k) v[at + static_cast<std::size_t>(k)] = static_cast<std::uint8_t>(static_cast<std::uint32_t>(x) >> (8 * k));
+}
+} // namespace
+
+TEST_CASE("Position reports in text and binary data", "[analysis][positions]") {
+    using Catch::Approx;
+    std::string text = std::string("log start\n") +
+        "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n"
+        "$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*6A\r\n"
+        "$GPGLL,4916.45,N,12311.12,W,225444,A,*1D\r\n"
+        "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*48\r\n" // wrong checksum
+        "N0CALL>APRS,WIDE2-1:!4903.50N/07201.75W-Test /A=001234\n"
+        "Target at " + *geo::toMgrs({48.137, 11.575}) + " confirmed\n"
+        "Plus code 8FVC9G8F+6W near the station\n"
+        "Peak at 48\xC2\xB0" "07'02.3\"N 11\xC2\xB0" "31'00.1\"E\n"
+        "WPT N48 07.038 E011 31.000\n"
+        "fix 48.117300, 11.516667\n"
+        "MSG,3,1,1,4840D6,1,2026/12/01,10:00:00.000,2026/12/01,10:00:00.000,,38000,,,52.25720,3.91937,,,0,0,0,0\n"
+        "<trkpt lat=\"48.1\" lon=\"11.5\"><ele>520.5</ele><time>2026-12-01T10:00:00Z</time></trkpt>\n"
+        "<coordinates>11.5,48.1,500 11.6,48.2,510</coordinates>\n"
+        "<event><point lat=\"38.8977\" lon=\"-77.0365\" hae=\"10.0\" ce=\"9999999.0\" le=\"9999999.0\"/></event>\n";
+    const geo::Utm u = *geo::toUtm({48.137, 11.575});
+    char utmText[64];
+    std::snprintf(utmText, sizeof utmText, "grid %d%c %06.0f %07.0f\n", u.zone, u.band, u.easting, u.northing);
+    text += utmText;
+    std::vector<std::uint8_t> bytes(text.begin(), text.end());
+
+    // Binary: UBX NAV-PVT and NAV-POSLLH, RTCM 3 message 1005 (the standard's example).
+    std::vector<std::uint8_t> pvt(92, 0);
+    pvt[4] = 0xEA;
+    pvt[5] = 0x07; // 2026
+    pvt[6] = 12;
+    pvt[7] = 1;
+    pvt[8] = 10;
+    pvt[20] = 3; // 3D fix
+    pvt[23] = 14;
+    putLe32(pvt, 24, 115166670);  // lon 11.516667
+    putLe32(pvt, 28, 481173000);  // lat 48.1173
+    putLe32(pvt, 32, 592300);     // ellipsoid 592.3 m
+    putLe32(pvt, 36, 545400);     // MSL 545.4 m
+    const auto m1 = ubx(0x01, 0x07, pvt);
+    bytes.insert(bytes.end(), {0x00, 0x13, 0x37});
+    bytes.insert(bytes.end(), m1.begin(), m1.end());
+    std::vector<std::uint8_t> llh(28, 0);
+    putLe32(llh, 4, -770365000);
+    putLe32(llh, 8, 388977000);
+    putLe32(llh, 16, 10000);
+    const auto m2 = ubx(0x01, 0x02, llh);
+    bytes.insert(bytes.end(), m2.begin(), m2.end());
+    for (unsigned v : {0xD3, 0x00, 0x13, 0x3E, 0xD7, 0xD3, 0x02, 0x02, 0x98, 0x0E, 0xDE, 0xEF, 0x34, 0xB4, 0xBD, 0x62, 0xAC, 0x09,
+                       0x41, 0x98, 0x6F, 0x33, 0x36, 0x0B, 0x98})
+        bytes.push_back(static_cast<std::uint8_t>(v));
+
+    JobControl c;
+    const auto found = findPositionReports(bytes, c);
+    std::map<std::string, std::vector<const PositionReport*>> by;
+    for (const auto& r : found) by[r.protocol].push_back(&r);
+    for (const auto& [k, v] : by) UNSCOPED_INFO(k << " x" << v.size());
+
+    REQUIRE(by["NMEA GGA (GP)"].size() == 1); // the one with the wrong checksum is dropped
+    const auto& gga = *by["NMEA GGA (GP)"][0];
+    CHECK(gga.checked);
+    CHECK(gga.lat == Approx(48.1173));
+    CHECK(gga.lon == Approx(11.516667).margin(1e-6));
+    CHECK(*gga.altitude == Approx(545.4));
+    CHECK(gga.detail == "GPS fix, 08 satellites, HDOP 0.9");
+    REQUIRE(by["NMEA RMC (GP)"].size() == 1);
+    CHECK(by["NMEA RMC (GP)"][0]->time == "1994-03-23 12:35:19 UTC"); // two-digit year 94: 1994
+    REQUIRE(by["NMEA GLL (GP)"].size() == 1);
+    CHECK(by["NMEA GLL (GP)"][0]->lat == Approx(49.274167).margin(1e-6));
+    CHECK(by["NMEA GLL (GP)"][0]->lon == Approx(-123.185333).margin(1e-6));
+    REQUIRE(by["APRS"].size() == 1);
+    CHECK(by["APRS"][0]->lat == Approx(49.058333).margin(1e-6));
+    CHECK(by["APRS"][0]->lon == Approx(-72.029167).margin(1e-6));
+    CHECK(*by["APRS"][0]->altitude == Approx(376.1232));
+    CHECK(by["APRS"][0]->detail == "station N0CALL, symbol /-");
+    REQUIRE(by["MGRS"].size() == 1);
+    CHECK(*geo::toMgrs({by["MGRS"][0]->lat, by["MGRS"][0]->lon}) == *geo::toMgrs({48.137, 11.575}));
+    REQUIRE(by["UTM"].size() == 1);
+    CHECK(by["UTM"][0]->lat == Approx(48.137).margin(1e-5));
+    REQUIRE(by["Plus Code"].size() == 1);
+    REQUIRE(by["degrees, minutes, seconds"].size() == 1);
+    CHECK(by["degrees, minutes, seconds"][0]->lat == Approx(48.117306).margin(1e-6));
+    CHECK(by["degrees, minutes, seconds"][0]->lon == Approx(11.516694).margin(1e-6));
+    REQUIRE(by["degrees and decimal minutes"].size() == 1);
+    CHECK(by["degrees and decimal minutes"][0]->lat == Approx(48.1173));
+    REQUIRE(by["decimal degrees (lat, lon)"].size() == 1);
+    REQUIRE(by["SBS-1 (BaseStation)"].size() == 1);
+    CHECK(*by["SBS-1 (BaseStation)"][0]->altitude == Approx(38000 * 0.3048));
+    REQUIRE(by["GPX trkpt"].size() == 1);
+    CHECK(*by["GPX trkpt"][0]->altitude == Approx(520.5));
+    CHECK(by["GPX trkpt"][0]->time == "2026-12-01T10:00:00Z");
+    CHECK(by["KML"].size() == 2);
+    REQUIRE(by["Cursor on Target"].size() == 1);
+    CHECK(*by["Cursor on Target"][0]->altitude == Approx(10.0));
+    REQUIRE(by["UBX NAV-PVT"].size() == 1);
+    CHECK(by["UBX NAV-PVT"][0]->lat == Approx(48.1173));
+    CHECK(by["UBX NAV-PVT"][0]->time == "2026-12-01 10:00:00 UTC");
+    REQUIRE(by["UBX NAV-POSLLH"].size() == 1);
+    CHECK(by["UBX NAV-POSLLH"][0]->lon == Approx(-77.0365));
+    REQUIRE(by["RTCM 3 message 1005 (reference station)"].size() == 1);
+    const auto& st = *by["RTCM 3 message 1005 (reference station)"][0];
+    CHECK(st.detail == "station 2003");
+    CHECK(st.altitudeNote.find("ECEF 1114104.5999, -4850729.7108, 3975521.4643") != std::string::npos);
+
+    // Random bytes: nothing.
+    std::mt19937 rng(77);
+    std::vector<std::uint8_t> noise(500000);
+    for (auto& b : noise) b = static_cast<std::uint8_t>(rng());
+    CHECK(findPositionReports(noise, c).empty());
+}
+
+TEST_CASE("Coordinate columns in binary records", "[analysis][positions]") {
+    using Catch::Approx;
+    std::mt19937 rng(21);
+    std::vector<std::uint8_t> bytes;
+    for (int r = 0; r < 200; ++r) {
+        std::vector<std::uint8_t> rec(40);
+        for (auto& b : rec) b = static_cast<std::uint8_t>(rng());
+        putLe32(rec, 12, static_cast<std::int32_t>((-33.8568 + r * 1e-4) * 1e7)); // lat, 1e-7 degree, little endian
+        putLe32(rec, 16, static_cast<std::int32_t>((151.2153 + r * 2e-4) * 1e7)); // lon
+        double alt = 30.5 + r;
+        std::uint64_t bits;
+        std::memcpy(&bits, &alt, 8);
+        for (int k = 0; k < 8; ++k) rec[static_cast<std::size_t>(24 + k)] = static_cast<std::uint8_t>(bits >> (56 - 8 * k));
+        bytes.insert(bytes.end(), rec.begin(), rec.end());
+    }
+    MemorySource src(bytes);
+    JobControl c;
+    const auto cols = findCoordinateColumns(src, RowGeometry{src.bitSize(), 320, 0}, 0, 10000, c);
+    REQUIRE_FALSE(cols.empty());
+    CHECK(cols[0].latOffset == 96);
+    CHECK(cols[0].lonOffset == 128);
+    CHECK(cols[0].format == CoordFormat::Int32e7LE);
+    REQUIRE(cols[0].alsoAs.size() == 1);
+    CHECK(cols[0].alsoAs[0] == CoordFormat::SemicircleLE);
+    CHECK(cols[0].firstLat == Approx(-33.8568).margin(1e-6));
+    CHECK(cols[0].maxLon == Approx(151.2153 + 199 * 2e-4).margin(1e-6));
+    std::vector<std::uint8_t> noise(8000);
+    for (auto& b : noise) b = static_cast<std::uint8_t>(rng());
+    MemorySource random(noise);
+    CHECK(findCoordinateColumns(random, RowGeometry{random.bitSize(), 320, 0}, 0, 10000, c).empty());
 }
