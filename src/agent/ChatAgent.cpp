@@ -313,6 +313,7 @@ void ChatAgent::runTools() {
                 if (!self || self->m_stopped || gen != self->m_generation || i >= self->m_pending.size()) return;
                 PendingTool& t = self->m_pending[i];
                 t.result = r.text;
+                t.png = r.png;
                 t.isError = r.isError;
                 t.done = true;
                 self->m_runningCalls.clear();
@@ -326,16 +327,33 @@ void ChatAgent::runTools() {
     toolsDone();
 }
 
-void ChatAgent::toolsDone() {
+void ChatAgent::appendResults() {
     if (m_settings.provider == ChatSettings::Provider::Anthropic) {
         QJsonArray results;
-        for (const PendingTool& p : m_pending)
-            results.append(QJsonObject{{"type", "tool_result"}, {"tool_use_id", p.id}, {"content", p.result}, {"is_error", p.isError}});
+        for (const PendingTool& p : m_pending) {
+            QJsonValue content = p.result;
+            if (!p.png.isEmpty()) {
+                // A picture (render_view) goes into the tool result next to its description.
+                content = QJsonArray{QJsonObject{{"type", "image"},
+                                                 {"source", QJsonObject{{"type", "base64"}, {"media_type", "image/png"},
+                                                                        {"data", QString::fromLatin1(p.png.toBase64())}}}},
+                                     QJsonObject{{"type", "text"}, {"text", p.result}}};
+            }
+            results.append(QJsonObject{{"type", "tool_result"}, {"tool_use_id", p.id}, {"content", content}, {"is_error", p.isError}});
+        }
         m_messages.append(QJsonObject{{"role", "user"}, {"content", results}});
     } else {
+        // Chat-completions tool messages carry text only.
         for (const PendingTool& p : m_pending)
-            m_messages.append(QJsonObject{{"role", "tool"}, {"tool_call_id", p.id}, {"content", p.result}});
+            m_messages.append(QJsonObject{{"role", "tool"}, {"tool_call_id", p.id},
+                                          {"content", p.png.isEmpty() ? p.result
+                                                                      : p.result + tr("\n(A picture was made, but this provider "
+                                                                                      "does not take pictures in tool results.)")}});
     }
+}
+
+void ChatAgent::toolsDone() {
+    appendResults();
     m_pending.clear();
     if (m_toolCalls > m_settings.maxToolCalls + 5) { // the model ignored the budget notice
         emit notice(tr("Stopped after %1 tool calls. Ask the assistant to continue if you want more.").arg(m_toolCalls));
@@ -364,14 +382,7 @@ void ChatAgent::stop() {
                 p.done = true;
             }
         }
-        if (m_settings.provider == ChatSettings::Provider::Anthropic) {
-            QJsonArray results;
-            for (const PendingTool& p : m_pending)
-                results.append(QJsonObject{{"type", "tool_result"}, {"tool_use_id", p.id}, {"content", p.result}, {"is_error", p.isError}});
-            m_messages.append(QJsonObject{{"role", "user"}, {"content", results}});
-        } else {
-            for (const PendingTool& p : m_pending) m_messages.append(QJsonObject{{"role", "tool"}, {"tool_call_id", p.id}, {"content", p.result}});
-        }
+        appendResults();
         m_pending.clear();
     }
     emit notice(tr("Stopped."));

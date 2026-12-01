@@ -308,6 +308,9 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   bit under the mouse pointer as it moves over the data.
 - **Columns** (toolbar): the number of bits in each row (the frame width); next to it, what that is in the
   current format and the total number of rows.
+- **Find Frame Structure** (Tools → Framing, `Ctrl+Alt+F`): the frame length (autocorrelation, checked at its
+  multiples), where frames start and the sync word (bits constant in every frame), verified against the data with a
+  confidence. **Apply** sets the columns and shift and adds a `sync` field.
 - Go to offset (`Ctrl+G`): decimal, hex (`0x400`, `400h`) and byte.bit (`0x400.3`).
 - **Arithmetic in number boxes**: the Columns box and every other number spin box, the selection panel,
   Select Range, Go to and the float-search limits take simple math such as `8*10`, `(8+10)*2`, `188*8 - 0x10`,
@@ -393,6 +396,10 @@ Tools to look at the data (they change nothing):
 | `column_statistics` | each bit column of the rows: constant (with its value), counter, random or varying |
 | `autocorrelation` | peaks of the ±1 autocorrelation (FFT): the frame period |
 | `search_pattern` | hits of a sync word, the most common distances between them, where they fall in the rows |
+| `find_frame_structure` | frame length, frame start and sync word in one call, with a confidence |
+| `field_statistics` | a field's values over the rows: range, common values, counters, timestamps, length fields |
+| `scan_transforms` | tries inversion, bit order, NRZ-I, Manchester and every known descrambler, ranked by structure |
+| `render_view` | a picture of the rows (one pixel per bit, fields as coloured bars, packet padding in blue) for models that read images; counts as raw data, and *Allow pictures* switches it off |
 | `list_analysis_tools`, `run_analysis_tool` | BitDigger's tools (CRC finder, descrambler search, HDLC, line codes, DVB, ...) with their reports and statistics of their output |
 
 Actions, so the agent can show you what it found — each needs your permission, set per kind in the panel:

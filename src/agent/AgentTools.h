@@ -34,6 +34,8 @@ struct DataPolicy {
     std::uint64_t maxBitsPerCall = 8192;
     bool selectionOnly = false;    ///< Limited: raw bits only from inside the current selection
     bool allowToolReports = true;  ///< reports of analysis tools (they may quote decoded content)
+    bool allowImages = true;       ///< render_view pictures of the bits (not with StatisticsOnly)
+    std::uint64_t maxImageBits = std::uint64_t{4} << 20; ///< Limited: bits one picture may show
 
     /// One line for agents and the activity log, e.g. "limited: up to 8192 raw bits per call".
     QString describe() const;
@@ -58,9 +60,13 @@ struct TabSnapshot {
 };
 
 struct CallResult {
+    CallResult() = default;
+    CallResult(QString text_, bool isError_ = false, QString summary_ = {})
+        : text(std::move(text_)), isError(isError_), summary(std::move(summary_)) {}
     QString text;
     bool isError = false;
     QString summary; ///< one line for the activity log
+    QByteArray png;  ///< a picture to go with the text (render_view)
 };
 /// The slow part of a call, run on a worker thread. It only uses what prepareCall captured.
 using CallJob = std::function<CallResult(JobControl&)>;

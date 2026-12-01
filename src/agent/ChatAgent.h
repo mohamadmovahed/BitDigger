@@ -69,6 +69,7 @@ private:
         QString id, name;
         QJsonObject args;
         QString result;
+        QByteArray png;
         bool isError = false;
         bool done = false;
     };
@@ -78,6 +79,8 @@ private:
     void handleOpenAI(const QJsonObject& response);
     void runTools();
     void toolsDone();
+    /// The results of m_pending as messages in the provider's format.
+    void appendResults();
     void finish();
     void setBusy(bool busy);
     QJsonArray toolsForProvider() const;

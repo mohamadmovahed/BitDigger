@@ -28,7 +28,8 @@ public:
     void handleLine(const QByteArray& line);
     void handleMessage(const QJsonObject& message);
 
-    static QJsonObject toolResult(const QJsonValue& id, const QString& text, bool isError);
+    /// A tools/call result: the text, and a PNG picture first when there is one.
+    static QJsonObject toolResult(const QJsonValue& id, const QString& text, bool isError, const QByteArray& png = {});
     static QJsonObject errorResponse(const QJsonValue& id, int code, const QString& message);
     static QJsonObject progressNotification(const QJsonValue& token, double progress, double total, const QString& message);
 

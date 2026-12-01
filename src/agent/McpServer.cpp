@@ -26,11 +26,12 @@ const QStringList& McpServer::protocolVersions() {
     return versions;
 }
 
-QJsonObject McpServer::toolResult(const QJsonValue& id, const QString& text, bool isError) {
-    return {{"jsonrpc", "2.0"},
-            {"id", id},
-            {"result", QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", text}}}},
-                                   {"isError", isError}}}};
+QJsonObject McpServer::toolResult(const QJsonValue& id, const QString& text, bool isError, const QByteArray& png) {
+    QJsonArray content;
+    if (!png.isEmpty())
+        content.append(QJsonObject{{"type", "image"}, {"data", QString::fromLatin1(png.toBase64())}, {"mimeType", "image/png"}});
+    content.append(QJsonObject{{"type", "text"}, {"text", text}});
+    return {{"jsonrpc", "2.0"}, {"id", id}, {"result", QJsonObject{{"content", content}, {"isError", isError}}}};
 }
 
 QJsonObject McpServer::errorResponse(const QJsonValue& id, int code, const QString& message) {

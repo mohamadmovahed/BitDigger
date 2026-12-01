@@ -213,7 +213,7 @@ int AgentServer::openSession(Send send, const QString& client) {
                                             const auto s = self->m_sessions.find(sid);
                                             if (s == self->m_sessions.end()) return; // the client left
                                             s->second->calls.erase(key);
-                                            send(McpServer::toolResult(id, r.text, r.isError));
+                                            send(McpServer::toolResult(id, r.text, r.isError, r.png));
                                         },
                                         progress, client);
             const auto s = m_sessions.find(sid);

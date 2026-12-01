@@ -29,6 +29,7 @@ add_library(bitdigger_core STATIC
     Autocorrelation.h Autocorrelation.cpp
     PacketLengths.h PacketLengths.cpp
     Expression.h Expression.cpp
+    FrameFinder.h FrameFinder.cpp
     Template.h Template.cpp
 )
 target_include_directories(bitdigger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

@@ -71,6 +71,12 @@ AgentPanel::AgentPanel(agent::AgentServer* server, QWidget* parent) : QWidget(pa
     form->addRow(tr("Raw bits per call:"), m_maxBits);
     form->addRow(m_selectionOnly);
     form->addRow(m_reports);
+    m_images = new QCheckBox(tr("Allow pictures of the data (render_view)"), policyBox);
+    m_images->setObjectName("agentImages");
+    m_images->setToolTip(tr("Agents may look at the bits as a picture (one pixel per bit). A picture shows raw data: "
+                            "with Limited access it is capped at 4 Mbit; never with Statistics only."));
+    m_images->setChecked(s.value("agents/images", true).toBool());
+    form->addRow(m_images);
 
     // What agents may change. Defaults: the view is allowed; new tabs, lengths and Python ask first.
     const char* keys[] = {"agents/permView", "agents/permCreate", "agents/permCode"};
@@ -248,6 +254,7 @@ AgentPanel::AgentPanel(agent::AgentServer* server, QWidget* parent) : QWidget(pa
     connect(m_maxBits, &QSpinBox::valueChanged, this, [this] { savePolicy(); });
     connect(m_selectionOnly, &QCheckBox::toggled, this, [this] { savePolicy(); });
     connect(m_reports, &QCheckBox::toggled, this, [this] { savePolicy(); });
+    connect(m_images, &QCheckBox::toggled, this, [this] { savePolicy(); });
     connect(m_server, &agent::AgentServer::clientsChanged, this, &AgentPanel::updateStatus);
     connect(m_server, &agent::AgentServer::runningChanged, this, &AgentPanel::updateStatus);
     connect(m_server, &agent::AgentServer::callStarted, this, [this](int id, const QString& tool, const QString& args) {
@@ -282,6 +289,7 @@ DataPolicy AgentPanel::policy() const {
     p.maxBitsPerCall = static_cast<std::uint64_t>(m_maxBits->value());
     p.selectionOnly = m_selectionOnly->isChecked();
     p.allowToolReports = m_reports->isChecked();
+    p.allowImages = m_images->isChecked();
     return p;
 }
 
@@ -291,9 +299,11 @@ void AgentPanel::savePolicy() {
     s.setValue("agents/maxBits", m_maxBits->value());
     s.setValue("agents/selectionOnly", m_selectionOnly->isChecked());
     s.setValue("agents/reports", m_reports->isChecked());
+    s.setValue("agents/images", m_images->isChecked());
     const bool limited = m_level->currentIndex() == 1;
     m_maxBits->setEnabled(limited);
     m_selectionOnly->setEnabled(limited);
+    m_images->setEnabled(m_level->currentIndex() != 0);
 }
 
 void AgentPanel::setEnabledAccess(bool on) {

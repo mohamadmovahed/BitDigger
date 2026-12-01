@@ -68,6 +68,7 @@ private:
     QSpinBox* m_maxBits;
     QCheckBox* m_selectionOnly;
     QCheckBox* m_reports;
+    QCheckBox* m_images;
     QPlainTextEdit* m_setup;
     QCheckBox* m_httpEnable;
     QSpinBox* m_httpPort;

@@ -7,12 +7,14 @@
 #include "agent/McpHttpServer.h"
 #include "agent/McpServer.h"
 #include "core/BitSource.h"
+#include "core/BitWriter.h"
 #include "tools/BuiltinTools.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QImage>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -210,6 +212,95 @@ TEST_CASE("Agent tools read tabs, respect the data policy and find structure", "
     }
 }
 
+TEST_CASE("Composite agent tools: frame structure, field statistics, transforms", "[agent][composite]") {
+    FakeWorkspace ws;
+    // Tab 1: TS packets with a length field (byte 1 = 20..22) and packet lengths from it (bytes + 0).
+    std::vector<std::uint8_t> bytes;
+    std::mt19937 rng(3);
+    std::vector<std::uint64_t> lengths;
+    for (int p = 0; p < 300; ++p) {
+        bytes.push_back(0x47);
+        bytes.push_back(static_cast<std::uint8_t>(20 + p % 3));
+        bytes.push_back(static_cast<std::uint8_t>(p & 0xFF)); // counter
+        for (int i = 3; i < 188; ++i) bytes.push_back(static_cast<std::uint8_t>(rng()));
+        lengths.push_back((20 + p % 3) * 8 + 16);
+    }
+    auto t1 = tab(1, std::make_shared<MemorySource>(bytes, "a"), 1504, true);
+    t1.fields = {{"sync", 0, 8}, {"len", 8, 8}, {"count", 16, 8}};
+    t1.lengths = makePacketLengths(1504, lengths);
+    ws.m_tabs.push_back(t1);
+    // Tab 2: the same TS bytes, NRZ-I encoded (a 1 = a change).
+    std::vector<std::uint8_t> nrzi;
+    {
+        BitWriter w;
+        bool level = false;
+        for (std::uint8_t b : bytes)
+            for (int k = 7; k >= 0; --k) {
+                if ((b >> k) & 1) level = !level;
+                w.writeBit(level);
+            }
+        auto src = w.finish("n");
+        ws.m_tabs.push_back(tab(2, src, 8, false));
+    }
+
+    auto r = call("find_frame_structure", {{"tab", 1}}, ws);
+    INFO(r.text.toStdString());
+    CHECK(r.text.contains("1. period 1504 bits (188 bytes)"));
+    CHECK(r.text.contains("frames start at shift 0"));
+    CHECK(r.text.contains("set_view {columns: 1504, shift: 0}"));
+
+    r = call("field_statistics", {{"tab", 1}}, ws);
+    INFO(r.text.toStdString());
+    CHECK(r.text.contains("sync (bits 0-7, 8 bits): 300 rows, 1 distinct values, 71..71"));
+    CHECK(r.text.contains("constant: 71 (0x47)"));
+    CHECK(r.text.contains("counts up by 1 per row in 100.0 %"));
+    CHECK(r.text.contains("length = value x 8 bits + 16 bits (a length field)"));
+    CHECK(call("field_statistics", {{"tab", 1}, {"field", "nope"}}, ws).isError);
+    r = call("field_statistics", {{"tab", 1}, {"offset", 16}, {"length", 8}}, ws);
+    CHECK(r.text.contains("counts up"));
+
+    r = call("scan_transforms", {{"tab", 2}}, ws);
+    INFO(r.text.toStdString());
+    const QString firstLine = r.text.section('\n', 1, 1);
+    CHECK(firstLine.contains("NRZ-I decode (a change = 1)"));
+    CHECK(firstLine.contains("at lag 1504"));
+    CHECK(r.text.contains("not Manchester"));
+    r = call("scan_transforms", {{"tab", 1}, {"pattern", "0xB8"}}, ws); // the inverted sync byte
+    INFO(r.text.toStdString());
+    CHECK(r.text.section('\n', 1, 1).contains("inverted"));
+
+    // A picture of the rows: one pixel per bit (scaled down: 1504 bits -> 2 bits per pixel), field bars on top.
+    r = call("render_view", {{"tab", 1}, {"rows", 100}}, ws);
+    INFO(r.text.toStdString());
+    REQUIRE_FALSE(r.isError);
+    QImage img = QImage::fromData(r.png, "PNG");
+    REQUIRE_FALSE(img.isNull());
+    CHECK(img.width() == 752);
+    CHECK(img.height() == 106);
+    CHECK(r.text.contains("each pixel is 2 bits"));
+    CHECK(r.text.contains("blue = sync"));
+    CHECK(r.text.contains("Blue = padding"));
+    r = call("render_view", {{"tab", 1}, {"rows", 16}, {"columns", 32}}, ws);
+    img = QImage::fromData(r.png, "PNG");
+    CHECK(img.width() == 32 * 8);                         // small pictures are enlarged (at most 8x)
+    CHECK(img.pixelColor(0, 6) == QColor(Qt::white));      // row 0 starts with 0x47 = 0100 0111: bit 0 is 0
+    CHECK(img.pixelColor(8, 6) == QColor(Qt::black));      // bit 1 is 1
+    CHECK(img.pixelColor(8, 0) == QColor(52, 152, 219));   // the sync field's bar
+    ws.m_policy.maxImageBits = 10000;
+    r = call("render_view", {{"tab", 1}}, ws);
+    CHECK(r.text.contains("rows 0-5 "));       // capped at 10000 bits: 6 rows of 1504
+    ws.m_policy.allowImages = false;
+    CHECK(call("render_view", {{"tab", 1}}, ws).isError);
+    ws.m_policy.allowImages = true;
+
+    ws.m_policy.level = DataPolicy::Level::StatisticsOnly;
+    CHECK(call("render_view", {{"tab", 1}}, ws).isError);
+    r = call("field_statistics", {{"tab", 1}, {"field", "sync"}}, ws);
+    CHECK_FALSE(r.text.contains("71"));
+    r = call("find_frame_structure", {{"tab", 1}}, ws);
+    CHECK(r.text.contains("value hidden"));
+}
+
 TEST_CASE("MCP protocol: initialize, list, call, errors", "[agent][mcp]") {
     std::vector<QJsonObject> sent;
     std::vector<QJsonObject> calls;
@@ -226,7 +317,7 @@ TEST_CASE("MCP protocol: initialize, list, call, errors", "[agent][mcp]") {
     CHECK(sent.size() == 2);
     mcp.handleLine(R"({"jsonrpc":"2.0","id":"a","method":"tools/list"})");
     const QJsonArray tools = sent[2]["result"].toObject()["tools"].toArray();
-    CHECK(tools.size() == 19);
+    CHECK(tools.size() == 23);
     int actions = 0;
     for (const QJsonValue& t : tools) actions += t["annotations"].toObject()["readOnlyHint"].toBool() ? 0 : 1;
     CHECK(actions == 9);
@@ -482,7 +573,7 @@ TEST_CASE("MCP over HTTP: token, origin, sessions, tool calls", "[agent][http]")
 
     CHECK(post(net, url, {{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}, tk, r.session).status == 202);
     const HttpReply list = post(net, url, {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}}, tk, r.session);
-    CHECK(list.json["result"].toObject()["tools"].toArray().size() == 19);
+    CHECK(list.json["result"].toObject()["tools"].toArray().size() == 23);
     const HttpReply call = post(net, url,
                                 {{"jsonrpc", "2.0"}, {"id", 3}, {"method", "tools/call"},
                                  {"params", QJsonObject{{"name", "autocorrelation"}, {"arguments", QJsonObject{{"max_lag", 3200}}}}}},
@@ -519,7 +610,7 @@ TEST_CASE("Headless mode: agents open files and work without the window", "[agen
         CHECK(c.response(1)["result"].toObject()["serverInfo"].toObject()["name"].toString() == "bitdigger");
         c.send({{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}});
         const QJsonArray tools = c.response(2)["result"].toObject()["tools"].toArray();
-        CHECK(tools.size() == 21);
+        CHECK(tools.size() == 25);
         bool err = false;
         QString t = c.callText(3, "open_file", {{"path", "cap.ts"}}, &err);
         INFO(t.toStdString());
@@ -650,7 +741,7 @@ TEST_CASE("Chat with an Anthropic model runs the tools", "[agent][chat]") {
     CHECK(b1["fallbacks"].toString() == "default");
     CHECK(b1["output_config"].toObject()["effort"].toString() == "high");
     CHECK(b1["cache_control"].toObject()["type"].toString() == "ephemeral");
-    CHECK(b1["tools"].toArray().size() == 19);
+    CHECK(b1["tools"].toArray().size() == 23);
     CHECK(b1["tools"].toArray().at(0).toObject().contains("input_schema"));
     CHECK(b1["system"].toArray().at(0).toObject()["text"].toString().contains("BitDigger"));
     // The second request carries the whole assistant turn (thinking included) and both tool results.
@@ -688,6 +779,34 @@ TEST_CASE("Chat with an Anthropic model runs the tools", "[agent][chat]") {
     CHECK_FALSE(QJsonDocument(m4).toJson().contains("malware"));
     CHECK(m4.last().toObject()["content"].toString() == "hi");
     CHECK(m4.at(m4.size() - 2).toObject()["role"].toString() == "assistant");
+}
+
+TEST_CASE("Chat passes pictures to the model in tool results", "[agent][chat]") {
+    FakeWorkspace ws;
+    ws.m_tabs.push_back(tab(1, tsData(20), 1504, true));
+    AgentServer server(ws);
+    MockProvider mock;
+    mock.replies = {
+        R"({"stop_reason":"tool_use","content":[{"type":"tool_use","id":"p1","name":"render_view","input":{"rows":8,"columns":64}}]})",
+        R"({"stop_reason":"end_turn","content":[{"type":"text","text":"I see stripes."}]})",
+    };
+    ChatAgent chat(server);
+    ChatSettings s;
+    s.baseUrl = mock.url();
+    s.apiKey = "k";
+    chat.setSettings(s);
+    chat.send("Look at it");
+    waitIdle(chat);
+    REQUIRE(mock.requests.size() == 2);
+    const QJsonArray m2 = mock.requests[1].second["messages"].toArray();
+    const QJsonObject result = m2.last().toObject()["content"].toArray().at(0).toObject();
+    const QJsonArray content = result["content"].toArray();
+    REQUIRE(content.size() == 2);
+    CHECK(content[0].toObject()["type"].toString() == "image");
+    CHECK(content[0].toObject()["source"].toObject()["media_type"].toString() == "image/png");
+    const QByteArray png = QByteArray::fromBase64(content[0].toObject()["source"].toObject()["data"].toString().toLatin1());
+    CHECK_FALSE(QImage::fromData(png, "PNG").isNull());
+    CHECK(content[1].toObject()["text"].toString().contains("one pixel per bit"));
 }
 
 TEST_CASE("Chat with an OpenAI-compatible server and the tool-call budget", "[agent][chat]") {

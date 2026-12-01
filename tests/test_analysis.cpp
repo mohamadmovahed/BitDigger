@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/Analysis.h"
+#include "core/FrameFinder.h"
 #include "core/BitWriter.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -360,4 +361,32 @@ TEST_CASE("Autocorrelation of bits as -1 / +1", "[autocorr]") {
     const PackedBits part = packBits(*src, {{5, 10}, {200, 7}}, 12);
     CHECK(part.size == 12);
     CHECK(part.at(10) == readBit(*src, 200));
+}
+
+TEST_CASE("Frame structure: period, start and sync word", "[analysis][frames]") {
+    std::mt19937 rng(11);
+    std::vector<std::uint8_t> bytes;
+    for (int i = 0; i < 23; ++i) bytes.push_back(static_cast<std::uint8_t>(rng())); // junk before the first frame
+    for (int f = 0; f < 300; ++f) {
+        for (std::uint8_t b : {0x1A, 0xCF, 0xFC, 0x1D}) bytes.push_back(b);        // CCSDS ASM
+        bytes.push_back(static_cast<std::uint8_t>(f));                             // counter
+        for (int i = 0; i < 123; ++i) bytes.push_back(static_cast<std::uint8_t>(rng()));
+    }
+    MemorySource src(bytes);
+    JobControl control;
+    const auto found = findFrameStructure(src, FrameFinderOptions{}, control);
+    REQUIRE_FALSE(found.empty());
+    const FrameCandidate& c = found.front();
+    CHECK(c.period == 1024);
+    CHECK(c.shift == 23 * 8);
+    REQUIRE(c.sync.size() >= 32);
+    CHECK(c.sync.substr(0, 32) == "00011010110011111111110000011101");
+    CHECK(c.syncHits > 0.99);
+    CHECK(c.confidence > 0.8);
+
+    // Random bits: nothing.
+    std::vector<std::uint8_t> noise(100000);
+    for (auto& b : noise) b = static_cast<std::uint8_t>(rng());
+    MemorySource random(noise);
+    CHECK(findFrameStructure(random, FrameFinderOptions{}, control).empty());
 }

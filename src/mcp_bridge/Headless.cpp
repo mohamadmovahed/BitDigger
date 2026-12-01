@@ -43,6 +43,7 @@ QString usage() {
         "  --root DIR          open_file may open files only inside DIR (default: the current folder)\n"
         "  --policy P          what agents may see: stats | limited[:BITS] (default limited:8192) | full\n"
         "  --no-reports        hide the reports of analysis tools\n"
+        "  --no-images         no pictures of the data (render_view)\n"
         "  --allow KINDS       actions done without asking: none | view | view,create (default view)\n"
         "  --plugins DIR       also load plugins from DIR (repeatable)\n"
         "  --http PORT         serve MCP over HTTP on 127.0.0.1:PORT instead of stdio; the bearer token comes from\n"
@@ -83,6 +84,8 @@ QString parseOptions(const QStringList& args, Options& o) {
             }
         } else if (a == QLatin1String("--no-reports")) {
             o.policy.allowToolReports = false;
+        } else if (a == QLatin1String("--no-images")) {
+            o.policy.allowImages = false;
         } else if (a == QLatin1String("--allow")) {
             if (!next(&v)) return QStringLiteral("--allow needs none, view or view,create");
             o.allowed.clear();

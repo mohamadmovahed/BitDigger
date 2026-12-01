@@ -4,10 +4,14 @@
 #include "core/Analysis.h"
 #include "core/Autocorrelation.h"
 #include "core/BitWriter.h"
+#include "core/Compare.h"
 #include "core/ColumnStats.h"
+#include "core/FrameFinder.h"
 #include "core/ResultStore.h"
 #include "core/Search.h"
 
+#include <QBuffer>
+#include <QImage>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QStringList>
@@ -429,6 +433,60 @@ QString outputStatistics(const BitSource& data) {
         .arg(st.longestOnes);
 }
 
+/// Bits as 0/1 bytes (for transforms).
+std::vector<std::uint8_t> unpack(const BitSource& s, BitPos start, std::uint64_t n) {
+    std::vector<std::uint8_t> v(n);
+    for (std::uint64_t i = 0; i < n; i += 64) {
+        const unsigned take = static_cast<unsigned>(std::min<std::uint64_t>(64, n - i));
+        const std::uint64_t w = readBits(s, start + i, take);
+        for (unsigned k = 0; k < take; ++k) v[i + k] = static_cast<std::uint8_t>((w >> (take - 1 - k)) & 1u);
+    }
+    return v;
+}
+
+std::shared_ptr<const BitSource> pack(const std::vector<std::uint8_t>& bits, const char* name) {
+    BitWriter w;
+    for (std::uint8_t b : bits) w.writeBit(b != 0);
+    return w.finish(name);
+}
+
+/// How much structure a bit sequence shows: byte entropy, and the strongest autocorrelation peak (in noise units)
+/// at lags 8..4096.
+struct Structure {
+    double entropy = 8;
+    double peakZ = 0;
+    std::uint64_t peakLag = 0;
+    std::uint64_t patternHits = 0;
+};
+
+Structure structureOf(const BitSource& s, const std::optional<BitPattern>& pattern) {
+    Structure st;
+    const std::uint64_t n = s.bitSize();
+    st.entropy = byteStats(s, 0, n, 1).entropy;
+    if (n >= 2048) {
+        JobControl c;
+        const PackedBits bits = packBits(s, {DiffRun{0, n}}, n);
+        const auto r = autocorrelation(bits, std::min<std::uint64_t>(4096, n / 4), c, 1, true);
+        const double noise = 1.0 / std::sqrt(double(n));
+        for (std::size_t k = 8; k < r.size(); ++k)
+            if (r[k] / noise > st.peakZ) {
+                st.peakZ = r[k] / noise;
+                st.peakLag = k;
+            }
+    }
+    if (pattern) {
+        ResultStore store;
+        PatternSearchOptions o;
+        o.pattern = *pattern;
+        o.maxErrors = static_cast<unsigned>(pattern->size() / 16);
+        o.maxHits = 1'000'000;
+        JobControl c;
+        searchPattern(s, o, store, c);
+        st.patternHits = store.size();
+    }
+    return st;
+}
+
 } // namespace
 
 // ---- public helpers ----------------------------------------------------------------------------------
@@ -511,6 +569,9 @@ QString DataPolicy::describe() const {
     case Level::Full: s = QStringLiteral("full access to raw bits"); break;
     }
     if (!allowToolReports) s += QStringLiteral("; analysis tool reports hidden");
+    if (level != Level::StatisticsOnly)
+        s += allowImages ? (level == Level::Limited ? QStringLiteral("; pictures of up to %1 bits").arg(maxImageBits) : QStringLiteral("; pictures allowed"))
+                         : QStringLiteral("; no pictures");
     return s;
 }
 
@@ -711,6 +772,65 @@ QJsonArray toolDefinitions() {
                                          "entropy of descrambled data). The output is not kept as a tab."),
                           p, {"tool"}));
     }
+    {
+        QJsonObject p{{"tab", tabProp()}};
+        addRange(p);
+        p["max_period"] = intProp(QStringLiteral("Longest frame to consider, in bits. Default: 65536."), 16);
+        tools.append(tool("find_frame_structure", "Find frame structure",
+                          QStringLiteral("One call for the usual first question: the frame length (autocorrelation), "
+                                         "where frames start (shift) and the sync word (bits constant in every frame), "
+                                         "checked against the data, with a confidence. Apply a result with set_view "
+                                         "(columns, shift) and set_fields."),
+                          p));
+    }
+
+    {
+        QJsonObject p{{"tab", tabProp()}};
+        p["field"] = prop("string", QStringLiteral("A field name of the tab. Omit for all fields (or give offset and length)."));
+        p["offset"] = intProp(QStringLiteral("Bit offset inside the row (instead of a field)."));
+        p["length"] = intProp(QStringLiteral("Bits, 1..64 (with offset)."), 1);
+        p["little_endian"] = prop("boolean", QStringLiteral("Read whole-byte values little endian."));
+        p["first_row"] = intProp(QStringLiteral("First row. Default 0."));
+        p["max_rows"] = intProp(QStringLiteral("Rows to read, at most 1000000. Default 100000."), 1);
+        tools.append(tool("field_statistics", "Field statistics",
+                          QStringLiteral("Values of a field across the rows: range, distinct values, the most common "
+                                         "ones, whether it counts up (frame counter) or never decreases (timestamp), "
+                                         "and whether it matches the packet lengths (a length field: \"length = "
+                                         "value x 8 + 32 bits\"). Use it to name header fields."),
+                          p));
+    }
+    {
+        QJsonObject p{{"tab", tabProp()}};
+        addRange(p);
+        p["pattern"] = prop("string", QStringLiteral("A sync word to look for in every result (hex with 0x or binary): "
+                                                     "transforms where it appears rank first."));
+        p["sample_bits"] = intProp(QStringLiteral("Bits to transform from the start of the range, 4096..8388608. Default 1048576."), 4096);
+        tools.append(tool("scan_transforms", "Scan transforms",
+                          QStringLiteral("Tries the usual ways bits get disguised and ranks the results by structure: "
+                                         "inversion, bit order in bytes, NRZ-I, Manchester (both phases and polarities), "
+                                         "and every known descrambler. Lower byte entropy, a stronger autocorrelation "
+                                         "peak, or hits of the given sync word mean the transform probably undoes "
+                                         "something. Apply a winner with open_tool_output."),
+                          p));
+    }
+
+    {
+        QJsonObject p{{"tab", tabProp()}};
+        p["first_row"] = intProp(QStringLiteral("First row. Default 0."));
+        p["rows"] = intProp(QStringLiteral("Rows to show. Default: as many as fit (up to 1024)."), 1);
+        p["first_column"] = intProp(QStringLiteral("First bit inside each row. Default 0."));
+        p["columns"] = intProp(QStringLiteral("Bits per row to show. Default: the whole row."), 1);
+        p["row_bits"] = intProp(QStringLiteral("Row width in bits for this picture; default: the tab's column width."), 1);
+        p["shift"] = intProp(QStringLiteral("Bits before the first row; default: the tab's shift."));
+        tools.append(tool("render_view", "Render view",
+                          QStringLiteral("A picture of the bits laid out in rows (one pixel per bit, black = 1; wide rows "
+                                         "are scaled down to grey levels = share of ones), with the tab's fields as "
+                                         "coloured bars on top and packet padding in blue. Look at it to see frame "
+                                         "alignment, headers, counters (diagonal patterns), padding, and scrambled "
+                                         "versus structured regions at a glance. Counts as raw data for the policy."),
+                          p));
+    }
+
     // ---- actions (with the user's permission) ----
     const QString needs = QStringLiteral(" Needs the user's permission (they may be asked).");
     tools.append(action("switch_tab", "Switch tab", QStringLiteral("Shows a tab in BitDigger.") + needs,
@@ -1208,6 +1328,356 @@ std::variant<CallResult, CallJob, ActionRequest> prepareCall(const QString& name
                 out += QLatin1Char('\n');
             }
             return CallResult{out, false, QStringLiteral("%1 hits").arg(hits)};
+        });
+    }
+
+    if (name == QLatin1String("find_frame_structure")) {
+        auto r = rangeArg(args, *tab, &err);
+        if (!r) return error(err);
+        FrameFinderOptions o;
+        o.begin = r->start;
+        o.end = r->end();
+        o.maxPeriod = uintArg(args, "max_period", 0);
+        const bool values = policy.level != DataPolicy::Level::StatisticsOnly;
+        const Range range = *r;
+        return CallJob([tab, o, values, range](JobControl& control) {
+            const auto found = findFrameStructure(*tab->source, o, control);
+            if (control.cancelled()) return CallResult{QStringLiteral("Cancelled."), true, QStringLiteral("cancelled")};
+            QString out = QStringLiteral("Tab %1, %2:\n").arg(tab->id).arg(rangeText(range));
+            if (found.empty()) {
+                out += QStringLiteral("No periodic structure stands out (autocorrelation peaks are at noise level). The "
+                                      "data may be scrambled, compressed, encrypted, or framed with varying lengths "
+                                      "(try search_pattern for flags such as 0x7E, or scan_transforms).");
+                return CallResult{out, false, QStringLiteral("no structure")};
+            }
+            int i = 0;
+            for (const FrameCandidate& c : found) {
+                out += QStringLiteral("%1. period %2 bits%3, correlation %4 (%5x noise), confidence %6 %\n")
+                           .arg(++i).arg(c.period)
+                           .arg(c.period % 8 == 0 ? QStringLiteral(" (%1 bytes)").arg(c.period / 8) : QString())
+                           .arg(c.correlation, 0, 'f', 4).arg(c.correlation / c.noise, 0, 'f', 0)
+                           .arg(qRound(c.confidence * 100));
+                if (c.sync.empty()) {
+                    out += QStringLiteral("   no bits are constant in every frame (frames may not start with a sync word).\n");
+                } else {
+                    out += QStringLiteral("   frames start at shift %1; the first %2 bits of every frame are constant%3; "
+                                          "%4 % of frames match them.\n")
+                               .arg(c.shift).arg(c.constantBits)
+                               .arg(values ? QStringLiteral(" (sync %1)").arg(bitsAsHexOrBinary(c.sync)) : QStringLiteral(" (value hidden: statistics-only policy)"))
+                               .arg(c.syncHits * 100, 0, 'f', 1);
+                }
+            }
+            const FrameCandidate& b = found.front();
+            out += QStringLiteral("To show it: set_view {columns: %1, shift: %2}").arg(b.period).arg(b.shift);
+            if (!b.sync.empty()) out += QStringLiteral(", then set_fields with a sync field at offset 0, length %1").arg(b.constantBits);
+            out += QStringLiteral(".");
+            return CallResult{out, false, QStringLiteral("period %1, confidence %2 %").arg(b.period).arg(qRound(b.confidence * 100))};
+        });
+    }
+
+    if (name == QLatin1String("render_view")) {
+        if (policy.level == DataPolicy::Level::StatisticsOnly || !policy.allowImages)
+            return error(QStringLiteral("The user's data policy does not allow pictures of the data. Use the statistics tools, "
+                                        "or ask the user to allow pictures in BitDigger's AI Agents panel."));
+        RowGeometry g = tab->geometry;
+        g.rowBits = std::max<std::uint64_t>(1, uintArg(args, "row_bits", g.rowBits));
+        g.shift = uintArg(args, "shift", g.shift);
+        g.totalBits = src.bitSize();
+        const bool customRows = g.rowBits != tab->geometry.rowBits || g.shift != tab->geometry.shift;
+        const std::uint64_t first = uintArg(args, "first_row", 0);
+        if (first >= g.rowCount()) return error(QStringLiteral("first_row is past the last row (%1 rows).").arg(g.rowCount()));
+        const std::uint64_t col = uintArg(args, "first_column", 0);
+        if (col >= g.rowBits) return error(QStringLiteral("first_column is past the row width (%1 bits).").arg(g.rowBits));
+        const std::uint64_t cols = std::min(uintArg(args, "columns", g.rowBits - col), g.rowBits - col);
+        // Wide rows: several bits per pixel (grey = share of ones), at most 1024 pixels across.
+        const std::uint64_t bitsPerPixel = (cols + 1023) / 1024;
+        const std::uint64_t width = (cols + bitsPerPixel - 1) / bitsPerPixel;
+        const std::uint64_t cap = policy.level == DataPolicy::Level::Full ? (std::uint64_t{16} << 20) : policy.maxImageBits;
+        std::uint64_t rows = std::min<std::uint64_t>({uintArg(args, "rows", 1024), 1024, g.rowCount() - first});
+        rows = std::min<std::uint64_t>(rows, std::max<std::uint64_t>(1, cap / std::max<std::uint64_t>(1, cols)));
+        if (rows * cols > cap)
+            return error(QStringLiteral("One row of %1 bits is more than a picture may show under the user's policy (%2 bits). "
+                                        "Show fewer columns.").arg(cols).arg(cap));
+        if (policy.level == DataPolicy::Level::Limited && policy.selectionOnly) {
+            const BitPos a = g.rowStart(first) + col, b = g.rowStart(first + rows - 1) + col + cols;
+            if (!tab->hasSelection || a < tab->selectionStart || b > tab->selectionEnd)
+                return error(QStringLiteral("The user's data policy allows raw bits only from inside their selection."));
+        }
+        const PacketLengths* lengths = customRows ? nullptr : tab->lengths.get();
+        const std::vector<FieldRef> fields = customRows ? std::vector<FieldRef>{} : tab->fields;
+        return CallJob([tab, g, first, rows, col, cols, bitsPerPixel, width, lengths, fields](JobControl&) {
+            const int bar = fields.empty() ? 0 : 6;
+            // Small pictures are enlarged so a model can make out single bits.
+            const int scale = static_cast<int>(std::clamp<std::uint64_t>(512 / std::max<std::uint64_t>(width, rows), 1, 8));
+            QImage img(static_cast<int>(width) * scale, static_cast<int>(rows) * scale + bar, QImage::Format_RGB32);
+            img.fill(QColor(255, 255, 255));
+            static const QRgb palette[] = {qRgb(52, 152, 219), qRgb(231, 76, 60), qRgb(46, 204, 113), qRgb(155, 89, 182),
+                                           qRgb(241, 196, 15), qRgb(230, 126, 34), qRgb(26, 188, 156), qRgb(236, 64, 122)};
+            QStringList legend;
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                const FieldRef& f = fields[i];
+                const QRgb c = palette[i % std::size(palette)];
+                static const char* names[] = {"blue", "red", "green", "purple", "yellow", "orange", "teal", "pink"};
+                legend << QStringLiteral("%1 = %2").arg(QLatin1String(names[i % std::size(palette)]), QString::fromStdString(f.name));
+                for (std::uint64_t b = f.offset; b < f.offset + f.length; ++b) {
+                    if (b < col || b >= col + cols) continue;
+                    const int x0 = static_cast<int>((b - col) / bitsPerPixel) * scale;
+                    for (int x = x0; x < x0 + scale; ++x)
+                        for (int y = 0; y < bar - 1; ++y) img.setPixel(x, y, c);
+                }
+            }
+            const BitSource& s = *tab->source;
+            for (std::uint64_t r = 0; r < rows; ++r) {
+                const std::uint64_t row = first + r;
+                std::uint64_t inRow = g.bitsInRow(row);
+                const std::uint64_t packet = lengths ? std::min(inRow, lengths->at(row)) : inRow;
+                for (std::uint64_t x = 0; x < width; ++x) {
+                    const std::uint64_t b0 = col + x * bitsPerPixel;
+                    const std::uint64_t b1 = std::min(col + cols, b0 + bitsPerPixel);
+                    QRgb c;
+                    if (b0 >= inRow) {
+                        c = qRgb(225, 225, 225); // past the end of the data
+                    } else {
+                        std::uint64_t ones = 0, count = 0;
+                        for (std::uint64_t b = b0; b < std::min(b1, inRow); b += 64) {
+                            const unsigned take = static_cast<unsigned>(std::min<std::uint64_t>(64, std::min(b1, inRow) - b));
+                            ones += static_cast<std::uint64_t>(std::popcount(readBits(s, g.rowStart(row) + b, take)));
+                            count += take;
+                        }
+                        const int v = 255 - static_cast<int>(255 * ones / std::max<std::uint64_t>(1, count));
+                        c = b0 >= packet ? qRgb(v / 2 + 60, v / 2 + 90, 200) : qRgb(v, v, v); // padding: blue
+                    }
+                    for (int yy = 0; yy < scale; ++yy)
+                        for (int xx = 0; xx < scale; ++xx)
+                            img.setPixel(static_cast<int>(x) * scale + xx, static_cast<int>(r) * scale + yy + bar, c);
+                }
+            }
+            QByteArray png;
+            QBuffer buffer(&png);
+            buffer.open(QIODevice::WriteOnly);
+            img.save(&buffer, "PNG");
+            QString text = QStringLiteral("Tab %1: rows %2-%3 of %4 bits (shift %5), bits %6-%7 of each row; ")
+                               .arg(tab->id).arg(first).arg(first + rows - 1).arg(g.rowBits).arg(g.shift).arg(col).arg(col + cols - 1);
+            text += bitsPerPixel == 1 ? QStringLiteral("one pixel per bit, black = 1, white = 0")
+                                      : QStringLiteral("each pixel is %1 bits, grey level = share of ones (black = all 1)").arg(bitsPerPixel);
+            if (scale > 1) text += QStringLiteral(", enlarged %1x").arg(scale);
+            if (!legend.isEmpty()) text += QStringLiteral(". Bars on top mark fields: %1").arg(legend.join(QStringLiteral(", ")));
+            if (lengths) text += QStringLiteral(". Blue = padding after each packet");
+            text += QLatin1Char('.');
+            CallResult res{text, false, QStringLiteral("%1 x %2 picture").arg(img.width()).arg(img.height())};
+            res.png = png;
+            return res;
+        });
+    }
+
+    if (name == QLatin1String("field_statistics")) {
+        struct F {
+            QString name;
+            std::uint64_t offset, length;
+        };
+        std::vector<F> fields;
+        const QString fieldName = args.value("field").toString();
+        if (!fieldName.isEmpty()) {
+            for (const FieldRef& f : tab->fields)
+                if (QString::fromStdString(f.name) == fieldName) fields.push_back({fieldName, f.offset, f.length});
+            if (fields.empty()) return error(QStringLiteral("Tab %1 has no field \"%2\".").arg(tab->id).arg(fieldName));
+        } else if (args.contains("offset")) {
+            const std::uint64_t len = uintArg(args, "length", 8);
+            fields.push_back({QStringLiteral("bits %1-%2").arg(uintArg(args, "offset", 0)).arg(uintArg(args, "offset", 0) + len - 1),
+                              uintArg(args, "offset", 0), len});
+        } else {
+            for (const FieldRef& f : tab->fields) fields.push_back({QString::fromStdString(f.name), f.offset, f.length});
+            if (fields.empty()) return error(QStringLiteral("Tab %1 has no fields: give a field, or offset and length."));
+        }
+        for (const F& f : fields)
+            if (f.length == 0 || f.length > 64 || f.offset + f.length > tab->geometry.rowBits)
+                return error(QStringLiteral("Field %1 must be 1..64 bits inside the row of %2 bits.").arg(f.name).arg(tab->geometry.rowBits));
+        const bool little = boolArg(args, "little_endian", false);
+        const std::uint64_t first = uintArg(args, "first_row", 0);
+        const std::uint64_t maxRows = std::clamp<std::uint64_t>(uintArg(args, "max_rows", 100000), 1, 1'000'000);
+        const bool values = policy.level != DataPolicy::Level::StatisticsOnly;
+        return CallJob([tab, fields, little, first, maxRows, values](JobControl& control) {
+            const RowGeometry& g = tab->geometry;
+            const std::uint64_t rows = g.rowCount() > first ? std::min(maxRows, g.rowCount() - first) : 0;
+            if (rows == 0) return error(QStringLiteral("No rows from row %1.").arg(first));
+            QString out = QStringLiteral("Tab %1, rows %2-%3 (rows of %4 bits):\n").arg(tab->id).arg(first).arg(first + rows - 1).arg(g.rowBits);
+            for (const F& f : fields) {
+                if (control.cancelled()) break;
+                std::vector<std::uint64_t> v;
+                std::vector<std::uint64_t> rowsUsed;
+                for (std::uint64_t r = first; r < first + rows; ++r) {
+                    std::uint64_t inRow = g.bitsInRow(r);
+                    if (tab->lengths) inRow = std::min(inRow, tab->lengths->at(r));
+                    if (f.offset + f.length > inRow) continue;
+                    std::uint64_t x = readBits(*tab->source, g.rowStart(r) + f.offset, static_cast<unsigned>(f.length));
+                    if (little && f.length % 8 == 0 && f.length > 8) {
+                        std::uint64_t sw = 0;
+                        for (unsigned i = 0; i < f.length / 8; ++i) sw = (sw << 8) | ((x >> (8 * i)) & 0xFF);
+                        x = sw;
+                    }
+                    v.push_back(x);
+                    rowsUsed.push_back(r);
+                }
+                out += QStringLiteral("%1 (bits %2-%3, %4 bits):").arg(f.name).arg(f.offset).arg(f.offset + f.length - 1).arg(f.length);
+                if (v.empty()) {
+                    out += QStringLiteral(" not inside any row.\n");
+                    continue;
+                }
+                std::map<std::uint64_t, std::uint64_t> counts;
+                for (std::uint64_t x : v) ++counts[x];
+                const auto [mn, mx] = std::minmax_element(v.begin(), v.end());
+                out += QStringLiteral(" %1 rows, %2 distinct values").arg(v.size()).arg(counts.size());
+                if (values) out += QStringLiteral(", %1..%2").arg(*mn).arg(*mx);
+                out += QLatin1Char('\n');
+                if (counts.size() == 1) {
+                    out += values ? QStringLiteral("  constant: %1 (0x%2)\n").arg(*mn).arg(QString::number(*mn, 16).toUpper())
+                                  : QStringLiteral("  constant\n");
+                    continue;
+                }
+                const std::uint64_t mask = f.length == 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << f.length) - 1;
+                std::uint64_t up = 0, down = 0, nondecreasing = 0;
+                for (std::size_t i = 1; i < v.size(); ++i) {
+                    if (v[i] == ((v[i - 1] + 1) & mask)) ++up;
+                    if (v[i] == ((v[i - 1] - 1) & mask)) ++down;
+                    if (v[i] >= v[i - 1]) ++nondecreasing;
+                }
+                const double pairs = double(v.size() - 1);
+                if (up / pairs > 0.9) out += QStringLiteral("  counts up by 1 per row in %1 % of rows (frame counter; it wraps at %2)\n").arg(up / pairs * 100, 0, 'f', 1).arg(mask);
+                else if (down / pairs > 0.9) out += QStringLiteral("  counts down by 1 per row in %1 % of rows\n").arg(down / pairs * 100, 0, 'f', 1);
+                else if (nondecreasing / pairs > 0.95) out += QStringLiteral("  never decreases in %1 % of rows (a timestamp or sequence number?)\n").arg(nondecreasing / pairs * 100, 0, 'f', 1);
+                if (tab->lengths) {
+                    for (std::uint64_t unit : {8, 1, 16, 32}) {
+                        std::map<long long, std::uint64_t> diffs;
+                        for (std::size_t i = 0; i < v.size(); ++i)
+                            ++diffs[static_cast<long long>(tab->lengths->at(rowsUsed[i])) - static_cast<long long>(v[i] * unit)];
+                        auto best = std::max_element(diffs.begin(), diffs.end(), [](auto& a, auto& b) { return a.second < b.second; });
+                        if (double(best->second) / double(v.size()) >= 0.95) {
+                            out += QStringLiteral("  matches the packet lengths in %1 % of rows: length = value x %2 %3 %4 bits (a length field)\n")
+                                       .arg(double(best->second) / double(v.size()) * 100, 0, 'f', 1)
+                                       .arg(unit == 1 ? QStringLiteral("1 bit") : QStringLiteral("%1 bits").arg(unit))
+                                       .arg(best->first < 0 ? QStringLiteral("-") : QStringLiteral("+"))
+                                       .arg(std::llabs(best->first));
+                            break;
+                        }
+                    }
+                } else if (*mx > 0 && *mx * 8 <= g.rowBits && counts.size() > 2) {
+                    out += QStringLiteral("  every value x 8 fits in the row: could be a length in bytes (set_packet_lengths to try)\n");
+                }
+                if (values && counts.size() > 1) {
+                    std::vector<std::pair<std::uint64_t, std::uint64_t>> top(counts.begin(), counts.end());
+                    std::sort(top.begin(), top.end(), [](auto& a, auto& b) { return a.second > b.second; });
+                    QStringList t;
+                    for (std::size_t i = 0; i < std::min<std::size_t>(6, top.size()); ++i)
+                        t << QStringLiteral("%1 (%2)").arg(top[i].first).arg(pct(double(top[i].second) / double(v.size())));
+                    out += QStringLiteral("  most common: %1\n").arg(t.join(QStringLiteral(", ")));
+                }
+            }
+            return CallResult{out, false, QStringLiteral("%1 fields").arg(fields.size())};
+        });
+    }
+
+    if (name == QLatin1String("scan_transforms")) {
+        auto r = rangeArg(args, *tab, &err);
+        if (!r) return error(err);
+        std::optional<BitPattern> pattern;
+        const QString text = args.value("pattern").toString().trimmed();
+        if (!text.isEmpty()) {
+            std::string perr;
+            const bool hex = text.startsWith(QLatin1String("0x"), Qt::CaseInsensitive) || text.contains(QRegularExpression(QStringLiteral("[2-9a-fA-F]")));
+            pattern = hex ? parseHexPattern(text.toStdString(), &perr) : parseBinaryPattern(text.toStdString(), &perr);
+            if (!pattern || pattern->size() == 0) return error(QStringLiteral("Bad pattern: %1").arg(QString::fromStdString(perr)));
+        }
+        const std::uint64_t n = std::min(r->length, std::clamp<std::uint64_t>(uintArg(args, "sample_bits", 1 << 20), 4096, 1 << 23));
+        const ITool* scrambler = findAnalysisTool(ws, QStringLiteral("coding.scrambler"));
+        const Range range{r->start, n};
+        return CallJob([tab, range, pattern, scrambler](JobControl& control) {
+            const BitSource& src = *tab->source;
+            const std::vector<std::uint8_t> in = unpack(src, range.start, range.length);
+            struct Result {
+                QString name;
+                Structure st;
+                QString note;
+            };
+            std::vector<Result> results;
+            auto add = [&](const QString& name, const std::vector<std::uint8_t>& bits, QString note = {}) {
+                if (bits.size() < 1024) return;
+                const auto s = pack(bits, "t");
+                results.push_back({name, structureOf(*s, pattern), note});
+            };
+            add(QStringLiteral("as is"), in);
+            {
+                auto v = in;
+                for (auto& b : v) b ^= 1;
+                add(QStringLiteral("inverted"), v);
+            }
+            {
+                auto v = in;
+                for (std::size_t i = 0; i + 8 <= v.size(); i += 8) std::reverse(v.begin() + static_cast<std::ptrdiff_t>(i), v.begin() + static_cast<std::ptrdiff_t>(i + 8));
+                add(QStringLiteral("bit order reversed in each byte (LSB first)"), v);
+            }
+            for (int inv = 0; inv < 2; ++inv) {
+                std::vector<std::uint8_t> v(in.size());
+                for (std::size_t i = 0; i < in.size(); ++i) v[i] = static_cast<std::uint8_t>((in[i] ^ (i ? in[i - 1] : 0) ^ inv) & 1);
+                add(inv ? QStringLiteral("NRZ-I decode (a change = 0)") : QStringLiteral("NRZ-I decode (a change = 1)"), v);
+            }
+            for (int phase = 0; phase < 2; ++phase) {
+                for (int pol = 0; pol < 2; ++pol) {
+                    std::vector<std::uint8_t> v;
+                    std::uint64_t bad = 0, pairs = 0;
+                    for (std::size_t i = static_cast<std::size_t>(phase); i + 1 < in.size(); i += 2, ++pairs) {
+                        if (in[i] == in[i + 1]) ++bad;
+                        v.push_back(static_cast<std::uint8_t>(in[i] ^ pol));
+                    }
+                    const double badShare = pairs ? double(bad) / double(pairs) : 1;
+                    if (badShare < 0.2)
+                        add(QStringLiteral("Manchester decode (phase %1, %2)").arg(phase).arg(pol ? QStringLiteral("01 = 1") : QStringLiteral("10 = 1")), v,
+                            QStringLiteral("%1 % invalid pairs").arg(badShare * 100, 0, 'f', 1));
+                    else if (phase == 0 && pol == 0)
+                        results.push_back({QStringLiteral("Manchester decode"), Structure{}, QStringLiteral("not Manchester: %1 % of bit pairs are 00 or 11").arg(badShare * 100, 0, 'f', 0)});
+                }
+            }
+            if (scrambler) {
+                const auto defs = scrambler->params();
+                const auto preset = std::find_if(defs.begin(), defs.end(), [](const ParamDef& d) { return d.id == "preset"; });
+                const auto sample = pack(in, "sample");
+                if (preset != defs.end()) {
+                    for (std::size_t i = 1; i < preset->choices.size() && !control.cancelled(); ++i) {
+                        QString perr;
+                        ParamValues pv = paramValuesFromJson(defs, QJsonObject{{"preset", static_cast<int>(i)}, {"mode", 0}}, &perr);
+                        if (!perr.isEmpty()) continue;
+                        ToolInput tin{*sample, 0, sample->bitSize(), RowGeometry{sample->bitSize(), 8, 0}, {}};
+                        if (!scrambler->validate(pv, tin).empty()) continue;
+                        BitWriter w;
+                        ToolOutput o{w, {}, {}, 0, {}};
+                        JobControl c;
+                        scrambler->run(tin, pv, o, c);
+                        if (w.bitCount() < 1024) continue;
+                        const auto outBits = w.finish("d");
+                        const QString label = QString::fromStdString(preset->choices[i]).section(QLatin1Char(':'), 0, 0);
+                        results.push_back({QStringLiteral("descramble: %1").arg(label), structureOf(*outBits, pattern), {}});
+                    }
+                }
+            }
+            if (control.cancelled()) return CallResult{QStringLiteral("Cancelled."), true, QStringLiteral("cancelled")};
+            const double perMbit = 1048576.0 / double(range.length);
+            auto score = [&](const Result& x) {
+                return (pattern ? double(x.st.patternHits) * perMbit : 0.0) * 10 + (8 - x.st.entropy) * 20 + std::min(x.st.peakZ, 200.0);
+            };
+            std::stable_sort(results.begin(), results.end(), [&](const Result& a, const Result& b) { return score(a) > score(b); });
+            QString out = QStringLiteral("Tab %1, %2 bits from bit %3, transforms ranked by structure (byte entropy: 8 = random; "
+                                         "autocorrelation peak in noise units at lags 8..4096%4):\n")
+                              .arg(tab->id).arg(range.length).arg(range.start)
+                              .arg(pattern ? QStringLiteral("; hits of the pattern with up to 1/16 bit errors") : QString());
+            for (const Result& x : results) {
+                out += QStringLiteral("  %1: entropy %2, peak %3x").arg(x.name).arg(x.st.entropy, 0, 'f', 3).arg(x.st.peakZ, 0, 'f', 0);
+                if (x.st.peakLag) out += QStringLiteral(" at lag %1").arg(x.st.peakLag);
+                if (pattern) out += QStringLiteral(", %1 pattern hits").arg(x.st.patternHits);
+                if (!x.note.isEmpty()) out += QStringLiteral(" (%1)").arg(x.note);
+                out += QLatin1Char('\n');
+            }
+            out += QStringLiteral("A transform clearly above \"as is\" is worth applying (open_tool_output with bits.reverse, "
+                                  "line.differential, line.manchester or coding.scrambler).");
+            return CallResult{out, false, results.empty() ? QStringLiteral("nothing") : QStringLiteral("best: %1").arg(results.front().name)};
         });
     }
 

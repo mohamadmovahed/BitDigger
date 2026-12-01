@@ -3292,3 +3292,48 @@ TEST_CASE("AI chat panel: bit links select data", "[gui][agent][chat]") {
     CHECK(w.view()->selectionStart() == 80);
     CHECK(w.view()->selectionEnd() == 96);
 }
+
+TEST_CASE("Find Frame Structure applies columns, shift and a sync field", "[gui][frames]") {
+    qputenv("BITDIGGER_PLUGIN_PATH", BITDIGGER_TEST_PLUGIN_DIR);
+    std::mt19937 rng(5);
+    QByteArray bytes;
+    for (int i = 0; i < 10; ++i) bytes += char(rng());
+    for (int f = 0; f < 200; ++f) {
+        bytes += char(0x47);
+        bytes += char(0x1F);
+        for (int i = 2; i < 188; ++i) bytes += char(rng());
+    }
+    QTemporaryDir dir;
+    QFile file(dir.filePath("x.ts"));
+    REQUIRE(file.open(QIODevice::WriteOnly));
+    file.write(bytes);
+    file.close();
+    MainWindow w;
+    w.resize(1200, 700);
+    w.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&w));
+    REQUIRE(w.openFile(file.fileName()));
+    QTimer closer;
+    bool accepted = false;
+    QObject::connect(&closer, &QTimer::timeout, [&] {
+        auto* d = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!d || !d->findChild<QTableWidget*>("candidates")) return;
+        accepted = true;
+        d->accept();
+    });
+    closer.start(50);
+    QAction* action = nullptr;
+    for (QAction* a : w.findChildren<QAction*>())
+        if (a->text().remove('&') == "Find Frame Structure...") action = a;
+    REQUIRE(action);
+    action->trigger();
+    for (int i = 0; i < 200 && !accepted; ++i) QTest::qWait(20);
+    QTest::qWait(50);
+    REQUIRE(accepted);
+    CHECK(w.view()->rowBits() == 1504);
+    CHECK(w.view()->shift() == 80);
+    const auto fields = w.findChild<FieldPanel*>()->fields();
+    REQUIRE(fields.size() == 1);
+    CHECK(fields[0].name == "sync");
+    CHECK(fields[0].length >= 16);
+}

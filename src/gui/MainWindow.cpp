@@ -3579,7 +3579,14 @@ void MainWindow::buildToolsMenu() {
                 m_act["autocorr"]->setToolTip(tr("Correlation of the bits (as -1 / +1) with themselves at every lag: finds frame periods"));
                 connect(m_act["autocorr"], &QAction::triggered, this, &MainWindow::autocorrelationTool);
             }
+            if (!m_act.count("frame-finder")) {
+                m_act["frame-finder"] = new QAction(tr("Find &Frame Structure..."), this);
+                m_act["frame-finder"]->setShortcut(QKeySequence(tr("Ctrl+Alt+F")));
+                m_act["frame-finder"]->setToolTip(tr("Frame length, frame start and sync word in one step"));
+                connect(m_act["frame-finder"], &QAction::triggered, this, &MainWindow::findFrameStructureTool);
+            }
             if (!sub->isEmpty()) sub->addSeparator();
+            sub->addAction(m_act["frame-finder"]);
             sub->addAction(m_act["autocorr"]);
         }
         if (category == QStringLiteral("Frames")) {

@@ -144,6 +144,7 @@ private:
     // DVB-S2 (MainWindowDvb.cpp)
     void bbFrameAnalysis();
     void autocorrelationTool(); ///< MainWindowAutocorr.cpp
+    void findFrameStructureTool(); ///< MainWindowFrameFinder.cpp
     void insertTab();           ///< MainWindowInsert.cpp
     void lengthsFromField();    ///< MainWindowLengths.cpp
     void clearLengths();
