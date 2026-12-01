@@ -2,6 +2,7 @@
 // GUI smoke tests, run with QT_QPA_PLATFORM=offscreen.
 #include "gui/BitView.h"
 #include "coding/Crc.h"
+#include "coding/Lfsr.h"
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
 #include "core/FrameSort.h"
@@ -3336,4 +3337,209 @@ TEST_CASE("Find Frame Structure applies columns, shift and a sync field", "[gui]
     REQUIRE(fields.size() == 1);
     CHECK(fields[0].name == "sync");
     CHECK(fields[0].length >= 16);
+}
+
+namespace {
+std::string bitsFromHex(const std::string& hex) {
+    std::string out;
+    for (char c : hex) {
+        const int v = std::isdigit(static_cast<unsigned char>(c)) ? c - '0' : std::toupper(c) - 'A' + 10;
+        for (int k = 3; k >= 0; --k) out += ((v >> k) & 1) ? '1' : '0';
+    }
+    return out;
+}
+std::string bitsFromBytes(const std::vector<std::uint8_t>& bytes) {
+    std::string out;
+    for (auto b : bytes)
+        for (int k = 7; k >= 0; --k) out += ((b >> k) & 1) ? '1' : '0';
+    return out;
+}
+} // namespace
+
+TEST_CASE("Decoders: Gray, 8b/10b, 64b/66b", "[gui][plugins][decoders]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* gray = registry.find("line.gray");
+    const ITool* e8b = registry.find("line.8b10b");
+    const ITool* e64 = registry.find("line.64b66b");
+    REQUIRE(gray);
+    REQUIRE(e8b);
+    REQUIRE(e64);
+
+    ParamValues g;
+    g.set("mode", 1);
+    g.set("word", 4);
+    CHECK(runRegistryTool(*gray, *fromBits("0110" "1000"), g).first == "0101" "1100");
+    std::vector<std::uint8_t> all;
+    for (int i = 0; i < 256; ++i) all.push_back(static_cast<std::uint8_t>(i));
+    g.set("word", 8);
+    const std::string encoded = runRegistryTool(*gray, *fromBits(bitsFromBytes(all)), g).first;
+    g.set("mode", 0);
+    CHECK(runRegistryTool(*gray, *fromBits(encoded), g).first == bitsFromBytes(all));
+
+    // 8b/10b: K28.5 with RD- is 001111 1010; D21.5 is 101010 1010.
+    ParamValues e;
+    e.set("mode", 1);
+    e.set("comma", 1);
+    const std::string text = "Hello, 8b/10b world";
+    const std::string plain = bitsFromBytes(std::vector<std::uint8_t>(text.begin(), text.end()));
+    const auto [coded, encReport] = runRegistryTool(*e8b, *fromBits(plain), e);
+    CHECK(coded.substr(0, 10) == "0011111010");
+    CHECK(runRegistryTool(*e8b, *fromBits(bitsFromHex("B5")), ParamValues{}).first.size() == 0); // too short: nothing
+    e.set("mode", 0);
+    e.set("align", 0);
+    const auto [decoded, report] = runRegistryTool(*e8b, *fromBits("101" + coded), e); // 3 junk bits first
+    INFO(report);
+    CHECK(decoded.substr(8, plain.size()) == plain); // after the K28.5 byte (0xBC)
+    CHECK(decoded.substr(0, 8) == "10111100");
+    CHECK(report.find("K28.5 x1") != std::string::npos);
+    CHECK(report.find(" 0 invalid, 0 running-disparity errors") != std::string::npos);
+    std::string broken = coded;
+    broken.replace(30, 10, "1111111111");
+    CHECK(runRegistryTool(*e8b, *fromBits(broken), e).second.find(" 1 invalid") != std::string::npos);
+
+    // 64b/66b: 200 blocks, payloads scrambled with x^58 + x^39 + 1, 5 junk bits in front.
+    std::mt19937 rng(9);
+    std::vector<std::string> payloads;
+    std::string stream = "10110";
+    coding::Scrambler scr(*coding::parsePolynomial("x^58 + x^39 + 1"), coding::Scrambler::Type::Multiplicative, false,
+                          std::vector<std::uint8_t>(58, 0));
+    for (int b = 0; b < 200; ++b) {
+        const bool controlBlock = b % 2;
+        std::string payload;
+        for (int k = 0; k < 64; ++k) payload += (rng() & 1) ? '1' : '0';
+        if (controlBlock) payload.replace(0, 8, "01111000"); // block type 0x1E, least significant bit first
+        payloads.push_back(payload);
+        stream += controlBlock ? "10" : "01";
+        for (char c : payload) stream += scr.process(c == '1') ? '1' : '0';
+    }
+    ParamValues d64;
+    d64.set("descramble", 1);
+    const auto [blocks, r64] = runRegistryTool(*e64, *fromBits(stream), d64);
+    INFO(r64);
+    CHECK(r64.find("offset 5 (100.0 % valid") != std::string::npos);
+    CHECK(r64.find("100 data blocks, 100 control blocks, 0 invalid") != std::string::npos);
+    CHECK(r64.find("0x1E C (idle / control) x100") != std::string::npos);
+    REQUIRE(blocks.size() == 200 * 64);
+    for (int b = 1; b < 200; ++b) CHECK(blocks.substr(static_cast<std::size_t>(b) * 64, 64) == payloads[static_cast<std::size_t>(b)]);
+}
+
+TEST_CASE("Decoders: CAN, ASN.1 BER", "[gui][plugins][decoders]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* can = registry.find("protocols.can");
+    const ITool* ber = registry.find("protocols.ber");
+    REQUIRE(can);
+    REQUIRE(ber);
+
+    // A CAN encoder: fields, CRC-15, bit stuffing, then delimiters and idle.
+    auto frame = [](std::uint32_t id, bool ext, std::vector<std::uint8_t> data) {
+        std::vector<std::uint8_t> f{0};
+        auto put = [&](std::uint64_t v, int n) {
+            for (int k = n - 1; k >= 0; --k) f.push_back(static_cast<std::uint8_t>((v >> k) & 1));
+        };
+        if (ext) {
+            put(id >> 18, 11);
+            put(1, 1); // SRR
+            put(1, 1); // IDE
+            put(id & 0x3FFFF, 18);
+            put(0, 3); // RTR, r1, r0
+        } else {
+            put(id, 11);
+            put(0, 3); // RTR, IDE, r0
+        }
+        put(data.size(), 4);
+        for (auto b : data) put(b, 8);
+        const coding::CrcParams crc{"CAN", 15, 0x4599, 0, false, false, 0, 0};
+        put(coding::crcBits(crc, f.data(), f.size()), 15);
+        std::string out;
+        int run = 0, last = -1;
+        for (auto b : f) {
+            out += b ? '1' : '0';
+            run = b == last ? run + 1 : 1;
+            last = b;
+            if (run == 5) {
+                out += b ? '0' : '1';
+                last = !b;
+                run = 1;
+            }
+        }
+        return out + "1" "0" "1" "1111111" "111";
+    };
+    const std::string bus = "11111111111" + frame(0x123, false, {0xDE, 0xAD, 0xBE, 0xEF}) + "1111" +
+                            frame(0x18DAF110, true, {0x02, 0x10, 0x03}) + "11111";
+    const auto [rows, report] = runRegistryTool(*can, *fromBits(bus), ParamValues{});
+    INFO(report);
+    CHECK(report.find("2 CAN frames, 0 with a CRC error, 0 stuffing errors") != std::string::npos);
+    CHECK(report.find("ID 0x123, DLC 4, data DE AD BE EF, CRC ok") != std::string::npos);
+    CHECK(report.find("ID 0x18DAF110 (29-bit), DLC 3, data 02 10 03, CRC ok") != std::string::npos);
+    std::string bad = bus;
+    bad[30] = bad[30] == '1' ? '0' : '1';
+    CHECK(runRegistryTool(*can, *fromBits(bad), ParamValues{}).second.find("CAN frames") != std::string::npos);
+
+    // SEQUENCE { INTEGER 5, OCTET STRING "hi", OBJECT IDENTIFIER 1.2.840.113549 }
+    const auto [none, tree] = runRegistryTool(*ber, *fromBits(bitsFromHex("300F020105040268690606" "2A864886F70D")), ParamValues{});
+    INFO(tree);
+    CHECK(tree.find("1 top-level BER element") != std::string::npos);
+    CHECK(tree.find("byte 0: SEQUENCE, 15 bytes") != std::string::npos);
+    CHECK(tree.find("  byte 2: INTEGER, 1 bytes = 5") != std::string::npos);
+    CHECK(tree.find("OCTET STRING, 2 bytes = 68 69") != std::string::npos);
+    CHECK(tree.find("OBJECT IDENTIFIER, 6 bytes = 1.2.840.113549") != std::string::npos);
+    CHECK(runRegistryTool(*ber, *fromBits(bitsFromHex("FFFFFFFF")), ParamValues{}).second.find("No BER element") != std::string::npos);
+}
+
+TEST_CASE("Decoders: AIS and Mode S / ADS-B", "[gui][plugins][decoders]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* ais = registry.find("protocols.ais");
+    const ITool* modes = registry.find("protocols.modes");
+    REQUIRE(ais);
+    REQUIRE(modes);
+
+    // An AIS type 1 message built here, armored into a sentence with its checksum.
+    std::vector<std::uint8_t> m(168, 0);
+    auto put = [&](std::size_t pos, int len, long long v) {
+        for (int k = 0; k < len; ++k) m[pos + static_cast<std::size_t>(k)] = static_cast<std::uint8_t>((v >> (len - 1 - k)) & 1);
+    };
+    put(0, 6, 1);
+    put(8, 30, 123456789);
+    put(50, 10, 50);                      // 5.0 kn
+    put(61, 28, -20 * 600000 - 150000);   // lon -20.25
+    put(89, 27, 10 * 600000 + 300000);    // lat 10.5
+    put(116, 12, 900);                    // course 90
+    put(128, 9, 511);
+    std::string payload;
+    for (std::size_t i = 0; i < m.size(); i += 6) {
+        int v = 0;
+        for (int k = 0; k < 6; ++k) v = v * 2 + m[i + static_cast<std::size_t>(k)];
+        payload += static_cast<char>(v < 40 ? v + 48 : v + 56);
+    }
+    const std::string body = "AIVDM,1,1,,A," + payload + ",0";
+    unsigned sum = 0;
+    for (char c : body) sum ^= static_cast<unsigned char>(c);
+    char check[4];
+    std::snprintf(check, sizeof check, "%02X", sum);
+    const std::string text = "noise\r\n!" + body + "*" + check + "\r\n!AIVDM,1,1,,A,15RTgt0PAso;90TKcjM8h6g208CQ,0*4A\r\n";
+    const auto [rows, report] = runRegistryTool(*ais, *fromBits(bitsFromBytes(std::vector<std::uint8_t>(text.begin(), text.end()))), ParamValues{});
+    INFO(report);
+    CHECK(report.find("2 AIS messages.") != std::string::npos);
+    CHECK(report.find("type 1, MMSI 123456789 (position report): under way using engine, 5.0 kn, lat 10.50000, lon -20.25000, course 90.0") != std::string::npos);
+    CHECK(report.find("MMSI 371798000") != std::string::npos);
+    CHECK(report.find("12.3 kn, lat 48.38163, lon -123.39538") != std::string::npos);
+
+    // ADS-B: call sign, an odd and an even airborne position (the even one last), velocity; at odd bit offsets.
+    std::mt19937 rng(4);
+    std::string stream;
+    for (const char* hex : {"8D4840D6202CC371C32CE0576098", "8D40621D58C386435CC412692AD6", "8D40621D58C382D690C8AC2863A7",
+                            "8D485020994409940838175B284F"}) {
+        for (int k = 0; k < 37; ++k) stream += (rng() & 1) ? '1' : '0';
+        stream += bitsFromHex(hex);
+    }
+    const auto [msgs, adsb] = runRegistryTool(*modes, *fromBits(stream), ParamValues{});
+    INFO(adsb);
+    CHECK(adsb.find("4 Mode S messages from 3 aircraft") != std::string::npos);
+    CHECK(adsb.find("aircraft 4840D6, TC 4: call sign KLM1023") != std::string::npos);
+    CHECK(adsb.find("altitude 38000 ft") != std::string::npos);
+    CHECK(adsb.find("position lat 52.25720, lon 3.91937") != std::string::npos);
+    CHECK(adsb.find("ground speed 159.2 kt, track 182.9, vertical rate -832 ft/min") != std::string::npos);
 }

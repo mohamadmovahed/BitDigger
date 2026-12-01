@@ -308,6 +308,19 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   bit under the mouse pointer as it moves over the data.
 - **Columns** (toolbar): the number of bits in each row (the frame width); next to it, what that is in the
   current format and the total number of rows.
+- **Decoders** (plugin `bitdigger_decoders`):
+  - **Gray Code** (Line Codes): Gray ↔ binary for words of 1–64 bits.
+  - **8b/10b** (Line Codes): decode aligned on the K28.5 comma, with control characters, invalid symbols and
+    running-disparity errors in the report; or encode (Gigabit Ethernet, Fibre Channel, PCIe 1–2, SATA, USB 3.0).
+  - **64b/66b** (Line Codes): block alignment from the sync headers, x^58 + x^39 + 1 descrambling, payloads one
+    block per row, control block types in the report (10G+ Ethernet).
+  - **CAN Frames** (Protocols): classic CAN 2.0A/B from bus bits — destuffing, identifier, DLC, data, CRC-15 — one
+    frame per row.
+  - **ASN.1 BER / DER** (Protocols): the tag / length / value tree with integers, strings, OIDs and times.
+  - **AIS** (Protocols): NMEA `!AIVDM` sentences (multi-part joined, checksums checked) or message bits per row;
+    position reports, base stations, static and voyage data.
+  - **Mode S / ADS-B** (Protocols): DF17/18 squitters and DF11 replies found at any bit by their CRC-24; call sign,
+    altitude, CPR position (even + odd frame) and velocity.
 - **Randomness Tests (NIST)** (Tools → Analysis): frequency, block frequency, runs, longest run, serial, approximate
   entropy, cumulative sums and linear complexity after NIST SP 800-22, with P-values and a verdict. Encrypted or
   well-compressed data passes; scrambled-but-structured data fails (an LFSR fails linear complexity).
