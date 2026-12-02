@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(BitDigger
-    VERSION 0.4.0
+    VERSION 0.5.0
     DESCRIPTION "Bit-level analyzer for large binary files"
     HOMEPAGE_URL "https://github.com/mohamadmovahed/BitDigger"
     LANGUAGES CXX)
