@@ -4,6 +4,7 @@ qt_add_library(bitdigger_gui STATIC
     MathInput.h MathInput.cpp
     AgentPanel.h AgentPanel.cpp
     ChatPanel.h ChatPanel.cpp
+    ReportDialog.h ReportDialog.cpp
     GotoDialog.h GotoDialog.cpp
     InspectorPanel.h InspectorPanel.cpp
     BookmarkPanel.h BookmarkPanel.cpp

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/MainWindow.h"
 #include "agent/AgentServer.h"
+#include "gui/ReportDialog.h"
 #include "gui/MathInput.h"
 
 #include "core/Export.h"
@@ -89,6 +90,8 @@ namespace bd {
 namespace {
 constexpr int kMaxRecent = 10;
 constexpr int kMaxRowBits = 1 << 20;
+/// Saved dock layouts carry this; raise it when the default arrangement changes (2: right panels as tabs).
+constexpr int kLayoutVersion = 2;
 
 QString settingsKey(DisplayFormat f) {
     return QString::fromLatin1(formatName(f).data(), static_cast<qsizetype>(formatName(f).size()));
@@ -758,8 +761,12 @@ void MainWindow::createDocks() {
     m_packetDock->setObjectName("packetDock");
     m_packetDock->setWidget(m_packetPanel);
     addDockWidget(Qt::RightDockWidgetArea, m_packetDock);
-    tabifyDockWidget(m_bookmarkDock, m_fieldDock); // Bookmarks, Fields and Packet share one area as tabs
-    tabifyDockWidget(m_fieldDock, m_packetDock);
+    // The right-hand panels share one area as tabs (each gets the full height): Selection, Inspector, Fields,
+    // Bookmarks, Packet (and AI Chat, MainWindowAgent.cpp).
+    tabifyDockWidget(m_selectionDock, m_inspectorDock);
+    tabifyDockWidget(m_inspectorDock, m_fieldDock);
+    tabifyDockWidget(m_fieldDock, m_bookmarkDock);
+    tabifyDockWidget(m_bookmarkDock, m_packetDock);
     m_fieldDock->raise();
     connect(m_packetPanel, &PacketPanel::selectBits, this, [this](BitPos start, std::uint64_t bits) {
         m_view->setSelectionMode(SelectionMode::Linear);
@@ -1077,7 +1084,7 @@ void MainWindow::loadSettings() {
     if (!restoreGeometry(s.value("window/geometry").toByteArray())) {
         resize(1300, 800);
     }
-    restoreState(s.value("window/state").toByteArray());
+    restoreState(s.value("window/state").toByteArray(), kLayoutVersion); // a layout saved by an older version is ignored
 }
 
 void MainWindow::saveSettings() const {
@@ -1095,7 +1102,7 @@ void MainWindow::saveSettings() const {
     s.setValue("image/pixelSize", m_view->pixelSize());
     s.setValue("image/oneIsWhite", m_view->oneIsWhite());
     s.setValue("window/geometry", saveGeometry());
-    s.setValue("window/state", saveState());
+    s.setValue("window/state", saveState(kLayoutVersion));
     const BcdOptions& bcd = m_view->bcdOptions();
     s.setValue("bcd/code", static_cast<int>(bcd.code));
     s.setValue("bcd/swapNibbles", bcd.swapNibbles);
@@ -2185,7 +2192,7 @@ void MainWindow::runSavedRecipe(const QString& path) {
             m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(result->rowBits, kMaxRowBits)));
         }
         if (!result->report.empty()) {
-            QMessageBox::information(this, tr("Recipe %1").arg(name), QString::fromStdString(result->report));
+            showReport(this, tr("Recipe %1").arg(name), QString::fromStdString(result->report));
         } else if (!result->bits) {
             QMessageBox::information(this, tr("Recipe %1").arg(name), tr("The recipe produced no output."));
         }
@@ -3782,7 +3789,7 @@ void MainWindow::runTool(const ITool* tool) {
             m_rowSpin->setValue(static_cast<int>(std::min<std::uint64_t>(output->rowBits, kMaxRowBits)));
         }
         if (!output->report.empty()) {
-            QMessageBox::information(this, toolName, QString::fromStdString(output->report));
+            showReport(this, toolName, QString::fromStdString(output->report));
         } else if (!output->bits) {
             QMessageBox::information(this, toolName, tr("The tool produced no output."));
         }

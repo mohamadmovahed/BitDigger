@@ -16,6 +16,10 @@
 #include "gui/MathInput.h"
 #include "gui/AgentPanel.h"
 #include "gui/ChatPanel.h"
+#include "gui/ReportDialog.h"
+#include <QDockWidget>
+#include <QScreen>
+#include <QScrollBar>
 #include <QTextBrowser>
 #include "python/PythonEngine.h"
 #include "agent/AgentTools.h"
@@ -3542,4 +3546,45 @@ TEST_CASE("Decoders: AIS and Mode S / ADS-B", "[gui][plugins][decoders]") {
     CHECK(adsb.find("altitude 38000 ft") != std::string::npos);
     CHECK(adsb.find("position lat 52.25720, lon 3.91937") != std::string::npos);
     CHECK(adsb.find("ground speed 159.2 kt, track 182.9, vertical rate -832 ft/min") != std::string::npos);
+}
+
+TEST_CASE("Long tool reports scroll in their own window", "[gui][report]") {
+    QWidget parent;
+    parent.resize(800, 600);
+    parent.show();
+    QString text;
+    for (int i = 0; i < 500; ++i) text += QStringLiteral("line %1: %2\n").arg(i).arg(QString(40, QLatin1Char('x')));
+    showReport(&parent, "Report", text);
+    QApplication::processEvents();
+    auto* d = parent.findChild<QDialog*>("toolReport");
+    REQUIRE(d);
+    CHECK(d->isVisible());
+    CHECK_FALSE(d->isModal());
+    auto* view = d->findChild<QPlainTextEdit*>("reportText");
+    REQUIRE(view);
+    CHECK(view->toPlainText() == text);
+    CHECK(view->verticalScrollBar()->maximum() > 0); // the text is longer than the window: it scrolls
+    CHECK(d->height() <= d->screen()->availableGeometry().height() * 7 / 10 + 1);
+    d->close();
+}
+
+TEST_CASE("Right-hand panels are tabs by default", "[gui][docks]") {
+    QSettings().remove("window/state");
+    MainWindow w;
+    w.resize(1200, 700);
+    w.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&w));
+    auto dock = [&](const char* name) { return w.findChild<QDockWidget*>(name); };
+    QDockWidget* selection = dock("selectionDock");
+    REQUIRE(selection);
+    const auto tabbed = w.tabifiedDockWidgets(selection);
+    for (const char* name : {"inspectorDock", "fieldDock", "bookmarkDock", "packetDock", "chatDock"}) {
+        INFO(name);
+        CHECK(tabbed.contains(dock(name)));
+        CHECK(w.dockWidgetArea(dock(name)) == Qt::RightDockWidgetArea);
+    }
+    // Selection is the tab in front; the others are behind it (not visible), not stacked under it.
+    CHECK_FALSE(selection->visibleRegion().isEmpty());
+    CHECK(dock("inspectorDock")->visibleRegion().isEmpty());
+    CHECK(selection->height() > w.height() / 2);
 }

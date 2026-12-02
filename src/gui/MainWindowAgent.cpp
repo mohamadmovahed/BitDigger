@@ -133,8 +133,9 @@ void MainWindow::createAgentPanel() {
     m_chatDock->setObjectName("chatDock");
     m_chatDock->setWidget(m_chatPanel);
     addDockWidget(Qt::RightDockWidgetArea, m_chatDock);
-    tabifyDockWidget(m_selectionDock, m_chatDock); // full height on the right, a tab next to Selection
+    tabifyDockWidget(m_packetDock, m_chatDock); // a tab with the other right-hand panels
     m_chatDock->hide();
+    m_selectionDock->raise();
     connect(m_chatPanel, &ChatPanel::selectBits, this, [this](quint64 start, quint64 length) {
         if (!m_source || start >= m_source->bitSize()) return;
         m_view->selectRange(start, std::min<std::uint64_t>(length, m_source->bitSize() - start));

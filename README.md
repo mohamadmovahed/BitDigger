@@ -355,6 +355,9 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   Base64, the cursor offset, or the view as an image.
 - **Hand tool** (`H`, toolbar): drag to move the view like a map, with a short glide on release. `V` returns to
   the select tool; holding `Space` or dragging with the middle mouse button moves the view with any tool.
+- The right-hand panels (Selection, Inspector, Fields, Bookmarks, Packet, AI Chat) are tabs of one full-height
+  area by default; drag a tab out to place it elsewhere. Tool reports open in their own window that scrolls, with
+  Copy and Save As, and can stay open while you work.
 - Recent files, drag and drop. Right-click a tab to close it, the other tabs, the tabs to its right or left, or
   all tabs; middle-click closes a tab.
 - **Zoom** toward the mouse: `Ctrl`+wheel and `Ctrl+=` / `Ctrl+-` keep the bits under the mouse pointer in place.
