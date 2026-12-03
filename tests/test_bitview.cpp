@@ -3585,6 +3585,14 @@ TEST_CASE("Right-hand panels are tabs by default", "[gui][docks]") {
     auto dock = [&](const char* name) { return w.findChild<QDockWidget*>(name); };
     QDockWidget* selection = dock("selectionDock");
     REQUIRE(selection);
+    // AI Chat starts hidden (newer Qt leaves hidden docks out of the tab list); opening it shows it as a tab.
+    CHECK(dock("chatDock")->isHidden());
+    dock("chatDock")->toggleViewAction()->trigger();
+    QApplication::processEvents();
+    CHECK(dock("chatDock")->isVisible());
+    CHECK_FALSE(dock("chatDock")->isFloating());
+    selection->raise();
+    QApplication::processEvents();
     const auto tabbed = w.tabifiedDockWidgets(selection);
     for (const char* name : {"inspectorDock", "fieldDock", "bookmarkDock", "packetDock", "notesDock", "chatDock"}) {
         INFO(name);
