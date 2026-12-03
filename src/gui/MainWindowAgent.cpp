@@ -6,6 +6,9 @@
 #include "agent/AgentServer.h"
 #include "gui/AgentPanel.h"
 #include "gui/ChatPanel.h"
+#include "gui/NotesPanel.h"
+#include "gui/ProjectFile.h"
+#include <QJsonDocument>
 #include "gui/BitView.h"
 #include "gui/FieldPanel.h"
 #include "gui/IndexBase.h"
@@ -43,6 +46,8 @@ std::vector<agent::TabSnapshot> MainWindow::tabs() const {
         t.filePath = d.filePath;
         t.indexBase = indexBase();
         t.current = static_cast<int>(i) == m_current;
+        t.notes = d.notes;
+        if (!d.recipe.isEmpty()) t.recipe = QString::fromUtf8(QJsonDocument(d.recipe).toJson(QJsonDocument::Compact));
         if (t.current) {
             // The tab on screen: the data as displayed, the view's rows, fields and selection.
             if (!m_source) continue;
@@ -115,6 +120,8 @@ void MainWindow::createAgentPanel() {
     connect(m_agentPanel, &AgentPanel::accessChanged, this, update);
     connect(m_agentServer.get(), &agent::AgentServer::clientsChanged, this, update);
     connect(m_agentServer.get(), &agent::AgentServer::runningChanged, this, update);
+    // An agent may have written a lesson.
+    connect(m_agentServer.get(), &agent::AgentServer::callFinished, this, [this] { m_notesPanel->refreshLessons(); });
     connect(m_agentPanel, &AgentPanel::approvalNeeded, this, [this](const QString& title) {
         if (title.isEmpty()) {
             statusBar()->clearMessage();
@@ -133,7 +140,7 @@ void MainWindow::createAgentPanel() {
     m_chatDock->setObjectName("chatDock");
     m_chatDock->setWidget(m_chatPanel);
     addDockWidget(Qt::RightDockWidgetArea, m_chatDock);
-    tabifyDockWidget(m_packetDock, m_chatDock); // a tab with the other right-hand panels
+    tabifyDockWidget(m_notesDock, m_chatDock); // a tab with the other right-hand panels
     m_chatDock->hide();
     m_selectionDock->raise();
     connect(m_chatPanel, &ChatPanel::selectBits, this, [this](quint64 start, quint64 length) {
@@ -194,6 +201,29 @@ void MainWindow::requestApproval(int callId, const agent::ActionRequest& request
 
 void MainWindow::withdrawApproval(int callId) {
     m_agentPanel->withdrawApproval(callId);
+}
+
+bool MainWindow::addTabNote(int tabId, const QString& text, const QString& author) {
+    for (std::size_t i = 0; i < m_docs.size(); ++i) {
+        Document& d = *m_docs[i];
+        if (d.agentId != tabId) continue;
+        d.notes << NotesPanel::stamp(author, text);
+        if (static_cast<int>(i) == m_current) {
+            m_notesPanel->setFileNotes(d.notes, !d.filePath.isEmpty());
+            saveProject();
+        } else {
+            saveDocumentProject(d);
+        }
+        return true;
+    }
+    return false;
+}
+
+void MainWindow::saveDocumentProject(const Document& d) {
+    if (d.filePath.isEmpty()) return;
+    ProjectState state{d.bookmarks, d.fields, d.view, d.notes};
+    QString error;
+    ProjectFile::save(d.filePath, state, &error);
 }
 
 std::variant<agent::CallResult, agent::ActionRequest> MainWindow::prepareAction(const QString& name, const QJsonObject& args) {

@@ -7,6 +7,8 @@
 #include "core/Compare.h"
 #include "core/ColumnStats.h"
 #include "core/FrameFinder.h"
+#include "core/Signatures.h"
+#include "agent/Knowledge.h"
 #include "core/ResultStore.h"
 #include "core/Search.h"
 
@@ -496,13 +498,14 @@ const char* actionKindName(ActionKind kind) {
     case ActionKind::View: return "change the view";
     case ActionKind::Create: return "create tabs and packet lengths";
     case ActionKind::Code: return "add Python tools";
+    case ActionKind::Memory: return "write notes and lessons";
     }
     return "";
 }
 
 bool isActionTool(const QString& name) {
     static const QStringList names{"switch_tab", "set_view", "select", "go_to", "set_fields", "add_bookmark",
-                                   "open_tool_output", "set_packet_lengths", "add_python_tool"};
+                                   "open_tool_output", "set_packet_lengths", "add_python_tool", "save_signature", "add_note"};
     return names.contains(name);
 }
 
@@ -831,6 +834,27 @@ QJsonArray toolDefinitions() {
                           p));
     }
 
+    {
+        tools.append(tool("list_signatures", "List format signatures",
+                          QStringLiteral("The formats BitDigger knows: built-in ones (MPEG-TS, CCSDS ASM, HDLC, 8b/10b, GPS, "
+                                         "...) and those people saved from earlier analyses, with frame length, sync word, "
+                                         "fields and notes."),
+                          {}));
+        QJsonObject p{{"tab", tabProp()}};
+        addRange(p);
+        tools.append(tool("match_signatures", "Recognise format",
+                          QStringLiteral("Compares the data with every known format signature (sync word, frame length, which "
+                                         "bit columns are constant / counters / random, entropy) and lists the matches with "
+                                         "their evidence, where frames start, the fields and what was learned about the "
+                                         "format. Call it early: a match means the format was analysed before."),
+                          p));
+        tools.append(tool("get_notes", "Get notes",
+                          QStringLiteral("Analysis notes kept with this tab's file (findings, hypotheses ruled out, open "
+                                         "questions) and lessons that apply to all files. Read them before starting, so "
+                                         "work continues where it stopped."),
+                          {{"tab", tabProp()}}));
+    }
+
     // ---- actions (with the user's permission) ----
     const QString needs = QStringLiteral(" Needs the user's permission (they may be asked).");
     tools.append(action("switch_tab", "Switch tab", QStringLiteral("Shows a tab in BitDigger.") + needs,
@@ -939,6 +963,29 @@ QJsonArray toolDefinitions() {
                 "default), bd.Text(id,label,default), bd.Pattern(id,label), bd.Field(id,label).") + needs,
             p, {"name", "code"}));
     }
+    {
+        QJsonObject p{{"tab", tabProp()}};
+        p["name"] = prop("string", QStringLiteral("Name of the format, e.g. \"Customer X telemetry v2\"."));
+        p["description"] = prop("string", QStringLiteral("What it is and how it was identified."));
+        p["notes"] = QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "string"}}},
+                                 {"description", "What to know next time (transforms needed, field meanings, pitfalls)."}};
+        p["transform"] = prop("string", QStringLiteral("What had to be undone first, if anything (e.g. \"CCSDS descrambling\")."));
+        tools.append(action("save_signature", "Save format signature",
+                            QStringLiteral("Remembers the format of a tab as it is laid out now (its column width = frame length, "
+                                           "shift, fields and the steps that made the tab), so match_signatures recognises it in "
+                                           "other files later. Use it once the structure is confirmed.") + needs,
+                            p, {"name"}));
+    }
+    {
+        QJsonObject p{{"tab", tabProp()}};
+        p["text"] = prop("string", QStringLiteral("The note: a finding, a hypothesis ruled out (and why), or an open question."));
+        p["scope"] = QJsonObject{{"type", "string"}, {"enum", QJsonArray{"file", "all files"}},
+                                 {"description", "file (default): kept with this tab's file; all files: a lesson for every analysis."}};
+        tools.append(action("add_note", "Add note",
+                            QStringLiteral("Keeps a note so the next session (yours or the user's) continues from here instead "
+                                           "of repeating work.") + needs,
+                            p, {"text"}));
+    }
     return tools;
 }
 
@@ -948,21 +995,96 @@ QString serverInstructions() {
         "the bits are: frame structure, sync words, headers, scrambling, coding and protocols.\n"
         "- All offsets, lengths, rows and columns are in bits and 0-based (the user may see indexes from 1).\n"
         "- A tab's \"columns\" is the row width the user chose; when it matches the frame length, frames line up.\n"
+        "- Start with get_notes (earlier findings) and match_signatures (formats analysed before).\n"
         "- Suggested path: list_tabs -> tab_summary -> bit_statistics / autocorrelation (frame period) -> "
         "search_pattern (sync words, spacing) -> read_rows / column_statistics with row_bits = frame length -> "
         "list_analysis_tools and run_analysis_tool to test hypotheses (descramble, CRC, decode).\n"
         "- Back claims with tool results and quote bit offsets so the user can check them in BitDigger.\n"
         "- The user chooses how much raw data you may read; when a call is refused, use statistics instead.\n"
         "- Actions (switch_tab, set_view, select, go_to, set_fields, add_bookmark, open_tool_output, "
-        "set_packet_lengths, add_python_tool) change what the user sees and need their permission: use them to show "
+        "set_packet_lengths, add_python_tool, save_signature, add_note) change what the user sees and need their "
+        "permission: use them to show "
         "your findings (lay frames out, name fields, bookmark sync words) once you are fairly sure, and say why. A "
-        "declined action is the user's choice: do not retry it.");
+        "declined action is the user's choice: do not retry it.\n"
+        "- Before you finish, add_note your findings and dead ends; when a format is confirmed, save_signature it.");
 }
 
 // ---- calls -------------------------------------------------------------------------------------------
 
 std::variant<CallResult, CallJob, ActionRequest> prepareCall(const QString& name, const QJsonObject& args, Workspace& ws) {
     if (auto extra = ws.prepareExtra(name, args)) return std::move(*extra);
+    if (name == QLatin1String("list_signatures")) {
+        QString err;
+        const auto lib = SignatureLibrary::load(&err);
+        QString out = err.isEmpty() ? QString() : QStringLiteral("(Could not read the user's signatures: %1)\n").arg(err);
+        for (const FormatSignature& s : lib.all()) {
+            out += QStringLiteral("%1 [%2, %3]: ").arg(QString::fromStdString(s.name), QString::fromStdString(s.id), QString::fromStdString(s.source));
+            out += s.period ? QStringLiteral("frames of %1 bits").arg(s.period) : QStringLiteral("no fixed frame length");
+            if (!s.sync.empty()) out += QStringLiteral(", sync %1").arg(bitsAsHexOrBinary(s.sync));
+            if (!s.fields.empty()) out += QStringLiteral(", %1 fields").arg(s.fields.size());
+            if (!s.description.empty()) out += QStringLiteral(". %1").arg(QString::fromStdString(s.description));
+            out += QLatin1Char('\n');
+        }
+        return CallResult{out, false, QStringLiteral("%1 signatures").arg(lib.all().size())};
+    }
+    if (name == QLatin1String("save_signature") || name == QLatin1String("add_note")) {
+        QString err;
+        auto tabOpt = findTabImpl(args, ws, &err);
+        if (!tabOpt) return error(err);
+        auto tab = std::make_shared<TabSnapshot>(std::move(*tabOpt));
+        ActionRequest req;
+        if (name == QLatin1String("add_note")) {
+            const QString text = args.value("text").toString().trimmed();
+            if (text.isEmpty() || text.size() > 4000) return error(QStringLiteral("Give the note's text (up to 4000 characters)."));
+            const bool lesson = args.value("scope").toString() == QLatin1String("all files");
+            req.kind = ActionKind::Memory;
+            req.title = lesson ? QStringLiteral("Remember for all files: \"%1\"").arg(text) : QStringLiteral("Note on tab %1: \"%2\"").arg(tab->id).arg(text);
+            Workspace* w = &ws;
+            req.apply = [w, tab, text, lesson](std::any&) {
+                if (lesson) {
+                    addLesson(text, QStringLiteral("agent"));
+                    return CallResult{QStringLiteral("Lesson kept for all files."), false, QStringLiteral("lesson")};
+                }
+                if (!w->addTabNote(tab->id, text, QStringLiteral("agent")))
+                    return CallResult{QStringLiteral("Tab %1 is gone.").arg(tab->id), true, QStringLiteral("tab gone")};
+                return CallResult{QStringLiteral("Note kept with tab %1.").arg(tab->id), false, QStringLiteral("note")};
+            };
+            return req;
+        }
+        const QString sigName = args.value("name").toString().trimmed();
+        if (sigName.isEmpty() || sigName.size() > 200) return error(QStringLiteral("Give the format a name."));
+        if (tab->geometry.rowBits < 8) return error(QStringLiteral("Lay the tab out in frames first (set_view columns = frame length)."));
+        req.kind = ActionKind::Create;
+        req.title = QStringLiteral("Remember the format of tab %1 as \"%2\": frames of %3 bits from bit %4, %5 fields")
+                        .arg(tab->id).arg(sigName).arg(tab->geometry.rowBits).arg(tab->geometry.shift).arg(tab->fields.size());
+        std::vector<SignatureField> fields;
+        for (const FieldRef& f : tab->fields) fields.push_back({f.name, f.offset, f.length, {}, {}});
+        std::vector<std::string> notes;
+        for (const QJsonValue& v : args.value("notes").toArray()) notes.push_back(v.toString().toStdString());
+        const std::string description = args.value("description").toString().toStdString(), transform = args.value("transform").toString().toStdString();
+        req.details = QString::fromStdString(description);
+        req.compute = [tab, fields](JobControl& c) -> std::any {
+            return signatureFromLayout(*tab->source, 0, tab->source->bitSize(), tab->geometry.rowBits, tab->geometry.shift, fields, c);
+        };
+        req.apply = [tab, sigName, description, transform, notes](std::any& computed) {
+            FormatSignature s = std::any_cast<FormatSignature>(computed);
+            s.name = sigName.toStdString();
+            s.description = description;
+            s.transform = transform;
+            s.notes = notes;
+            s.recipe = tab->recipe.toStdString();
+            QString err;
+            auto lib = SignatureLibrary::load(&err);
+            const FormatSignature& saved = lib.add(std::move(s));
+            const std::string id = saved.id;
+            if (!lib.save(&err)) return CallResult{QStringLiteral("Could not save: %1").arg(err), true, QStringLiteral("not saved")};
+            return CallResult{QStringLiteral("Saved format signature \"%1\" (%2): frames of %3 bits%4.")
+                                  .arg(sigName, QString::fromStdString(id)).arg(tab->geometry.rowBits)
+                                  .arg(saved.sync.empty() ? QString() : QStringLiteral(", sync %1").arg(bitsAsHexOrBinary(saved.sync))),
+                              false, QStringLiteral("saved %1").arg(sigName)};
+        };
+        return req;
+    }
     if (isActionTool(name)) {
         auto a = ws.prepareAction(name, args);
         if (auto* r = std::get_if<CallResult>(&a)) return *r;
@@ -1467,6 +1589,58 @@ std::variant<CallResult, CallJob, ActionRequest> prepareCall(const QString& name
             CallResult res{text, false, QStringLiteral("%1 x %2 picture").arg(img.width()).arg(img.height())};
             res.png = png;
             return res;
+        });
+    }
+
+    if (name == QLatin1String("get_notes")) {
+        QString out;
+        out += tab->notes.isEmpty() ? QStringLiteral("No notes with tab %1.\n").arg(tab->id)
+                                    : QStringLiteral("Notes with tab %1:\n  %2\n").arg(tab->id).arg(tab->notes.join(QStringLiteral("\n  ")));
+        const auto lessons = loadLessons();
+        if (lessons.empty()) {
+            out += QStringLiteral("No lessons for all files yet.");
+        } else {
+            out += QStringLiteral("Lessons for all files:\n");
+            for (const auto& l : lessons) out += QStringLiteral("  %1 (%2, %3)\n").arg(l.text, l.author, l.created.left(10));
+        }
+        return CallResult{out, false, QStringLiteral("%1 notes, %2 lessons").arg(tab->notes.size()).arg(lessons.size())};
+    }
+
+    if (name == QLatin1String("match_signatures")) {
+        auto r = rangeArg(args, *tab, &err);
+        if (!r) return error(err);
+        const Range range = *r;
+        const bool values = policy.level != DataPolicy::Level::StatisticsOnly;
+        return CallJob([tab, range, values](JobControl& control) {
+            QString loadError;
+            const auto lib = SignatureLibrary::load(&loadError).all();
+            const auto found = matchSignatures(*tab->source, range.start, range.end(), lib, control);
+            if (control.cancelled()) return CallResult{QStringLiteral("Cancelled."), true, QStringLiteral("cancelled")};
+            QString out = QStringLiteral("Tab %1, %2, compared with %3 format signatures:\n").arg(tab->id).arg(rangeText(range)).arg(lib.size());
+            if (found.empty()) {
+                out += QStringLiteral("No known format matches. Analyse it, and save_signature it when the structure is confirmed.");
+                return CallResult{out, false, QStringLiteral("no match")};
+            }
+            int i = 0;
+            for (const SignatureMatch& m : found) {
+                if (++i > 5) break;
+                const FormatSignature& s = lib[m.index];
+                out += QStringLiteral("%1. %2 (%3) - %4 %\n   evidence: %5\n").arg(i).arg(QString::fromStdString(s.name), QString::fromStdString(s.source))
+                           .arg(qRound(m.score * 100)).arg(QString::fromStdString(m.evidence));
+                if (!s.description.empty()) out += QStringLiteral("   %1\n").arg(QString::fromStdString(s.description));
+                if (s.period) out += QStringLiteral("   frames of %1 bits starting at bit %2 (set_view columns %1, shift %2)\n").arg(s.period).arg(m.shift);
+                if (!s.sync.empty() && values) out += QStringLiteral("   sync %1\n").arg(bitsAsHexOrBinary(s.sync));
+                if (!s.transform.empty()) out += QStringLiteral("   first undo: %1\n").arg(QString::fromStdString(s.transform));
+                if (!s.fields.empty()) {
+                    QStringList f;
+                    for (const auto& x : s.fields) f << QStringLiteral("%1 @%2 +%3").arg(QString::fromStdString(x.name)).arg(x.offset).arg(x.length);
+                    out += QStringLiteral("   fields: %1\n").arg(f.join(QStringLiteral(", ")));
+                }
+                for (const auto& n : s.notes) out += QStringLiteral("   note: %1\n").arg(QString::fromStdString(n));
+                if (!s.recipe.empty()) out += QStringLiteral("   a recipe of %1 bytes decodes it (BitDigger: Tools > Recipes).\n").arg(s.recipe.size());
+            }
+            const auto& top = lib[found.front().index];
+            return CallResult{out, false, QStringLiteral("%1 (%2 %)").arg(QString::fromStdString(top.name)).arg(qRound(found.front().score * 100))};
         });
     }
 

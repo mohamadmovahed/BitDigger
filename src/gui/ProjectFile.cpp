@@ -38,8 +38,9 @@ QJsonObject toJson(const ProjectState& state) {
             {"note", f.note},
         });
     }
-    return QJsonObject{{"app", "BitDigger"}, {"version", kVersion}, {"bookmarks", marks},
-                       {"fields", fields},   {"view", state.view}};
+    QJsonObject root{{"app", "BitDigger"}, {"version", kVersion}, {"bookmarks", marks}, {"fields", fields}, {"view", state.view}};
+    if (!state.notes.isEmpty()) root["notes"] = QJsonArray::fromStringList(state.notes);
+    return root;
 }
 
 bool writeFile(const QString& path, const QByteArray& bytes, QString* error) {
@@ -111,6 +112,8 @@ bool ProjectFile::load(const QString& dataFile, ProjectState& state, QString* er
         b.note = o.value("note").toString();
         state.bookmarks.push_back(std::move(b));
     }
+    state.notes.clear();
+    for (const QJsonValue& v : root.value("notes").toArray()) state.notes << v.toString();
     state.fields.clear();
     for (const QJsonValue& v : root.value("fields").toArray()) {
         const QJsonObject o = v.toObject();

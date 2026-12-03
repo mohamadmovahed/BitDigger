@@ -78,14 +78,16 @@ AgentPanel::AgentPanel(agent::AgentServer* server, QWidget* parent) : QWidget(pa
     m_images->setChecked(s.value("agents/images", true).toBool());
     form->addRow(m_images);
 
-    // What agents may change. Defaults: the view is allowed; new tabs, lengths and Python ask first.
-    const char* keys[] = {"agents/permView", "agents/permCreate", "agents/permCode"};
-    const QString labels[] = {tr("Change the view:"), tr("Open tabs, set lengths:"), tr("Add Python tools:")};
+    // What agents may change. Defaults: the view and notes are allowed; new tabs, lengths, signatures and Python ask.
+    const char* keys[] = {"agents/permView", "agents/permCreate", "agents/permCode", "agents/permMemory"};
+    const QString labels[] = {tr("Change the view:"), tr("Open tabs, lengths, signatures:"), tr("Add Python tools:"),
+                              tr("Write notes and lessons:")};
     const QString tips[] = {tr("Switch tabs, set columns / shift / format, select, go to, add fields and bookmarks"),
-                            tr("Open tool output as new tabs, set or clear packet lengths"),
-                            tr("Save and load Python tool scripts written by the agent (you always see the code first)")};
-    const char* names[] = {"agentPermView", "agentPermCreate", "agentPermCode"};
-    for (int k = 0; k < 3; ++k) {
+                            tr("Open tool output as new tabs, set or clear packet lengths, save format signatures"),
+                            tr("Save and load Python tool scripts written by the agent (you always see the code first)"),
+                            tr("Keep analysis notes with a file and lessons for all files (View > Notes shows and edits them)")};
+    const char* names[] = {"agentPermView", "agentPermCreate", "agentPermCode", "agentPermMemory"};
+    for (int k = 0; k < 4; ++k) {
         auto* c = new QComboBox(policyBox);
         c->setObjectName(names[k]);
         if (k == 2) {
@@ -95,7 +97,7 @@ AgentPanel::AgentPanel(agent::AgentServer* server, QWidget* parent) : QWidget(pa
             c->addItem(tr("Ask me"), static_cast<int>(Permission::Ask));
         }
         c->addItem(tr("Never"), static_cast<int>(Permission::Never));
-        const int stored = s.value(keys[k], static_cast<int>(k == 0 ? Permission::Allow : Permission::Ask)).toInt();
+        const int stored = s.value(keys[k], static_cast<int>(k == 0 || k == 3 ? Permission::Allow : Permission::Ask)).toInt();
         const int index = c->findData(stored);
         c->setCurrentIndex(index >= 0 ? index : c->findData(static_cast<int>(Permission::Ask)));
         c->setToolTip(tips[k]);

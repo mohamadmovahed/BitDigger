@@ -17,7 +17,7 @@ namespace bd::headless {
 
 struct Options {
     agent::DataPolicy policy;
-    std::set<agent::ActionKind> allowed{agent::ActionKind::View}; ///< actions done without asking
+    std::set<agent::ActionKind> allowed{agent::ActionKind::View, agent::ActionKind::Memory}; ///< actions done without asking
     QString root;                 ///< open_file only inside this folder
     QStringList files;            ///< opened at start
     QStringList pluginFolders;
@@ -37,6 +37,7 @@ public:
     std::variant<agent::CallResult, agent::ActionRequest> prepareAction(const QString& name, const QJsonObject& args) override;
     void requestApproval(int callId, const agent::ActionRequest& request, std::function<void(bool, QString)> answer) override;
     QJsonArray extraToolDefinitions() const override;
+    bool addTabNote(int tabId, const QString& text, const QString& author) override;
     std::optional<std::variant<agent::CallResult, agent::CallJob, agent::ActionRequest>> prepareExtra(const QString& name,
                                                                                                     const QJsonObject& args) override;
 
@@ -55,6 +56,7 @@ private:
         bool hasSelection = false;
         BitPos selStart = 0, selEnd = 0;
         std::vector<std::tuple<QString, BitPos, std::uint64_t, QString>> bookmarks; ///< name, start, length, note
+        QStringList notes;
     };
     Tab* tab(int id);
     int addTab(Tab tab);

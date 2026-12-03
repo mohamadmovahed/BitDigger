@@ -3,6 +3,7 @@
 
 #include "core/FileSource.h"
 
+#include <QDate>
 #include <QFileInfo>
 #include <QJsonArray>
 
@@ -44,7 +45,8 @@ QString usage() {
         "  --policy P          what agents may see: stats | limited[:BITS] (default limited:8192) | full\n"
         "  --no-reports        hide the reports of analysis tools\n"
         "  --no-images         no pictures of the data (render_view)\n"
-        "  --allow KINDS       actions done without asking: none | view | view,create (default view)\n"
+        "  --allow KINDS       actions done without asking: none, view, create, memory, comma separated\n"
+        "                      (default view,memory; memory = notes and lessons)\n"
         "  --plugins DIR       also load plugins from DIR (repeatable)\n"
         "  --http PORT         serve MCP over HTTP on 127.0.0.1:PORT instead of stdio; the bearer token comes from\n"
         "                      BITDIGGER_MCP_TOKEN or is printed at start\n");
@@ -87,12 +89,13 @@ QString parseOptions(const QStringList& args, Options& o) {
         } else if (a == QLatin1String("--no-images")) {
             o.policy.allowImages = false;
         } else if (a == QLatin1String("--allow")) {
-            if (!next(&v)) return QStringLiteral("--allow needs none, view or view,create");
+            if (!next(&v)) return QStringLiteral("--allow needs none, view, memory or create (comma separated)");
             o.allowed.clear();
             for (const QString& k : v.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
                 if (k == QLatin1String("view")) o.allowed.insert(ActionKind::View);
                 else if (k == QLatin1String("create")) o.allowed.insert(ActionKind::Create);
-                else if (k != QLatin1String("none")) return QStringLiteral("--allow: unknown kind %1 (view, create or none)").arg(k);
+                else if (k == QLatin1String("memory")) o.allowed.insert(ActionKind::Memory);
+                else if (k != QLatin1String("none")) return QStringLiteral("--allow: unknown kind %1 (view, create, memory or none)").arg(k);
             }
         } else if (a == QLatin1String("--plugins")) {
             if (!next(&v)) return QStringLiteral("--plugins needs a folder");
@@ -158,6 +161,7 @@ std::vector<agent::TabSnapshot> Workspace::tabs() const {
         s.selectionEnd = t.selEnd;
         s.selectionText = QStringLiteral("bits %1-%2").arg(t.selStart).arg(t.selEnd ? t.selEnd - 1 : 0);
         s.indexBase = 0;
+        s.notes = t.notes;
         out.push_back(std::move(s));
     }
     return out;
@@ -176,6 +180,13 @@ void Workspace::requestApproval(int, const ActionRequest& request, std::function
     }
     answer(false, QStringLiteral("headless mode does not allow agents to %1 (start bitdigger-mcp with --allow).")
                       .arg(QLatin1String(agent::actionKindName(request.kind))));
+}
+
+bool Workspace::addTabNote(int tabId, const QString& text, const QString& author) {
+    Tab* t = tab(tabId);
+    if (!t) return false;
+    t->notes << QStringLiteral("%1 %2: %3").arg(QDate::currentDate().toString(Qt::ISODate), author, text);
+    return true;
 }
 
 QJsonArray Workspace::extraToolDefinitions() const {

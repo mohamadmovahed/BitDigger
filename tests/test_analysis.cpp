@@ -812,3 +812,96 @@ TEST_CASE("Coordinate columns in binary records", "[analysis][positions]") {
     MemorySource random(noise);
     CHECK(findCoordinateColumns(random, RowGeometry{random.bitSize(), 320, 0}, 0, 10000, c).empty());
 }
+
+#include "core/Signatures.h"
+
+TEST_CASE("Format signatures recognise data", "[analysis][signatures]") {
+    std::mt19937 rng(31);
+    auto noise = [&](std::vector<std::uint8_t>& v, int n) {
+        for (int i = 0; i < n; ++i) v.push_back(static_cast<std::uint8_t>(rng()));
+    };
+    JobControl c;
+    const auto& lib = builtinSignatures();
+    auto best = [&](const BitSource& s) {
+        const auto m = matchSignatures(s, 0, s.bitSize(), lib, c);
+        return m.empty() ? std::string("none") : lib[m.front().index].id;
+    };
+
+    // Transport stream behind 13 junk bytes.
+    std::vector<std::uint8_t> ts;
+    noise(ts, 13);
+    for (int p = 0; p < 400; ++p) {
+        ts.push_back(0x47);
+        ts.push_back(0x01);
+        ts.push_back(0x00);
+        ts.push_back(static_cast<std::uint8_t>(0x10 | (p & 15)));
+        noise(ts, 184);
+    }
+    MemorySource tsSrc(ts);
+    const auto m = matchSignatures(tsSrc, 0, tsSrc.bitSize(), lib, c);
+    REQUIRE_FALSE(m.empty());
+    CHECK(lib[m.front().index].id == "builtin.mpeg-ts");
+    CHECK(m.front().score > 0.9);
+    CHECK(m.front().shift == 13 * 8);
+    INFO(m.front().evidence);
+    CHECK(m.front().evidence.find("400 of about 400 frames at the same place") != std::string::npos);
+
+    // CCSDS frames: ASM + 1111 random bytes.
+    std::vector<std::uint8_t> tm;
+    for (int f = 0; f < 60; ++f) {
+        for (std::uint8_t b : {0x1A, 0xCF, 0xFC, 0x1D}) tm.push_back(b);
+        noise(tm, 1111);
+    }
+    MemorySource tmSrc(tm);
+    CHECK(best(tmSrc) == "builtin.ccsds-asm");
+
+    // GPS subframes: preamble every 300 bits.
+    std::string gps;
+    for (int s = 0; s < 300; ++s) {
+        gps += "10001011";
+        for (int k = 8; k < 300; ++k) gps += (rng() & 1) ? '1' : '0';
+    }
+    BitWriter w;
+    for (char ch : gps) w.writeBit(ch == '1');
+    const auto gpsSrc = w.finish("gps");
+    CHECK(best(*gpsSrc) == "builtin.gps-lnav");
+
+    // Random bytes: nothing.
+    std::vector<std::uint8_t> random;
+    noise(random, 400000);
+    MemorySource rnd(random);
+    CHECK(matchSignatures(rnd, 0, rnd.bitSize(), lib, c).empty());
+
+    // A custom format learned from its layout is recognised in new data.
+    auto custom = [&](int frames) {
+        std::vector<std::uint8_t> v;
+        for (int f = 0; f < frames; ++f) {
+            v.push_back(0xC3);
+            v.push_back(0x5A);
+            v.push_back(static_cast<std::uint8_t>(f));
+            noise(v, 125);
+        }
+        return v;
+    };
+    const auto a = custom(300);
+    MemorySource aSrc(a);
+    FormatSignature learned = signatureFromLayout(aSrc, 0, aSrc.bitSize(), 1024, 0, {{"sync", 0, 16, "Hex", ""}, {"count", 16, 8, "Unsigned", ""}}, c);
+    learned.id = "user.custom";
+    learned.name = "Customer X telemetry";
+    CHECK(learned.sync == "1100001101011010");
+    CHECK(learned.columns.size() >= 3);
+    std::vector<FormatSignature> withMine = lib;
+    withMine.push_back(learned);
+    std::vector<std::uint8_t> b;
+    noise(b, 51);
+    const auto more = custom(200);
+    b.insert(b.end(), more.begin(), more.end());
+    MemorySource bSrc(b);
+    const auto mm = matchSignatures(bSrc, 0, bSrc.bitSize(), withMine, c);
+    REQUIRE_FALSE(mm.empty());
+    CHECK(withMine[mm.front().index].id == "user.custom");
+    CHECK(mm.front().shift == 51 * 8);
+    INFO(mm.front().evidence);
+    CHECK(mm.front().evidence.find("200 of about 200 frames at the same place of the 1024-bit frame") != std::string::npos);
+    CHECK(mm.front().score > 0.9);
+}

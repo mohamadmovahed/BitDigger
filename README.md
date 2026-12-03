@@ -437,6 +437,8 @@ Tools to look at the data (they change nothing):
 | `field_statistics` | a field's values over the rows: range, common values, counters, timestamps, length fields |
 | `scan_transforms` | tries inversion, bit order, NRZ-I, Manchester and every known descrambler, ranked by structure |
 | `render_view` | a picture of the rows (one pixel per bit, fields as coloured bars, packet padding in blue) for models that read images; counts as raw data, and *Allow pictures* switches it off |
+| `match_signatures`, `list_signatures` | compares the data with the format signatures (built-in and yours) and ranks the matches, with evidence |
+| `get_notes` | your notes on this file and the lessons kept across files: what earlier sessions found |
 | `list_analysis_tools`, `run_analysis_tool` | BitDigger's tools (CRC finder, descrambler search, HDLC, line codes, DVB, ...) with their reports and statistics of their output |
 
 Actions, so the agent can show you what it found — each needs your permission, set per kind in the panel:
@@ -444,7 +446,8 @@ Actions, so the agent can show you what it found — each needs your permission,
 | Kind (default) | Actions |
 |---|---|
 | Change the view (*Allow*) | `switch_tab`; `set_view` (columns, shift, format); `select` (bits, rows or a column block); `go_to`; `set_fields` (named fields with type and note); `add_bookmark` |
-| Open tabs, set lengths (*Ask me*) | `open_tool_output` (run a tool and open its output as a new tab, with the recipe step recorded); `set_packet_lengths` (from a length field, or clear) |
+| Open tabs, set lengths, save signatures (*Ask me*) | `open_tool_output` (run a tool and open its output as a new tab, with the recipe step recorded); `set_packet_lengths` (from a length field, or clear); `save_signature` (the tab's layout as a format signature) |
+| Write notes and lessons (*Allow*) | `add_note`: a note on this file (saved in its project) or a lesson for all files, signed by the agent |
 | Add Python tools (*Ask me*, always) | `add_python_tool`: saves `agent_<name>.py` in your scripts folder and loads it into the Tools menu; you see the code before it is saved |
 
 With *Ask me*, the request appears at the top of the AI Agents panel (the panel opens and the window flashes):
@@ -464,9 +467,32 @@ ChatGPT) need the endpoint published through a tunnel or reverse proxy you trust
 **Without the window (headless).** `bitdigger-mcp --headless` serves the same tools on its own, for scripts, servers
 and batch work: the agent opens files with `open_file` (only inside `--root`, the current folder by default) or you
 name them on the command line, and tabs live in memory. Nobody is there to ask, so the command line decides:
-`--policy stats|limited[:BITS]|full`, `--no-reports`, `--allow none|view|view,create` (Python tools need the window),
+`--policy stats|limited[:BITS]|full`, `--no-reports`, `--allow none|view|memory|create` (comma separated, `view,memory` by default; Python tools need the window),
 `--plugins DIR`. With `--http PORT` it serves HTTP on 127.0.0.1 instead of stdio (token from `BITDIGGER_MCP_TOKEN`,
 or printed at start). `bitdigger-mcp --help` lists everything.
+
+### Knowledge that grows as you work
+
+BitDigger keeps what you and your agents learn, so the next session starts further along. Everything is plain
+JSON in BitDigger's data folder (e.g. `~/.local/share/BitDigger` on Linux, `%APPDATA%\BitDigger` on Windows), which
+you can read, edit, back up or share; `BITDIGGER_DATA_DIR` points it elsewhere.
+
+- **Format signatures.** **Fields → Recognise Format...** (Ctrl+Alt+K) compares the tab with every known format —
+  by sync word, frame length, bit column classes and entropy — and lists the matches with their evidence; **Apply**
+  sets the columns, shift and fields. Built in: MPEG transport stream, CCSDS ASM, HDLC/PPP flags, 8b/10b comma,
+  Ethernet preamble, DVB-S2 start of frame and GPS L1 C/A navigation. Once you have worked a format out,
+  **Fields → Save Layout as Format Signature...** stores its frame length, sync word, column classes, fields and
+  recipe, and the next capture of that format is recognised in one step. **Manage Format Signatures...** deletes,
+  imports and exports them (`signatures.json`), so a team can share a library.
+- **Notes and lessons.** The **Notes** tab in the right sidebar holds notes on the current file (saved in its
+  project file) and *lessons* that apply to every file ("this customer's captures are LSB first", "0x55AA in column
+  0 means test frames"). Agents read them with `get_notes` before they start and add to them with `add_note`, so
+  each session builds on the ones before.
+- **Benchmark.** `bitdigger-mcp --benchmark` runs BitDigger's own analysis on generated captures with known answers
+  (MPEG-TS plain, LSB first and NRZ-I coded, scrambled CCSDS frames, a custom telemetry format, GPS subframes,
+  HDLC, NMEA, random data) and prints a score; it is part of the tests, so a change that makes analysis worse is
+  caught. `bitdigger-mcp --write-benchmark DIR` writes the captures with `answers.json`, to measure how well an AI
+  agent (or a person) does with BitDigger's help.
 
 ### AI Chat
 

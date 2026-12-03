@@ -13,6 +13,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
+#include <QStringList>
 
 #include <any>
 #include <functional>
@@ -57,6 +58,8 @@ struct TabSnapshot {
     BitPos selectionEnd = 0;
     QString selectionText;     ///< how the user sees the selection, e.g. "rows 5-9" (their index base)
     int indexBase = 1;         ///< the user sees indexes from this base; agent tools always count from 0
+    QString recipe;            ///< JSON array of the tool steps that made this tab (empty for opened files)
+    QStringList notes;         ///< analysis notes kept with the tab's file ("2026-12-03 you: ...")
 };
 
 struct CallResult {
@@ -75,7 +78,8 @@ using CallJob = std::function<CallResult(JobControl&)>;
 enum class ActionKind {
     View,   ///< the view: columns, selection, fields, bookmarks, the current tab
     Create, ///< new tabs (tool output), packet lengths
-    Code    ///< Python tools: code that runs in BitDigger
+    Code,   ///< Python tools: code that runs in BitDigger
+    Memory  ///< analysis notes and lessons
 };
 const char* actionKindName(ActionKind kind);
 
@@ -110,6 +114,13 @@ public:
     }
     /// The client cancelled a call that waits for approval.
     virtual void withdrawApproval(int callId) { (void)callId; }
+    /// Keeps a note with a tab (its file's project). False when the tab is gone.
+    virtual bool addTabNote(int tabId, const QString& text, const QString& author) {
+        (void)tabId;
+        (void)text;
+        (void)author;
+        return false;
+    }
 
     /// Tools only this workspace offers (e.g. open_file in headless mode), listed after the standard ones.
     virtual QJsonArray extraToolDefinitions() const { return {}; }

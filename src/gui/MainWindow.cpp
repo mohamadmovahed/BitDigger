@@ -2,6 +2,7 @@
 #include "gui/MainWindow.h"
 #include "agent/AgentServer.h"
 #include "gui/ReportDialog.h"
+#include "gui/NotesPanel.h"
 #include "gui/MathInput.h"
 
 #include "core/Export.h"
@@ -390,6 +391,11 @@ void MainWindow::createActions() {
                                                "length): the rows become packets padded to the row width"));
     frames->addAction(tr("Clear Packet Lengths"), this, &MainWindow::clearLengths);
     frames->addSeparator();
+    m_act["recognise"] = frames->addAction(tr("&Recognise Format..."), QKeySequence(tr("Ctrl+Alt+K")), this, &MainWindow::recogniseFormat);
+    m_act["recognise"]->setToolTip(tr("Compare the data with the built-in format signatures and the ones you saved"));
+    frames->addAction(tr("Save Layout as Format &Signature..."), this, &MainWindow::saveFormatSignature);
+    frames->addAction(tr("&Manage Format Signatures..."), this, &MainWindow::manageFormatSignatures);
+    frames->addSeparator();
     m_act["colstats"] = frames->addAction(tr("Column &Statistics..."), QKeySequence(tr("Ctrl+Shift+T")), this,
                                           &MainWindow::columnStatistics);
     m_act["colstats"]->setToolTip(tr("Find constant, counter and random fields: statistics of every bit position in "
@@ -767,6 +773,17 @@ void MainWindow::createDocks() {
     tabifyDockWidget(m_inspectorDock, m_fieldDock);
     tabifyDockWidget(m_fieldDock, m_bookmarkDock);
     tabifyDockWidget(m_bookmarkDock, m_packetDock);
+    m_notesPanel = new NotesPanel(this);
+    m_notesDock = new QDockWidget(tr("Notes"), this);
+    m_notesDock->setObjectName("notesDock");
+    m_notesDock->setWidget(m_notesPanel);
+    addDockWidget(Qt::RightDockWidgetArea, m_notesDock);
+    tabifyDockWidget(m_packetDock, m_notesDock);
+    connect(m_notesPanel, &NotesPanel::fileNotesChanged, this, [this](const QStringList& notes) {
+        if (m_current < 0) return;
+        m_docs[static_cast<std::size_t>(m_current)]->notes = notes;
+        saveProject();
+    });
     m_fieldDock->raise();
     connect(m_packetPanel, &PacketPanel::selectBits, this, [this](BitPos start, std::uint64_t bits) {
         m_view->setSelectionMode(SelectionMode::Linear);
@@ -967,6 +984,7 @@ void MainWindow::createDocks() {
             menu->addAction(m_bookmarkDock->toggleViewAction());
             menu->addAction(m_fieldDock->toggleViewAction());
             menu->addAction(m_packetDock->toggleViewAction());
+            menu->addAction(m_notesDock->toggleViewAction());
             QAction* entropy = m_entropyDock->toggleViewAction();
             entropy->setText(tr("Entropy Graph"));
             entropy->setShortcut(QKeySequence(tr("Ctrl+Shift+E")));
@@ -1311,6 +1329,7 @@ void MainWindow::activateDocument(int index) {
     m_fieldPanel->setFields(d.fields);
     applyViewState(d.view);
     m_restoringProject = false;
+    m_notesPanel->setFileNotes(d.notes, !d.filePath.isEmpty());
     updateMarks();
     updateFieldMarks();
     updateInspector();
@@ -2560,10 +2579,11 @@ void MainWindow::saveProject() {
         return;
     }
     // Only create a project file when there is something worth keeping; keep updating an existing one.
-    if (m_bookmarks->rowCount() == 0 && m_fieldPanel->fields().empty() && ProjectFile::existingPath(m_filePath).isEmpty()) {
+    const QStringList notes = m_current >= 0 ? m_docs[static_cast<std::size_t>(m_current)]->notes : QStringList();
+    if (m_bookmarks->rowCount() == 0 && m_fieldPanel->fields().empty() && notes.isEmpty() && ProjectFile::existingPath(m_filePath).isEmpty()) {
         return;
     }
-    ProjectState state{m_bookmarks->bookmarks(), m_fieldPanel->fields(), viewState()};
+    ProjectState state{m_bookmarks->bookmarks(), m_fieldPanel->fields(), viewState(), notes};
     QString error;
     if (ProjectFile::save(m_filePath, state, &error).isEmpty()) {
         statusBar()->showMessage(tr("Could not save bookmarks: %1").arg(error), 5000);
@@ -2578,11 +2598,14 @@ void MainWindow::loadProject() {
         m_bookmarks->setBookmarks(std::move(state.bookmarks));
         m_fieldPanel->setFields(std::move(state.fields));
         applyViewState(state.view);
+        if (m_current >= 0) m_docs[static_cast<std::size_t>(m_current)]->notes = state.notes;
+        m_notesPanel->setFileNotes(state.notes, true);
         statusBar()->showMessage(tr("Loaded project %1").arg(QDir::toNativeSeparators(ProjectFile::existingPath(m_filePath))),
                                  4000);
     } else {
         m_bookmarks->clear();
         m_fieldPanel->setFields({});
+        m_notesPanel->setFileNotes({}, true);
         if (!error.isEmpty()) {
             statusBar()->showMessage(tr("Could not read project file: %1").arg(error), 5000);
         }

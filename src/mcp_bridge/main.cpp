@@ -7,6 +7,7 @@
 #include "agent/McpHttpServer.h"
 #include "agent/McpServer.h"
 #include "mcp_bridge/Headless.h"
+#include "agent/Benchmark.h"
 
 #include <QCoreApplication>
 #include <QJsonDocument>
@@ -15,6 +16,7 @@
 #include <QLocalSocket>
 #include <QTimer>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
@@ -140,6 +142,9 @@ int runHeadless(int argc, char** argv) {
     _setmode(_fileno(stdin), _O_BINARY);
 #endif
     QCoreApplication app(argc, argv);
+    // The same knowledge folder (format signatures, lessons) as the BitDigger window.
+    QCoreApplication::setOrganizationName(QStringLiteral("BitDigger"));
+    QCoreApplication::setApplicationName(QStringLiteral("BitDigger"));
     QStringList args = QCoreApplication::arguments().mid(1);
     bd::headless::Options options;
     if (const QString e = bd::headless::parseOptions(args, options); !e.isEmpty()) {
@@ -187,8 +192,36 @@ int main(int argc, char** argv) {
         if (a == "--help" || a == "-h") {
             std::printf("bitdigger-mcp: MCP server (stdio) that lets AI agents analyse the data open in BitDigger.\n"
                         "Start BitDigger and switch on AI agent access, then register this program in an MCP client,\n"
-                        "e.g.  claude mcp add bitdigger -- %s\n\n%s", argv[0],
+                        "e.g.  claude mcp add bitdigger -- %s\n\n%s\n"
+                        "bitdigger-mcp --benchmark            score BitDigger's analysis on captures with known answers\n"
+                        "bitdigger-mcp --write-benchmark DIR  write those captures and their answers (to score AI agents)\n",
+                        argv[0],
                         bd::headless::usage().toLocal8Bit().constData());
+            return 0;
+        }
+    }
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--benchmark") {
+            // BitDigger's own analysis on captures with known answers (exit code 1 when a check fails).
+            QCoreApplication app(argc, argv);
+            bd::headless::Workspace tools(bd::headless::Options{});
+            const auto checks = bd::agent::runBenchmark(tools.analysisTools());
+            std::printf("%s", bd::agent::benchmarkReport(checks).toLocal8Bit().constData());
+            return std::all_of(checks.begin(), checks.end(), [](const auto& c) { return c.passed; }) ? 0 : 1;
+        }
+        if (a == "--write-benchmark") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "--write-benchmark needs a folder\n");
+                return 2;
+            }
+            QCoreApplication app(argc, argv);
+            QString error;
+            if (!bd::agent::writeBenchmark(QString::fromLocal8Bit(argv[i + 1]), &error)) {
+                std::fprintf(stderr, "%s\n", error.toLocal8Bit().constData());
+                return 1;
+            }
+            std::printf("Benchmark captures, answers.json and README.md written to %s\n", argv[i + 1]);
             return 0;
         }
     }

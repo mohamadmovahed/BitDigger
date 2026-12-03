@@ -87,7 +87,7 @@ private:
     };
     void showPending();
     std::deque<Pending> m_pending;
-    QComboBox* m_permission[3] = {};
+    QComboBox* m_permission[4] = {};
     QGroupBox* m_approvalBox;
     QLabel* m_approvalTitle;
     QPlainTextEdit* m_approvalDetails;

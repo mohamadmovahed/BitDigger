@@ -6,6 +6,7 @@
 
 #include <QJsonObject>
 #include <QString>
+#include <QStringList>
 
 #include <vector>
 
@@ -17,6 +18,7 @@ struct ProjectState {
     std::vector<Bookmark> bookmarks;
     std::vector<Field> fields;
     QJsonObject view;
+    QStringList notes; ///< analysis notes ("2026-12-03 you: ...")
 };
 
 class ProjectFile {

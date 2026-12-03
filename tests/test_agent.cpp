@@ -4,6 +4,7 @@
 #include "agent/AgentServer.h"
 #include "agent/AgentTools.h"
 #include "agent/ChatAgent.h"
+#include "agent/Knowledge.h"
 #include "agent/McpHttpServer.h"
 #include "agent/McpServer.h"
 #include "core/BitSource.h"
@@ -317,10 +318,10 @@ TEST_CASE("MCP protocol: initialize, list, call, errors", "[agent][mcp]") {
     CHECK(sent.size() == 2);
     mcp.handleLine(R"({"jsonrpc":"2.0","id":"a","method":"tools/list"})");
     const QJsonArray tools = sent[2]["result"].toObject()["tools"].toArray();
-    CHECK(tools.size() == 23);
+    CHECK(tools.size() == 28);
     int actions = 0;
     for (const QJsonValue& t : tools) actions += t["annotations"].toObject()["readOnlyHint"].toBool() ? 0 : 1;
-    CHECK(actions == 9);
+    CHECK(actions == 11);
     for (const QJsonValue& t : tools) {
         CHECK(t["inputSchema"].toObject()["type"].toString() == "object");
         CHECK_FALSE(t["description"].toString().isEmpty());
@@ -573,7 +574,7 @@ TEST_CASE("MCP over HTTP: token, origin, sessions, tool calls", "[agent][http]")
 
     CHECK(post(net, url, {{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}, tk, r.session).status == 202);
     const HttpReply list = post(net, url, {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}}, tk, r.session);
-    CHECK(list.json["result"].toObject()["tools"].toArray().size() == 23);
+    CHECK(list.json["result"].toObject()["tools"].toArray().size() == 28);
     const HttpReply call = post(net, url,
                                 {{"jsonrpc", "2.0"}, {"id", 3}, {"method", "tools/call"},
                                  {"params", QJsonObject{{"name", "autocorrelation"}, {"arguments", QJsonObject{{"max_lag", 3200}}}}}},
@@ -610,7 +611,7 @@ TEST_CASE("Headless mode: agents open files and work without the window", "[agen
         CHECK(c.response(1)["result"].toObject()["serverInfo"].toObject()["name"].toString() == "bitdigger");
         c.send({{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}});
         const QJsonArray tools = c.response(2)["result"].toObject()["tools"].toArray();
-        CHECK(tools.size() == 25);
+        CHECK(tools.size() == 30);
         bool err = false;
         QString t = c.callText(3, "open_file", {{"path", "cap.ts"}}, &err);
         INFO(t.toStdString());
@@ -741,7 +742,7 @@ TEST_CASE("Chat with an Anthropic model runs the tools", "[agent][chat]") {
     CHECK(b1["fallbacks"].toString() == "default");
     CHECK(b1["output_config"].toObject()["effort"].toString() == "high");
     CHECK(b1["cache_control"].toObject()["type"].toString() == "ephemeral");
-    CHECK(b1["tools"].toArray().size() == 23);
+    CHECK(b1["tools"].toArray().size() == 28);
     CHECK(b1["tools"].toArray().at(0).toObject().contains("input_schema"));
     CHECK(b1["system"].toArray().at(0).toObject()["text"].toString().contains("BitDigger"));
     // The second request carries the whole assistant turn (thinking included) and both tool results.
@@ -854,7 +855,139 @@ TEST_CASE("Chat with an OpenAI-compatible server and the tool-call budget", "[ag
     CHECK(mock.requests.size() == 2);
 }
 
+namespace {
+/// A workspace that keeps tab notes (as the window does).
+class NotesWorkspace : public FakeWorkspace {
+public:
+    bool addTabNote(int tabId, const QString& text, const QString& author) override {
+        for (auto& t : m_tabs)
+            if (t.id == tabId) {
+                t.notes << author + ": " + text;
+                return true;
+            }
+        return false;
+    }
+};
+
+CallResult act(const QString& name, const QJsonObject& args, Workspace& ws) {
+    auto p = prepareCall(name, args, ws);
+    if (auto* r = std::get_if<CallResult>(&p)) return *r;
+    REQUIRE(std::holds_alternative<ActionRequest>(p));
+    auto req = std::get<ActionRequest>(std::move(p));
+    std::any v;
+    if (req.compute) {
+        JobControl c;
+        v = req.compute(c);
+    }
+    return req.apply(v);
+}
+} // namespace
+
+TEST_CASE("Agents learn formats and keep notes", "[agent][knowledge]") {
+    NotesWorkspace ws;
+    // A custom format: 16-bit sync, counter, random; and a transport stream.
+    std::mt19937 rng(17);
+    auto custom = [&](int frames, int junk) {
+        std::vector<std::uint8_t> v;
+        for (int i = 0; i < junk; ++i) v.push_back(static_cast<std::uint8_t>(rng()));
+        for (int f = 0; f < frames; ++f) {
+            v.push_back(0xC3);
+            v.push_back(0x5A);
+            v.push_back(static_cast<std::uint8_t>(f));
+            for (int i = 0; i < 125; ++i) v.push_back(static_cast<std::uint8_t>(rng()));
+        }
+        return std::make_shared<MemorySource>(std::move(v), "c");
+    };
+    auto t1 = tab(1, custom(300, 0), 1024, true);
+    t1.fields = {{"sync", 0, 16}, {"count", 16, 8}};
+    ws.m_tabs.push_back(t1);
+    ws.m_tabs.push_back(tab(2, custom(200, 37), 8, false));
+    ws.m_tabs.push_back(tab(3, tsData(300), 8, false));
+
+    auto r = call("list_signatures", {}, ws);
+    CHECK(r.text.contains("MPEG transport stream [builtin.mpeg-ts, built-in]: frames of 1504 bits, sync 0x47"));
+    r = call("match_signatures", {{"tab", 3}}, ws);
+    INFO(r.text.toStdString());
+    CHECK(r.text.contains("1. MPEG transport stream (built-in)"));
+    CHECK(r.text.contains("set_view columns 1504, shift 0"));
+    r = call("match_signatures", {{"tab", 2}}, ws);
+    CHECK(r.text.contains("No known format matches"));
+
+    // Learn the custom format from tab 1, then recognise it in tab 2 (behind 37 junk bytes).
+    r = act("save_signature", {{"tab", 1}, {"name", "Customer X telemetry"}, {"description", "Telemetry from unit X"},
+                               {"notes", QJsonArray{"count wraps at 255"}}}, ws);
+    INFO(r.text.toStdString());
+    CHECK_FALSE(r.isError);
+    CHECK(r.text.contains("frames of 1024 bits, sync 0xC35A"));
+    r = call("match_signatures", {{"tab", 2}}, ws);
+    INFO(r.text.toStdString());
+    CHECK(r.text.contains("1. Customer X telemetry (user)"));
+    CHECK(r.text.contains("set_view columns 1024, shift 296"));
+    CHECK(r.text.contains("fields: sync @0 +16, count @16 +8"));
+    CHECK(r.text.contains("note: count wraps at 255"));
+    CHECK(act("save_signature", {{"tab", 1}}, ws).isError); // a name is needed
+
+    // Export, delete, import.
+    QTemporaryDir dir;
+    auto lib = SignatureLibrary::load();
+    REQUIRE(lib.user().size() == 1);
+    const std::string id = lib.user()[0].id;
+    REQUIRE(lib.exportFile(dir.filePath("mine.json"), {id}));
+    REQUIRE(lib.remove(id));
+    REQUIRE(lib.user().empty());
+    CHECK(lib.importFile(dir.filePath("mine.json")) == 1);
+    CHECK(lib.user()[0].name == "Customer X telemetry");
+    CHECK(lib.user()[0].source == "imported from mine.json");
+    CHECK(lib.user()[0].fields.size() == 2);
+    CHECK(lib.importFile(dir.filePath("none.json")) == -1);
+
+    // Notes with a tab, and lessons for all files.
+    r = call("get_notes", {{"tab", 1}}, ws);
+    CHECK(r.text.contains("No notes with tab 1"));
+    CHECK_FALSE(act("add_note", {{"tab", 1}, {"text", "Not Manchester: 48 % invalid pairs"}}, ws).isError);
+    CHECK_FALSE(act("add_note", {{"tab", 1}, {"text", "Captures from unit X are LSB first"}, {"scope", "all files"}}, ws).isError);
+    r = call("get_notes", {{"tab", 1}}, ws);
+    INFO(r.text.toStdString());
+    CHECK(r.text.contains("agent: Not Manchester: 48 % invalid pairs"));
+    CHECK(r.text.contains("Captures from unit X are LSB first (agent"));
+    r = call("get_notes", {{"tab", 3}}, ws);
+    CHECK(r.text.contains("No notes with tab 3"));
+    CHECK(r.text.contains("Captures from unit X are LSB first")); // lessons are for every file
+    CHECK(act("add_note", {{"tab", 1}, {"text", ""}}, ws).isError);
+}
+
 int main(int argc, char* argv[]) {
+    // Keep test knowledge (signatures, lessons) out of the user's folder.
+    QTemporaryDir knowledge;
+    qputenv("BITDIGGER_DATA_DIR", knowledge.path().toUtf8());
     QCoreApplication app(argc, argv);
     return Catch::Session().run(argc, argv);
+}
+
+TEST_CASE("BitDigger scores full marks on its benchmark of known captures", "[agent][benchmark]") {
+    QProcess p;
+    p.start(QStringLiteral(BITDIGGER_MCP_BRIDGE), {QStringLiteral("--benchmark")});
+    REQUIRE(p.waitForFinished(600000));
+    const QString out = QString::fromLocal8Bit(p.readAllStandardOutput());
+    INFO(out.toStdString());
+    CHECK(p.exitCode() == 0);
+    CHECK(out.contains(QStringLiteral("Score: 20 of 20")));
+
+    QTemporaryDir dir;
+    QProcess w;
+    w.start(QStringLiteral(BITDIGGER_MCP_BRIDGE), {QStringLiteral("--write-benchmark"), dir.path()});
+    REQUIRE(w.waitForFinished(120000));
+    CHECK(w.exitCode() == 0);
+    for (const char* f : {"answers.json", "README.md", "ts_plain.bin", "hdlc.bin", "random.bin"})
+        CHECK(QFileInfo::exists(dir.filePath(QString::fromLatin1(f))));
+    QFile answers(dir.filePath(QStringLiteral("answers.json")));
+    REQUIRE(answers.open(QIODevice::ReadOnly));
+    const QJsonObject a = QJsonDocument::fromJson(answers.readAll()).object();
+    bool found = false;
+    for (const auto& v : a.value("cases").toArray())
+        if (v.toObject().value("file").toString() == QLatin1String("ccsds_scrambled.bin")) {
+            found = true;
+            CHECK(v.toObject().value("period").toInt() == 8920);
+        }
+    CHECK(found);
 }

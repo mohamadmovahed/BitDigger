@@ -35,6 +35,7 @@ add_library(bitdigger_core STATIC
     Timestamps.h Timestamps.cpp
     Geo.h Geo.cpp
     Positions.h Positions.cpp
+    Signatures.h Signatures.cpp
     Template.h Template.cpp
 )
 target_include_directories(bitdigger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

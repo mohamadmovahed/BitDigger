@@ -17,6 +17,8 @@
 #include "gui/AgentPanel.h"
 #include "gui/ChatPanel.h"
 #include "gui/ReportDialog.h"
+#include "gui/NotesPanel.h"
+#include <QListWidget>
 #include <QDockWidget>
 #include <QScreen>
 #include <QScrollBar>
@@ -733,6 +735,8 @@ TEST_CASE("Rank analysis finds parity, copies and constants without moving colum
 
 int main(int argc, char* argv[]) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
+    QTemporaryDir knowledge; // format signatures and lessons written by tests stay out of the user's folder
+    qputenv("BITDIGGER_DATA_DIR", knowledge.path().toUtf8());
     QApplication app(argc, argv);
     QApplication::setOrganizationName("BitDiggerTests");
     return Catch::Session().run(argc, argv);
@@ -3587,4 +3591,68 @@ TEST_CASE("Right-hand panels are tabs by default", "[gui][docks]") {
     CHECK_FALSE(selection->visibleRegion().isEmpty());
     CHECK(dock("inspectorDock")->visibleRegion().isEmpty());
     CHECK(selection->height() > w.height() / 2);
+}
+
+TEST_CASE("Notes are kept with the file; Recognise Format lays data out", "[gui][knowledge]") {
+    qputenv("BITDIGGER_PLUGIN_PATH", BITDIGGER_TEST_PLUGIN_DIR);
+    QTemporaryDir dir;
+    std::mt19937 rng(2);
+    QByteArray bytes;
+    for (int i = 0; i < 9; ++i) bytes += char(rng());
+    for (int p = 0; p < 300; ++p) {
+        bytes += char(0x47);
+        for (int i = 1; i < 188; ++i) bytes += char(rng());
+    }
+    const QString path = dir.filePath("x.ts");
+    QFile f(path);
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(bytes);
+    f.close();
+    {
+        MainWindow w;
+        w.resize(1200, 700);
+        w.show();
+        REQUIRE(QTest::qWaitForWindowExposed(&w));
+        REQUIRE(w.openFile(path));
+        auto* panel = w.findChild<NotesPanel*>();
+        REQUIRE(panel);
+        auto* input = panel->findChild<QLineEdit*>("fileNoteInput");
+        input->setText("Sync 0x47 every 188 bytes");
+        QTest::keyClick(input, Qt::Key_Return);
+        agent::Workspace& ws = w;
+        REQUIRE(ws.addTabNote(ws.tabs().front().id, "Payload looks encrypted", "agent"));
+        const QStringList notes = panel->fileNotes();
+        REQUIRE(notes.size() == 2);
+        CHECK(notes[0].endsWith("you: Sync 0x47 every 188 bytes"));
+        CHECK(notes[1].endsWith("agent: Payload looks encrypted"));
+        CHECK(ws.tabs().front().notes == notes);
+
+        // Recognise Format: the transport stream behind 9 junk bytes; Apply lays it out with its fields.
+        QTimer closer;
+        bool applied = false;
+        QObject::connect(&closer, &QTimer::timeout, [&] {
+            auto* d = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!d || !d->findChild<QTableWidget*>("matches")) return;
+            applied = true;
+            d->accept();
+        });
+        closer.start(50);
+        for (QAction* a : w.findChildren<QAction*>())
+            if (a->text().remove('&') == "Recognise Format...") a->trigger();
+        for (int i = 0; i < 200 && !applied; ++i) QTest::qWait(20);
+        QTest::qWait(50);
+        REQUIRE(applied);
+        CHECK(w.view()->rowBits() == 1504);
+        CHECK(w.view()->shift() == 72);
+        const auto fields = w.findChild<FieldPanel*>()->fields();
+        REQUIRE(fields.size() == 8);
+        CHECK(fields[4].name == "PID");
+        CHECK(fields[4].offset == 11);
+    }
+    // The notes come back with the file.
+    MainWindow w2;
+    REQUIRE(w2.openFile(path));
+    const QStringList again = w2.findChild<NotesPanel*>()->fileNotes();
+    REQUIRE(again.size() == 2);
+    CHECK(again[1].endsWith("agent: Payload looks encrypted"));
 }

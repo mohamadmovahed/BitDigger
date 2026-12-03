@@ -145,6 +145,9 @@ private:
     void bbFrameAnalysis();
     void autocorrelationTool(); ///< MainWindowAutocorr.cpp
     void findFrameStructureTool(); ///< MainWindowFrameFinder.cpp
+    void recogniseFormat();        ///< MainWindowSignatures.cpp
+    void saveFormatSignature();
+    void manageFormatSignatures();
     void insertTab();           ///< MainWindowInsert.cpp
     void lengthsFromField();    ///< MainWindowLengths.cpp
     void clearLengths();
@@ -205,6 +208,7 @@ private:
         std::shared_ptr<const PacketLengths> lengths; ///< packet length of each row, when the rows are packets
         std::uint64_t savedRevision = 0;          ///< editable->revision() when last saved
         int agentId = 0;                          ///< the tab's id for AI agents (stable while open)
+        QStringList notes;                        ///< analysis notes (saved in the file's project)
     };
     void storeCurrentDocument();
     void activateDocument(int index);
@@ -318,6 +322,9 @@ private:
     std::variant<agent::CallResult, agent::ActionRequest> prepareAction(const QString& name, const QJsonObject& args) override;
     void requestApproval(int callId, const agent::ActionRequest& request, std::function<void(bool, QString)> answer) override;
     void withdrawApproval(int callId) override;
+    bool addTabNote(int tabId, const QString& text, const QString& author) override;
+    /// Saves the project of a tab that is not shown (its stored bookmarks, fields, view and notes).
+    void saveDocumentProject(const Document& d);
     /// Shows the tab with this agent id; false when it is gone.
     bool showAgentTab(int agentId);
     void createAgentPanel();
@@ -327,6 +334,8 @@ private:
     class AgentPanel* m_agentPanel = nullptr;
     QDockWidget* m_agentDock = nullptr;
     class ChatPanel* m_chatPanel = nullptr;
+    class NotesPanel* m_notesPanel = nullptr;
+    QDockWidget* m_notesDock = nullptr;
     QDockWidget* m_chatDock = nullptr;
     class QLabel* m_agentStatus = nullptr;
     int m_nextAgentId = 1;
