@@ -3586,7 +3586,7 @@ TEST_CASE("Right-hand panels are tabs by default", "[gui][docks]") {
     QDockWidget* selection = dock("selectionDock");
     REQUIRE(selection);
     const auto tabbed = w.tabifiedDockWidgets(selection);
-    for (const char* name : {"inspectorDock", "fieldDock", "bookmarkDock", "packetDock", "chatDock"}) {
+    for (const char* name : {"inspectorDock", "fieldDock", "bookmarkDock", "packetDock", "notesDock", "chatDock"}) {
         INFO(name);
         CHECK(tabbed.contains(dock(name)));
         CHECK(w.dockWidgetArea(dock(name)) == Qt::RightDockWidgetArea);

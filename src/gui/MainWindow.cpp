@@ -778,7 +778,7 @@ void MainWindow::createDocks() {
     m_notesDock->setObjectName("notesDock");
     m_notesDock->setWidget(m_notesPanel);
     addDockWidget(Qt::RightDockWidgetArea, m_notesDock);
-    tabifyDockWidget(m_packetDock, m_notesDock);
+    tabifyDockWidget(m_selectionDock, m_notesDock); // joins the tab group (anchored on Selection) at the end
     connect(m_notesPanel, &NotesPanel::fileNotesChanged, this, [this](const QStringList& notes) {
         if (m_current < 0) return;
         m_docs[static_cast<std::size_t>(m_current)]->notes = notes;
