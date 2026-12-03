@@ -207,7 +207,20 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   swap and both bit-pair alignments (QPSK) and keeps the variant where the sync word appears most.
 - **Descrambler Search** (Tools → Channel Coding): tries every known scrambler self-synchronizing, additive from
   the start and additive restarted at every row (plus your own polynomials) and ranks them by sync word count
-  or by structure (lowest entropy); opens the best result.
+  or by structure (lowest entropy, also of the differentially decoded output); opens the best result, and says
+  how to reproduce it with Descrambler / Scrambler.
+  - *Seed / phase search*: an additive scrambler only descrambles from the right seed. Wherever the data before
+    scrambling was constant (zeros, ones, 0101...), any L bits give the generator's phase, so the search runs the
+    generator backwards from many such windows and keeps the seeds they agree on, for the start of the data or for
+    every row restart. Short scramblers (degree 12 or less by default) are also tried with every seed.
+  - *Unscrambled bits at the start of each row*: e.g. 32 when a sync marker is sent in the clear and the scrambler
+    restarts after it (CCSDS).
+  - *Search unknown polynomials*: every trinomial (or also pentanomial) up to a chosen degree. A self-synchronizing
+    descrambler with the right polynomial cancels an additive scrambler at any phase, so each polynomial is tested
+    without knowing the seed; the best ones then get the seed search.
+  - *Differential decoding*: data that was differentially encoded before scrambling (or a repeated pattern with as
+    many ones as zeros) shows its structure only after differential decoding; the better of the two counts, and the
+    output is decoded too when that wins.
 - **Interleaver Finder** (Tools → Channel Coding): tries block (rows × columns) and convolutional (Forney,
   branches × delay) interleavers on bits or bytes and ranks the deinterleaved data the same way.
 - **Structure templates** (Frames → Structure Template, Ctrl+Shift+M): describe the frame layout in a small

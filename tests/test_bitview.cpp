@@ -1721,6 +1721,134 @@ TEST_CASE("Signal tools: descrambler and interleaver search, clock recovery, pha
         CHECK(got == plain);
     }
 
+    // Scrambles with a known polynomial and seed; rows > 0 restarts the additive generator at every row after
+    // `clear` unscrambled bits.
+    auto scramble = [](const std::string& plain, const char* polyText, coding::Scrambler::Type type, std::uint64_t seed,
+                       std::size_t rows = 0, std::size_t clear = 0) {
+        const auto poly = *coding::parsePolynomial(polyText);
+        coding::Scrambler sc(poly, type, false, coding::seedFromRegister(seed, poly.degree()));
+        std::string out;
+        for (std::size_t i = 0; i < plain.size(); ++i) {
+            if (rows) {
+                const std::size_t rel = i % rows;
+                if (rel < clear) {
+                    out += plain[i];
+                    continue;
+                }
+                if (rel == clear) sc.reset();
+            }
+            out += sc.process(plain[i] == '1') ? '1' : '0';
+        }
+        return out;
+    };
+    auto search = [&](const std::string& bits, ParamValues d, std::uint64_t rowBits = 0) {
+        const auto src = fromBits(bits);
+        ToolInput in{*src, 0, src->bitSize(), RowGeometry{src->bitSize(), rowBits, 0}, {}};
+        BitWriter w;
+        ToolOutput o{w, {}, {}, 0, {}};
+        JobControl control;
+        if (const std::string e = dsearch->validate(d, in); !e.empty()) return std::pair<std::string, std::string>{"", e};
+        dsearch->run(in, d, o, control);
+        const auto res = w.finish("x");
+        std::string got;
+        for (BitPos i = 0; i < res->bitSize(); ++i) got += readBit(*res, i) ? '1' : '0';
+        return std::pair<std::string, std::string>{got, o.report};
+    };
+    auto params = [](std::int64_t rows, std::int64_t seeds, std::int64_t exhaustive, std::int64_t searchKind = 0, std::int64_t degree = 24) {
+        ParamValues d;
+        d.setText("sync", "");
+        d.setText("extra", "");
+        d.set("sample", 64);
+        d.set("rows", rows);
+        d.set("skip", 0);
+        d.set("seeds", seeds);
+        d.set("exhaustive", exhaustive);
+        d.set("search", searchKind);
+        d.set("degree", degree);
+        d.set("diff", 1);
+        return d;
+    };
+    // Text with stretches of idle zeros between messages.
+    auto withIdle = [&](int messages) {
+        std::string plain;
+        for (int m = 0; m < messages; ++m) plain += std::string(64 + rng() % 64, '0') + textBits(20 + rng() % 30);
+        return plain;
+    };
+
+    SECTION("Descrambler search finds the phase of an additive scrambler") {
+        // DVB's polynomial, but the capture starts somewhere inside the sequence (an unknown seed).
+        const std::string plain = withIdle(150);
+        const std::string scrambled = scramble(plain, "x^15 + x^14 + 1", coding::Scrambler::Type::Additive, 0x2B6D);
+        const auto [out, report] = search(scrambled, params(0, 1, 0));
+        INFO(report);
+        CHECK(report.find(" 1. x^15 + x^14 + 1, additive\n     additive, from the start, seed ") != std::string::npos);
+        CHECK(report.find("constant stretches") != std::string::npos);
+        CHECK(out == plain);
+        // Without the seed search the preset seeds do not fit.
+        const auto [out2, report2] = search(scrambled, params(0, 0, 0));
+        CHECK(out2 != plain);
+    }
+
+    SECTION("Descrambler search tries every seed of short scramblers, also restarted per row after clear bits") {
+        // CCSDS-like: a 32-bit sync word in the clear, then 400 bits of text scrambled by x^7 + x^4 + 1 with a seed
+        // that is not the preset's; no idle data, so only the exhaustive search finds it.
+        std::string plain;
+        for (int f = 0; f < 100; ++f) plain += uw + textBits(50);
+        const std::string scrambled = scramble(plain, "x^7 + x^4 + 1", coding::Scrambler::Type::Additive, 0x35, 432, 32);
+        ParamValues d = params(1, 0, 12);
+        d.set("skip", 32);
+        const auto [out, report] = search(scrambled, d, 432);
+        INFO(report);
+        CHECK(report.find(" 1. x^7 + x^4 + 1, additive\n     additive, restarted every row after 32 clear bits, seed ") != std::string::npos);
+        CHECK(report.find("best of all 127 seeds") != std::string::npos);
+        CHECK(out == plain);
+        d.set("skip", 432);
+        CHECK(search(scrambled, d, 432).second == "The unscrambled bits must be fewer than the row width.");
+    }
+
+    SECTION("Descrambler search finds unknown polynomials") {
+        const std::string plain = withIdle(150);
+        // Additive with a trinomial that is in no preset, from an unknown phase.
+        std::string scrambled = scramble(plain, "x^20 + x^3 + 1", coding::Scrambler::Type::Additive, 0x9A5C3);
+        auto [out, report] = search(scrambled, params(0, 1, 0, 1, 22));
+        INFO(report);
+        CHECK(report.find("Polynomial search: 231 trinomials up to degree 22") != std::string::npos);
+        CHECK(report.find(" 1. x^20 + x^3 + 1, additive") != std::string::npos);
+        CHECK(out == plain);
+        // Self-synchronizing with a pentanomial.
+        scrambled = scramble(plain, "x^12 + x^6 + x^4 + x + 1", coding::Scrambler::Type::Multiplicative, 0);
+        std::tie(out, report) = search(scrambled, params(0, 1, 0, 2, 12));
+        INFO(report);
+        CHECK(report.find(" 1. x^12 + x^6 + x^4 + x + 1 (found by the search), self-synchronizing") != std::string::npos);
+        CHECK(out.substr(12) == plain.substr(12));
+        // Off by default, and the pentanomial search is limited.
+        ParamValues big = params(0, 1, 0, 2, 30);
+        CHECK(search(scrambled, big).second == "Pentanomials: search up to degree 24 at most.");
+    }
+
+    SECTION("Descrambler search checks the differentially decoded output") {
+        // Text, differentially encoded (a 1 is a change), then scrambled by the WiFi scrambler.
+        std::string text;
+        for (int i = 0; i < 40; ++i) text += textBits(100);
+        std::string encoded;
+        char level = '0';
+        for (char c : text) {
+            if (c == '1') level = level == '1' ? '0' : '1';
+            encoded += level;
+        }
+        const std::string scrambled = scramble(encoded, "x^7 + x^4 + 1", coding::Scrambler::Type::Additive, 0x5D);
+        auto [out, report] = search(scrambled, params(0, 1, 0));
+        INFO(report);
+        CHECK(report.find(" 1. IEEE 802.11") != std::string::npos);
+        CHECK(report.find("[differential is better]") != std::string::npos);
+        CHECK(report.find("then differentially decoded") != std::string::npos);
+        CHECK(out == text);
+        ParamValues noDiff = params(0, 1, 0);
+        noDiff.set("diff", 0);
+        std::tie(out, report) = search(scrambled, noDiff);
+        CHECK(report.find("differential") == std::string::npos);
+    }
+
     SECTION("Interleaver finder: block 8 x 16 bits and convolutional 4 x 3 bytes") {
         std::string plain;
         for (int f = 0; f < 64; ++f) plain += "01000111" + textBits(15); // 128 bits per frame, 0x47 first

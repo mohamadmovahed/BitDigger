@@ -105,6 +105,26 @@ TEST_CASE("Berlekamp-Massey finds the scrambler polynomial", "[coding][lfsr]") {
     CHECK(berlekampMassey(randomBits(400, 9)).complexity >= 190); // random data has no short LFSR
 }
 
+TEST_CASE("Any L bits of an LFSR sequence give the seed", "[coding][lfsr]") {
+    std::mt19937_64 rng(5);
+    for (const char* text : {"x^7 + x^4 + 1", "x^15 + x^14 + 1", "x^23 + x^18 + 1", "x^8 + x^7 + x^5 + x^3 + 1", "x^64 + x^63 + x^61 + x^60 + 1"}) {
+        const auto poly = *parsePolynomial(text);
+        const unsigned L = poly.degree();
+        const std::uint64_t seed = (L >= 64 ? rng() : rng() & ((std::uint64_t{1} << L) - 1)) | 1;
+        // The generator's own output (an additive scrambler on zeros) ...
+        Scrambler gen(poly, Scrambler::Type::Additive, false, seedFromRegister(seed, L));
+        std::vector<std::uint8_t> seq;
+        for (int i = 0; i < 3000; ++i) seq.push_back(gen.process(false));
+        CHECK(lfsrSequence(poly, seed, seq.size()) == seq);
+        // ... and the seed again from windows anywhere in it.
+        for (std::uint64_t at : {0, 1, 61, 1234, 2900}) {
+            INFO(text << " at " << at);
+            CHECK(seedForWindow(poly, seq.data() + at, at) == seed);
+            CHECK(backStepMap(poly, at + L)(windowRegister(poly, seq.data() + at)) == seed);
+        }
+    }
+}
+
 TEST_CASE("Convolutional code parsing and impulse response", "[coding][viterbi]") {
     std::string err;
     auto code = parseCode("171, 133", "", "", &err);

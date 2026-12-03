@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <sstream>
 #include <functional>
+#include <map>
 #include <set>
 
 using namespace bd;
@@ -258,8 +259,9 @@ public:
     ToolInfo info() const override {
         return {"coding.descrambler_search", "Descrambler Search", "Channel Coding",
                 "Tries every known scrambler (self-synchronizing; additive from the start of the data; additive restarted "
-                "at every row) and ranks them: by how often the sync word appears in the output, or else by how much "
-                "structure the output has (lowest 8-bit entropy). Opens the best result."};
+                "at every row), finds the seed or phase of additive scramblers, and can search unknown sparse polynomials. "
+                "Ranks the results by how often the sync word appears in the output, or else by how much structure it has "
+                "(lowest 8-bit entropy, also after differential decoding). Opens the best result."};
     }
     std::vector<ParamDef> params() const override {
         ParamDef pattern;
@@ -269,122 +271,422 @@ public:
         pattern.tooltip = "Up to 64 bits. Empty: rank by structure (entropy).";
         return {pattern,
                 text("extra", "More polynomials to try (optional)", "",
-                     "Comma separated, e.g. x^17 + x^14 + 1, 20 3 0 (tap exponents). Tried in all modes with an all-ones seed."),
+                     "Comma separated, e.g. x^17 + x^14 + 1, 20 3 0 (tap exponents). Tried in all modes."),
                 integer("sample", "Bits to test per candidate (kbit)", 512, 16, 100000),
-                boolean("rows", "Also try additive scramblers restarted at every row", true)};
+                boolean("rows", "Also try additive scramblers restarted at every row", true,
+                        "Uses the tab's column width as the frame length and its shift as the frame start."),
+                integer("skip", "Unscrambled bits at the start of each row", 0, 0, 65536,
+                        "For formats whose sync word is sent in the clear and the scrambler restarts after it, "
+                        "e.g. 32 for the CCSDS sync marker."),
+                boolean("seeds", "Search the seed / phase of additive scramblers", true,
+                        "Assumes some stretch of the data before scrambling was constant (zeros, ones, 0101...): "
+                        "each such stretch gives the generator's phase, and the phase found most often wins."),
+                integer("exhaustive", "Also try every seed up to degree", 12, 0, 18,
+                        "Additive scramblers of this degree or less are tried with all 2^n - 1 seeds (also when no "
+                        "stretch of the data was constant). 0 = off. Each degree more doubles the time."),
+                choice("search", "Search unknown polynomials", {"Off", "Trinomials x^n + x^k + 1", "Trinomials and pentanomials"}, 0,
+                       "Tests every sparse polynomial up to the degree below, without knowing the seed: a "
+                       "self-synchronizing descrambler with the right polynomial cancels an additive scrambler at any "
+                       "phase, and undoes a self-synchronizing one."),
+                integer("degree", "Search up to degree", 24, 2, 64, "Pentanomials: up to degree 24 at most."),
+                boolean("diff", "Also check the differentially decoded output", true,
+                        "Data that was differentially encoded (or a repeated pattern with as many ones as zeros) shows its "
+                        "structure only after differential decoding (a change = 1). The better of the two counts, and the "
+                        "output is decoded too when that is better.")};
     }
-    std::string validate(const ParamValues& v, const ToolInput&) const override {
+    std::string validate(const ParamValues& v, const ToolInput& in) const override {
         std::vector<std::uint8_t> a, c;
         if (!v.text("sync").empty() && (!parseToolPattern(v.text("sync"), a, c) || a.size() > 64)) {
             return "The sync word must be up to 64 bits in binary or hex.";
         }
+        if (v.integer("skip", 0) > 0 && in.frames.rowBits > 0 && static_cast<std::uint64_t>(v.integer("skip", 0)) >= in.frames.rowBits)
+            return "The unscrambled bits must be fewer than the row width.";
+        if (v.integer("search", 0) == 2 && v.integer("degree", 24) > 24) return "Pentanomials: search up to degree 24 at most.";
         return {};
     }
+
+    struct Structure {
+        double entropy = 8, diffEntropy = 8;
+        std::uint64_t syncs = 0, diffSyncs = 0;
+    };
 
     struct Candidate {
         std::string name;
         Polynomial poly;
         Scrambler::Type type;
-        std::vector<std::uint8_t> seed;
-        int mode; ///< 0 = self-synchronizing, 1 = additive from the start, 2 = additive per row
+        std::uint64_t seed = 0; ///< additive: the register at the start (mode 1) or at every restart (mode 2)
+        int mode = 0;           ///< 0 = self-synchronizing, 1 = additive from the start, 2 = additive per row
+        std::string how;        ///< how the seed was found
+        Structure st;
         double score = 0;
-        std::uint64_t syncs = 0;
-        double entropy = 8;
+        bool diff = false; ///< the differentially decoded output is the better one
+    };
+    static Candidate make(std::string name, Polynomial p, Scrambler::Type type, std::uint64_t seed, int mode, std::string how) {
+        Candidate c;
+        c.name = std::move(name);
+        c.poly = std::move(p);
+        c.type = type;
+        c.seed = seed;
+        c.mode = mode;
+        c.how = std::move(how);
+        return c;
+    }
+
+    struct Setup {
+        std::vector<std::uint8_t> syncValue, syncCare;
+        bool haveSync = false, useDiff = true;
+        std::uint64_t rowBits = 0, shift = 0, skip = 0;
     };
 
-    static void apply(const Candidate& c, const ToolInput& in, BitPos from, std::uint64_t count, std::uint64_t rowBits,
+    static std::vector<std::uint8_t> differential(const std::vector<std::uint8_t>& bits) {
+        std::vector<std::uint8_t> d(bits.size());
+        for (std::size_t i = 0; i < bits.size(); ++i) d[i] = static_cast<std::uint8_t>(bits[i] ^ (i ? bits[i - 1] : 0));
+        return d;
+    }
+
+    static Structure measure(const std::vector<std::uint8_t>& bits, const Setup& s) {
+        Structure st;
+        st.entropy = minByteEntropy(bits);
+        if (s.haveSync) st.syncs = countPattern(bits, s.syncValue, s.syncCare);
+        if (s.useDiff) {
+            const auto d = differential(bits);
+            st.diffEntropy = minByteEntropy(d);
+            if (s.haveSync) st.diffSyncs = countPattern(d, s.syncValue, s.syncCare);
+        }
+        return st;
+    }
+
+    /// Sync hits (else 8 - entropy), taking the differentially decoded output when it is better.
+    static double scoreOf(const Structure& st, const Setup& s, bool* diff) {
+        bool d = false;
+        if (s.useDiff) d = s.haveSync ? st.diffSyncs > st.syncs : st.diffEntropy < st.entropy - 0.05;
+        if (diff) *diff = d;
+        const double e = d ? st.diffEntropy : st.entropy;
+        return s.haveSync ? double(d ? st.diffSyncs : st.syncs) - e * 1e-3 : 8.0 - e;
+    }
+
+    /// Descrambles bits [from, from + count) with c; rows (mode 2) restart after `skip` clear bits.
+    static void apply(const Candidate& c, const ToolInput& in, BitPos from, std::uint64_t count, const Setup& s,
                       const std::function<void(bool)>& sink) {
-        Scrambler s(c.poly, c.type, true, c.seed);
+        Scrambler sc(c.poly, c.type, true, c.type == Scrambler::Type::Additive ? seedFromRegister(c.seed, c.poly.degree())
+                                                                                : std::vector<std::uint8_t>(c.poly.degree(), 0));
         BitReader r(in.source, from, from + count);
-        const RowGeometry& g = in.frames;
         while (!r.atEnd()) {
             const BitPos pos = r.position();
-            if (c.mode == 2 && rowBits && pos >= g.shift && (pos - g.shift) % rowBits == 0) s.reset();
-            sink(s.process(r.readBit()));
+            const bool bit = r.readBit();
+            if (c.mode == 2 && s.rowBits && pos >= s.shift) {
+                const std::uint64_t rel = (pos - s.shift) % s.rowBits;
+                if (rel < s.skip) {
+                    sink(bit); // sent in the clear
+                    continue;
+                }
+                if (rel == s.skip) sc.reset();
+            }
+            sink(sc.process(bit));
         }
     }
 
+    static std::vector<std::uint8_t> descramble(const Candidate& c, const ToolInput& in, std::uint64_t count, const Setup& s) {
+        std::vector<std::uint8_t> out;
+        out.reserve(count);
+        apply(c, in, in.begin, count, s, [&](bool b) { out.push_back(b); });
+        return out;
+    }
+
+    /// Seeds of an additive scrambler with polynomial p, voted for by windows of the input where the data before
+    /// scrambling may have been constant. Mode 1: the register at the start of the input; mode 2: at every restart.
+    static std::vector<std::pair<std::uint64_t, int>> voteSeeds(const std::vector<std::uint8_t>& y, const Polynomial& p, int mode,
+                                                                 std::uint64_t firstRow, const Setup& s, JobControl& control) {
+        const unsigned L = p.degree();
+        std::map<std::uint64_t, int> votes;
+        std::vector<std::vector<std::uint8_t>> hyps;
+        for (int h = 0; h < 4; ++h) {
+            std::vector<std::uint8_t> v(L);
+            for (unsigned i = 0; i < L; ++i) v[i] = static_cast<std::uint8_t>(h == 0 ? 0 : h == 1 ? 1 : ((i + static_cast<unsigned>(h)) & 1));
+            hyps.push_back(std::move(v));
+        }
+        std::vector<std::uint8_t> w(L);
+        // back = the map from the register after the window back to the start (offset + L steps).
+        auto vote = [&](std::uint64_t at, const RegisterMap& back, const std::vector<std::uint8_t>& h) {
+            for (unsigned i = 0; i < L; ++i) w[i] = y[at + i] ^ h[i];
+            const std::uint64_t seed = back(windowRegister(p, w.data()));
+            if (seed) ++votes[seed];
+        };
+        constexpr std::uint64_t kStride = 61; // coprime with byte and word sizes: every alignment gets windows
+        const RegisterMap stride = backStepMap(p, kStride);
+        if (mode == 1) {
+            const std::uint64_t limit = std::min<std::uint64_t>(y.size(), 32768);
+            RegisterMap back = backStepMap(p, L);
+            for (std::uint64_t at = 0; at + L <= limit && !control.cancelled(); at += kStride) {
+                for (const auto& h : hyps) vote(at, back, h);
+                back = compose(back, stride); // the next window is kStride bits further from the start
+            }
+        } else if (s.rowBits > s.skip + L) {
+            std::vector<std::uint8_t> syncHyp;
+            if (s.haveSync && s.skip == 0 && s.syncValue.size() >= L && std::all_of(s.syncCare.begin(), s.syncCare.begin() + L, [](auto c) { return c != 0; }))
+                syncHyp.assign(s.syncValue.begin(), s.syncValue.begin() + L);
+            std::vector<RegisterMap> backs{backStepMap(p, L)}; // by window offset inside the row
+            for (std::uint64_t j = kStride; backs.size() < 16 && j + L <= s.rowBits - s.skip; j += kStride) backs.push_back(compose(backs.back(), stride));
+            for (int r = 0; r < 64 && !control.cancelled(); ++r) {
+                const std::uint64_t restart = firstRow + static_cast<std::uint64_t>(r) * s.rowBits + s.skip;
+                for (std::size_t n = 0; n < backs.size() && restart + n * kStride + L <= y.size(); ++n) {
+                    for (const auto& h : hyps) vote(restart + n * kStride, backs[n], h);
+                    if (n == 0 && !syncHyp.empty()) vote(restart, backs[0], syncHyp);
+                }
+            }
+        }
+        std::vector<std::pair<std::uint64_t, int>> out(votes.begin(), votes.end());
+        std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.second > b.second || (a.second == b.second && a.first < b.first); });
+        // Chance gives a seed one vote; a phase that several windows agree on is real.
+        while (!out.empty() && out.back().second < 2) out.pop_back();
+        if (out.size() > 6) out.resize(6);
+        return out;
+    }
+
     void run(const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) const override {
-        std::vector<std::uint8_t> syncValue, syncCare;
-        const bool haveSync = !v.text("sync").empty() && parseToolPattern(v.text("sync"), syncValue, syncCare);
+        Setup s;
+        s.haveSync = !v.text("sync").empty() && parseToolPattern(v.text("sync"), s.syncValue, s.syncCare);
+        s.useDiff = (v.integer("diff", 1) != 0);
+        s.rowBits = in.frames.rowBits;
+        s.shift = in.frames.shift;
+        s.skip = static_cast<std::uint64_t>(v.integer("skip", 0));
+        const bool rows = (v.integer("rows", 1) != 0) && s.rowBits > 0;
+        const bool seeds = (v.integer("seeds", 1) != 0);
+        const unsigned exhaustive = static_cast<unsigned>(v.integer("exhaustive", 12));
+        const std::uint64_t sample = std::min<std::uint64_t>(in.end - in.begin, static_cast<std::uint64_t>(v.integer("sample", 512)) * 1024);
+        const auto raw = readBitsVec(in, in.begin, sample);
+        // The first row start inside the input.
+        std::uint64_t firstRow = 0;
+        if (s.rowBits) {
+            const BitPos abs = in.begin <= s.shift ? s.shift : s.shift + (in.begin - s.shift + s.rowBits - 1) / s.rowBits * s.rowBits;
+            firstRow = abs - in.begin;
+        }
+
         std::vector<Candidate> cands;
         std::set<std::string> seen;
-        auto add = [&](const std::string& name, const Polynomial& p, Scrambler::Type type, std::vector<std::uint8_t> seed) {
+        auto add = [&](Candidate c) {
+            const std::string key = std::to_string(c.mode) + formatPolynomial(c.poly) + "/" + std::to_string(c.seed);
+            if (seen.insert(key).second) cands.push_back(std::move(c));
+        };
+        // Additive polynomials whose seeds are searched.
+        std::vector<std::pair<std::string, Polynomial>> additive;
+        auto addPoly = [&](const std::string& name, const Polynomial& p, Scrambler::Type type, std::uint64_t presetSeed, const std::string& how) {
             if (type == Scrambler::Type::Multiplicative) {
-                const std::string key = "m" + formatPolynomial(p);
-                if (seen.insert(key).second) cands.push_back({name, p, type, std::vector<std::uint8_t>(p.degree(), 0), 0});
+                add(make(name, p, type, 0, 0, how));
                 return;
             }
-            if (seed.size() != p.degree()) seed.assign(p.degree(), 1);
-            const std::string key = "a" + formatPolynomial(p) + std::string(seed.begin(), seed.end());
-            if (!seen.insert(key).second) return;
-            cands.push_back({name, p, type, seed, 1});
-            if (v.flag("rows")) cands.push_back({name, p, type, seed, 2});
+            add(make(name, p, type, presetSeed, 1, how));
+            if (rows) add(make(name, p, type, presetSeed, 2, how));
+            additive.emplace_back(name, p);
         };
+        auto allOnes = [](const Polynomial& p) { return p.degree() >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << p.degree()) - 1; };
         for (std::size_t i = 1; i < scramblerPresets().size(); ++i) {
             const auto& pr = scramblerPresets()[i];
             const auto poly = parsePolynomial(pr.polynomial);
             if (!poly) continue;
-            std::vector<std::uint8_t> seed;
-            if (pr.type == Scrambler::Type::Additive) seed = *parseSeed(pr.seed, poly->degree());
-            add(pr.name, *poly, pr.type, seed);
-            // Any polynomial can be either kind: also try the other one.
+            std::uint64_t seed = 0;
             if (pr.type == Scrambler::Type::Additive) {
-                add(formatPolynomial(*poly) + ", self-synchronizing", *poly, Scrambler::Type::Multiplicative, {});
-            } else {
-                add(formatPolynomial(*poly) + ", additive", *poly, Scrambler::Type::Additive, {});
+                const auto sv = *parseSeed(pr.seed, poly->degree());
+                for (std::size_t k = 0; k < sv.size() && k < 64; ++k)
+                    if (sv[k]) seed |= std::uint64_t{1} << k;
             }
+            addPoly(pr.name, *poly, pr.type, seed, "preset seed");
+            // Any polynomial can be either kind: also try the other one.
+            if (pr.type == Scrambler::Type::Additive) addPoly(formatPolynomial(*poly) + ", self-synchronizing", *poly, Scrambler::Type::Multiplicative, 0, {});
+            else addPoly(formatPolynomial(*poly) + ", additive", *poly, Scrambler::Type::Additive, allOnes(*poly), "all-ones seed");
         }
         std::stringstream extra(v.text("extra"));
         for (std::string item; std::getline(extra, item, ',');) {
             if (const auto poly = parsePolynomial(item)) {
-                add(formatPolynomial(*poly) + ", additive", *poly, Scrambler::Type::Additive, {});
-                add(formatPolynomial(*poly) + ", self-synchronizing", *poly, Scrambler::Type::Multiplicative, {});
+                addPoly(formatPolynomial(*poly) + ", additive", *poly, Scrambler::Type::Additive, allOnes(*poly), "all-ones seed");
+                addPoly(formatPolynomial(*poly) + ", self-synchronizing", *poly, Scrambler::Type::Multiplicative, 0, {});
             }
         }
-        const std::uint64_t sample = std::min<std::uint64_t>(in.end - in.begin, static_cast<std::uint64_t>(v.integer("sample", 512)) * 1024);
-        const std::uint64_t rowBits = in.frames.rowBits;
-        control.setTotal(cands.size() + 1);
-        // The undescrambled input as a baseline.
-        const auto raw = readBitsVec(in, in.begin, sample);
-        const double rawEntropy = minByteEntropy(raw);
-        const std::uint64_t rawSyncs = haveSync ? countPattern(raw, syncValue, syncCare) : 0;
-        std::vector<std::uint8_t> buf;
-        buf.reserve(sample);
-        for (Candidate& c : cands) {
-            if (control.cancelled()) return;
-            buf.clear();
-            apply(c, in, in.begin, sample, rowBits, [&](bool b) { buf.push_back(b); });
-            c.entropy = minByteEntropy(buf);
-            c.syncs = haveSync ? countPattern(buf, syncValue, syncCare) : 0;
-            c.score = haveSync ? double(c.syncs) - c.entropy * 1e-3 : 8.0 - c.entropy;
-            control.advance(1);
-        }
-        std::stable_sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) { return a.score > b.score; });
-        static const char* modes[] = {"self-synchronizing", "additive, from the start", "additive, restarted every row"};
+
+        const Structure rawSt = measure(raw, s);
+        bool rawDiff = false;
+        const double rawScore = scoreOf(rawSt, s, &rawDiff);
         std::ostringstream r;
-        r << std::fixed << "Tested " << cands.size() << " candidates on " << sample << " bits. Without descrambling: entropy "
-          << std::setprecision(3) << rawEntropy << " bits/byte";
-        if (haveSync) r << ", sync word " << rawSyncs << "x";
-        r << ".\n\n";
-        for (std::size_t i = 0; i < cands.size() && i < 12; ++i) {
-            const Candidate& c = cands[i];
-            r << std::setw(2) << i + 1 << ". " << c.name << "\n     " << modes[c.mode] << ": entropy " << std::setprecision(3)
-              << c.entropy;
-            if (haveSync) r << ", sync word " << c.syncs << "x";
+        r << std::fixed << std::setprecision(3);
+
+        // Unknown polynomials: a self-synchronizing descrambler with the right polynomial cancels an additive scrambler
+        // at any phase (the output is the data filtered by the polynomial) and undoes a self-synchronizing one.
+        const auto searchKind = v.integer("search", 0);
+        if (searchKind > 0) {
+            const unsigned maxDeg = static_cast<unsigned>(v.integer("degree", 24));
+            std::vector<Polynomial> polys;
+            for (unsigned n = 2; n <= maxDeg; ++n) {
+                for (unsigned k = 1; k < n; ++k) polys.push_back(Polynomial{{k, n}});
+                if (searchKind == 2)
+                    for (unsigned a = 1; a < n; ++a)
+                        for (unsigned b = a + 1; b < n; ++b)
+                            for (unsigned c = b + 1; c < n; ++c) polys.push_back(Polynomial{{a, b, c, n}});
+            }
+            const std::uint64_t testBits = std::min<std::uint64_t>(raw.size(), 65536);
+            const std::vector<std::uint8_t> test(raw.begin(), raw.begin() + static_cast<std::ptrdiff_t>(testBits));
+            struct Found {
+                Polynomial p;
+                Structure st;
+                double score;
+            };
+            std::vector<Found> found;
+            control.setTotal(polys.size());
+            std::vector<std::uint8_t> f(testBits);
+            for (const Polynomial& p : polys) {
+                if (control.cancelled()) return;
+                Scrambler sc(p, Scrambler::Type::Multiplicative, true, std::vector<std::uint8_t>(p.degree(), 0));
+                for (std::size_t i = 0; i < test.size(); ++i) f[i] = sc.process(test[i]);
+                // The first L bits are the filter filling up.
+                const std::vector<std::uint8_t> settled(f.begin() + std::min<std::ptrdiff_t>(p.degree(), static_cast<std::ptrdiff_t>(f.size())), f.end());
+                Found x{p, measure(settled, s), 0};
+                x.score = scoreOf(x.st, s, nullptr);
+                found.push_back(std::move(x));
+                control.advance(1);
+            }
+            // Lower degree first among near equals (a polynomial's square and multiples cancel the scrambler too).
+            std::stable_sort(found.begin(), found.end(), [&](const Found& a, const Found& b) {
+                const double tol = s.haveSync ? 0.5 : 0.02;
+                if (std::fabs(a.score - b.score) > tol) return a.score > b.score;
+                return a.p.degree() < b.p.degree();
+            });
+            r << "Polynomial search: " << polys.size() << (searchKind == 2 ? " trinomials and pentanomials" : " trinomials")
+              << " up to degree " << maxDeg << ", tested without a seed on " << testBits << " bits.\n";
+            int taken = 0;
+            for (const Found& x : found) {
+                if (taken >= 4) break;
+                const bool better = s.haveSync ? std::max(x.st.syncs, x.st.diffSyncs) > std::max(rawSt.syncs, rawSt.diffSyncs)
+                                               : 8.0 - x.score < std::min(rawSt.entropy, s.useDiff ? rawSt.diffEntropy : 8.0) - 0.05;
+                if (!better) break;
+                r << "  " << formatPolynomial(x.p) << ": entropy " << x.st.entropy;
+                if (s.useDiff) r << " (differential " << x.st.diffEntropy << ")";
+                if (s.haveSync) r << ", sync word " << std::max(x.st.syncs, x.st.diffSyncs) << "x";
+                r << '\n';
+                addPoly(formatPolynomial(x.p) + " (found by the search), self-synchronizing", x.p, Scrambler::Type::Multiplicative, 0, {});
+                addPoly(formatPolynomial(x.p) + " (found by the search), additive", x.p, Scrambler::Type::Additive, allOnes(x.p), "all-ones seed");
+                ++taken;
+            }
+            if (taken == 0) r << "  No polynomial makes the data more structured.\n";
             r << '\n';
         }
-        const Candidate& best = cands.front();
-        const bool better = haveSync ? best.syncs > rawSyncs : best.entropy < rawEntropy - 0.05;
-        if (!better) {
-            r << "\nNo candidate is clearly better than the data as it is: the scrambler may be unknown (try Find Scrambler "
-                 "Polynomial on a stretch of idle data), additive with an unknown phase, or the data is not scrambled.";
+
+        // Seeds and phases of the additive scramblers.
+        if (seeds || exhaustive > 0) {
+            control.setTotal(additive.size());
+            std::set<std::string> done;
+            for (const auto& [name, p] : additive) {
+                if (control.cancelled()) return;
+                control.advance(1);
+                if (!done.insert(formatPolynomial(p)).second) continue;
+                const std::string base = formatPolynomial(p) + ", additive";
+                for (int mode = 1; mode <= (rows ? 2 : 1); ++mode) {
+                    if (seeds)
+                        for (const auto& [seed, n] : voteSeeds(raw, p, mode, firstRow, s, control))
+                            add(make(base, p, Scrambler::Type::Additive, seed, mode, "seed from " + std::to_string(n) + " constant stretches"));
+                    if (p.degree() <= exhaustive && p.degree() <= 18) {
+                        // Every seed, scored on a short stretch; the best few go on.
+                        const std::uint64_t quick = std::min<std::uint64_t>(sample, mode == 2 ? std::max<std::uint64_t>(4096, 4 * s.rowBits) : 4096);
+                        std::vector<std::pair<double, std::uint64_t>> best;
+                        Candidate c = make(base, p, Scrambler::Type::Additive, 0, mode, {});
+                        const std::uint64_t count = (std::uint64_t{1} << p.degree()) - 1;
+                        for (std::uint64_t seed = 1; seed <= count; ++seed) {
+                            if ((seed & 1023) == 0 && control.cancelled()) return;
+                            c.seed = seed;
+                            const double sc = scoreOf(measure(descramble(c, in, quick, s), s), s, nullptr);
+                            best.emplace_back(sc, seed);
+                            if (best.size() > 64) {
+                                std::partial_sort(best.begin(), best.begin() + 4, best.end(), std::greater<>());
+                                best.resize(4);
+                            }
+                        }
+                        std::partial_sort(best.begin(), best.begin() + std::min<std::ptrdiff_t>(4, static_cast<std::ptrdiff_t>(best.size())), best.end(), std::greater<>());
+                        for (std::size_t i = 0; i < best.size() && i < 4; ++i)
+                            add(make(base, p, Scrambler::Type::Additive, best[i].second, mode, "best of all " + std::to_string(count) + " seeds"));
+                    }
+                }
+            }
+        }
+
+        const std::size_t tested = cands.size();
+        // A first pass on a short stretch; only the best go on to the whole sample.
+        constexpr std::size_t kFinalists = 24;
+        const std::uint64_t quick = std::min<std::uint64_t>(sample, std::max<std::uint64_t>(16384, 8 * s.rowBits));
+        if (cands.size() > kFinalists && quick < sample) {
+            control.setTotal(cands.size());
+            for (Candidate& c : cands) {
+                if (control.cancelled()) return;
+                c.score = scoreOf(measure(descramble(c, in, quick, s), s), s, nullptr);
+                control.advance(1);
+            }
+            std::stable_sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) { return a.score > b.score; });
+            cands.resize(kFinalists);
+        }
+        control.setTotal(cands.size());
+        for (Candidate& c : cands) {
+            if (control.cancelled()) return;
+            c.st = measure(descramble(c, in, sample, s), s);
+            c.score = scoreOf(c.st, s, &c.diff);
+            control.advance(1);
+        }
+        std::stable_sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) {
+            if (a.score != b.score) return a.score > b.score;
+            return a.poly.degree() < b.poly.degree();
+        });
+
+        static const char* modes[] = {"self-synchronizing", "additive, from the start", "additive, restarted every row"};
+        r << "Tested " << tested << " candidates";
+        if (tested > cands.size()) r << " (the best " << cands.size() << " of them on " << sample << " bits)";
+        else r << " on " << sample << " bits";
+        r << ". Without descrambling: entropy " << rawSt.entropy;
+        if (s.useDiff) r << " (differential " << rawSt.diffEntropy << ")";
+        r << " bits/byte";
+        if (s.haveSync) r << ", sync word " << rawSt.syncs << "x";
+        r << ".\n\n";
+        auto seedText = [](const Candidate& c) {
+            std::string t;
+            for (auto b : seedFromRegister(c.seed, c.poly.degree())) t += static_cast<char>('0' + b);
+            return t;
+        };
+        for (std::size_t i = 0; i < cands.size() && i < 12; ++i) {
+            const Candidate& c = cands[i];
+            r << std::setw(2) << i + 1 << ". " << c.name << "\n     " << modes[c.mode];
+            if (c.mode == 2 && s.skip) r << " after " << s.skip << " clear bits";
+            if (c.type == Scrambler::Type::Additive) r << ", seed " << seedText(c) << " (" << c.how << ")";
+            r << ": entropy " << c.st.entropy;
+            if (s.useDiff) r << ", differential " << c.st.diffEntropy;
+            if (s.haveSync) r << ", sync word " << c.st.syncs << "x" << (s.useDiff ? " (" + std::to_string(c.st.diffSyncs) + "x differential)" : "");
+            if (c.diff) r << "  [differential is better]";
+            r << '\n';
+        }
+        if (cands.empty()) {
             out.report = r.str();
             return;
         }
-        r << "\nOutput: the whole input descrambled with #1.";
-        apply(best, in, in.begin, in.end - in.begin, rowBits, [&](bool b) { out.bits.writeBit(b); });
-        out.outputName = "Descrambled";
+        const Candidate& best = cands.front();
+        const bool better = s.haveSync ? std::max(best.st.syncs, best.st.diffSyncs) > std::max(rawSt.syncs, rawSt.diffSyncs)
+                                       : best.score > rawScore + 0.05;
+        if (!better) {
+            r << "\nNo candidate is clearly better than the data as it is: the scrambler may be unknown (try the polynomial "
+                 "search, or Find Scrambler Polynomial on a stretch of idle data), or the data is not scrambled.";
+            if (rawDiff) r << " Note: the data is more structured after differential decoding alone.";
+            out.report = r.str();
+            return;
+        }
+        r << "\nOutput: the whole input descrambled with #1" << (best.diff ? ", then differentially decoded (a change = 1)." : ".");
+        r << "\nTo do the same with Descrambler / Scrambler: Custom, " << formatPolynomial(best.poly) << ", "
+          << (best.type == Scrambler::Type::Additive ? "Additive, seed " + seedText(best) : std::string("Multiplicative"));
+        if (best.mode == 1) r << " (the seed holds at the first bit of the input).";
+        else if (best.mode == 2) r << " (restarted at every row" << (s.skip ? " after " + std::to_string(s.skip) + " clear bits" : std::string()) << ").";
+        else r << ".";
+        bool prev = false;
+        apply(best, in, in.begin, in.end - in.begin, s, [&](bool b) {
+            if (best.diff) {
+                out.bits.writeBit(b != prev);
+                prev = b;
+            } else {
+                out.bits.writeBit(b);
+            }
+        });
+        out.outputName = best.diff ? "Descrambled, differential" : "Descrambled";
         out.report = r.str();
     }
 };

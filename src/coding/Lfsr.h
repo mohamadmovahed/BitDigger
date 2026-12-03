@@ -51,6 +51,29 @@ private:
     std::uint64_t m_reg = 0;
 };
 
+/// Register contents (bit i-1 = cell i, as Scrambler stores its seed) as the seed vector Scrambler takes.
+std::vector<std::uint8_t> seedFromRegister(std::uint64_t reg, unsigned length);
+
+/// The seed (cells 1..L at the start, i.e. s_-1 .. s_-L) of an additive generator whose sequence has
+/// s_offset .. s_offset+L-1 = window (L = degree bits). Runs the recurrence backwards from the window, so it needs
+/// no search: any L consecutive sequence bits fix the phase. Returned as a register (bit i-1 = cell i).
+std::uint64_t seedForWindow(const Polynomial& p, const std::uint8_t* window, std::uint64_t offset);
+
+/// A linear map of registers over GF(2), as the images of the unit vectors.
+struct RegisterMap {
+    std::vector<std::uint64_t> columns; ///< columns[i] = image of bit i
+    std::uint64_t operator()(std::uint64_t v) const;
+};
+/// The register n steps earlier as a function of the register now (the generator run backwards).
+RegisterMap backStepMap(const Polynomial& p, std::uint64_t steps);
+/// outer(inner(v)).
+RegisterMap compose(const RegisterMap& outer, const RegisterMap& inner);
+/// The register just after these L sequence bits (cell i = window[L - i]).
+std::uint64_t windowRegister(const Polynomial& p, const std::uint8_t* window);
+
+/// s_0 .. s_n-1 of the additive generator started from this register.
+std::vector<std::uint8_t> lfsrSequence(const Polynomial& p, std::uint64_t reg, std::size_t n);
+
 /// Shortest LFSR that generates `bits` (Berlekamp–Massey over GF(2)). Returns the linear complexity L and
 /// the connection polynomial. The result is meaningful when bits.size() >= 2L.
 struct LfsrFit {

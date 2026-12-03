@@ -210,6 +210,90 @@ bool Scrambler::process(bool in) {
     return out;
 }
 
+std::vector<std::uint8_t> seedFromRegister(std::uint64_t reg, unsigned length) {
+    std::vector<std::uint8_t> seed(length);
+    for (unsigned i = 0; i < length && i < 64; ++i) seed[i] = static_cast<std::uint8_t>((reg >> i) & 1);
+    return seed;
+}
+
+namespace {
+/// One step back: the register one bit earlier.
+std::uint64_t backStep(std::uint64_t reg, std::uint64_t low, unsigned L) {
+    // s_k = s_(k-L) xor sum (i < L) c_i s_(k-i), so s_(k-L) = s_k xor sum c_i s_(k-i); s_(k-i) is bit i now.
+    const std::uint64_t older = (reg & 1) ^ static_cast<std::uint64_t>(std::popcount(reg & low) & 1);
+    return (reg >> 1) | (older << (L - 1));
+}
+std::uint64_t lowTaps(const Polynomial& p) {
+    std::uint64_t low = 0;
+    for (unsigned t : p.taps)
+        if (t < p.degree()) low |= std::uint64_t{1} << t;
+    return low;
+}
+} // namespace
+
+std::uint64_t RegisterMap::operator()(std::uint64_t v) const {
+    std::uint64_t out = 0;
+    for (std::size_t i = 0; v && i < columns.size(); ++i, v >>= 1)
+        if (v & 1) out ^= columns[i];
+    return out;
+}
+
+RegisterMap backStepMap(const Polynomial& p, std::uint64_t steps) {
+    const unsigned L = p.degree();
+    RegisterMap m;
+    m.columns.resize(L);
+    if (L == 0) return m;
+    // Square and multiply: maps for 1, 2, 4, ... steps.
+    RegisterMap power;
+    power.columns.resize(L);
+    const std::uint64_t low = lowTaps(p);
+    for (unsigned i = 0; i < L; ++i) {
+        m.columns[i] = std::uint64_t{1} << i;
+        power.columns[i] = backStep(std::uint64_t{1} << i, low, L);
+    }
+    for (; steps; steps >>= 1) {
+        if (steps & 1) m = compose(power, m);
+        if (steps > 1) power = compose(power, power);
+    }
+    return m;
+}
+
+RegisterMap compose(const RegisterMap& outer, const RegisterMap& inner) {
+    RegisterMap m;
+    m.columns.resize(inner.columns.size());
+    for (std::size_t i = 0; i < inner.columns.size(); ++i) m.columns[i] = outer(inner.columns[i]);
+    return m;
+}
+
+std::uint64_t windowRegister(const Polynomial& p, const std::uint8_t* window) {
+    const unsigned L = p.degree();
+    std::uint64_t reg = 0;
+    for (unsigned i = 1; i <= L; ++i)
+        if (window[L - i]) reg |= std::uint64_t{1} << (i - 1);
+    return reg;
+}
+
+std::uint64_t seedForWindow(const Polynomial& p, const std::uint8_t* window, std::uint64_t offset) {
+    const unsigned L = p.degree();
+    if (L == 0) return 0;
+    std::uint64_t reg = windowRegister(p, window);
+    const std::uint64_t low = lowTaps(p);
+    for (std::uint64_t step = 0; step < offset + L; ++step) reg = backStep(reg, low, L);
+    return reg;
+}
+
+std::vector<std::uint8_t> lfsrSequence(const Polynomial& p, std::uint64_t reg, std::size_t n) {
+    const unsigned L = p.degree();
+    const std::uint64_t mask = p.mask(), keep = L >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << L) - 1;
+    std::vector<std::uint8_t> out(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        const std::uint64_t s = static_cast<std::uint64_t>(std::popcount(reg & mask) & 1);
+        out[k] = static_cast<std::uint8_t>(s);
+        reg = ((reg << 1) | s) & keep;
+    }
+    return out;
+}
+
 LfsrFit berlekampMassey(const std::vector<std::uint8_t>& s) {
     const std::size_t n = s.size();
     std::vector<std::uint8_t> c(n + 1, 0), b(n + 1, 0), t;
