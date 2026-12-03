@@ -739,6 +739,10 @@ int main(int argc, char* argv[]) {
     qputenv("BITDIGGER_DATA_DIR", knowledge.path().toUtf8());
     QApplication app(argc, argv);
     QApplication::setOrganizationName("BitDiggerTests");
+    // Each test process gets its own settings: ctest runs them in parallel, and on Windows they would otherwise
+    // share one registry key (one test's saved window layout restored by another).
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, knowledge.path());
     return Catch::Session().run(argc, argv);
 }
 
