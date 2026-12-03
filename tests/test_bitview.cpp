@@ -2,6 +2,7 @@
 // GUI smoke tests, run with QT_QPA_PLATFORM=offscreen.
 #include "gui/BitView.h"
 #include "coding/Crc.h"
+#include "coding/Convolutional.h"
 #include "coding/Lfsr.h"
 #include "gui/ProjectFile.h"
 #include "gui/ResultsPanel.h"
@@ -3932,4 +3933,131 @@ TEST_CASE("Agent tools used often are offered as permanent tools", "[gui][promot
 
     QFile::remove(promotedPath);
     QFile::remove(QDir(agent::knowledgeFolder()).filePath("tool_usage.json"));
+}
+
+TEST_CASE("Convolutional Code Search finds puncturing, start and QPSK phase", "[gui][plugins][conv]") {
+    ToolRegistry registry;
+    registry.loadPlugins({QStringLiteral(BITDIGGER_TEST_PLUGIN_DIR)});
+    const ITool* search = registry.find("coding.conv_search");
+    REQUIRE(search);
+    std::mt19937 rng(77);
+    const std::string sync = "00011010110011111111110000011101"; // 0x1ACFFC1D
+    std::string info;
+    for (int f = 0; f < 12; ++f) {
+        info += sync;
+        for (int i = 0; i < 480; ++i) info += (rng() & 1) ? '1' : '0';
+    }
+    auto encode = [&](const char* gens, const char* puncture) {
+        const auto code = *coding::parseCode(gens, puncture, "");
+        coding::ConvEncoder enc(code);
+        std::vector<std::uint8_t> coded;
+        for (char c : info) enc.encode(c == '1', coded);
+        std::string s;
+        for (auto b : coded) s += b ? '1' : '0';
+        return s;
+    };
+    auto noisy = [&](std::string s, double ber) {
+        for (char& c : s)
+            if (std::uniform_real_distribution<double>(0, 1)(rng) < ber) c = c == '1' ? '0' : '1';
+        return s;
+    };
+    auto run = [&](const std::string& bits, ParamValues p) {
+        const auto src = fromBits(bits);
+        ToolInput in{*src, 0, src->bitSize(), RowGeometry{src->bitSize(), 0, 0}, {}};
+        if (const std::string e = search->validate(p, in); !e.empty()) return std::pair<std::string, std::string>{"", e};
+        BitWriter w;
+        ToolOutput o{w, {}, {}, 0, {}};
+        JobControl control;
+        search->run(in, p, o, control);
+        const auto res = w.finish("x");
+        std::string got;
+        for (BitPos i = 0; i < res->bitSize(); ++i) got += readBit(*res, i) ? '1' : '0';
+        return std::pair<std::string, std::string>{got, o.report};
+    };
+    auto params = [](std::int64_t puncture, std::int64_t mod) {
+        ParamValues p;
+        p.setText("generators", "171, 133");
+        p.set("order", 1);
+        p.set("invert", 0);
+        p.set("puncture", puncture);
+        p.setText("patterns", "10, 11; 101, 110");
+        p.set("period", 4);
+        p.set("mod", mod);
+        p.set("input", 0);
+        p.set("trial", 3000);
+        p.setText("sync", "");
+        return p;
+    };
+    // How much of the information the output holds (it may start a few bits late or early).
+    auto agreement = [&](const std::string& out) {
+        double best = 0;
+        for (int lag = -8; lag <= 8; ++lag) {
+            std::size_t same = 0, n = 0;
+            for (std::size_t i = 50; i + 50 < info.size(); ++i) {
+                const long j = static_cast<long>(i) + lag;
+                if (j < 0 || j >= static_cast<long>(out.size())) continue;
+                same += out[static_cast<std::size_t>(j)] == info[i];
+                ++n;
+            }
+            if (n > info.size() / 2) best = std::max(best, double(same) / double(n));
+        }
+        return best;
+    };
+
+    SECTION("rate 3/4, rotated by QPSK, 3 junk bits first, 1 % errors") {
+        std::string coded = encode("171, 133", "101, 110");
+        // The channel: Gray QPSK rotated by 90 degrees (00 -> 01 -> 11 -> 10), then the capture starts 3 bits early.
+        static const std::map<std::string, std::string> rotate{{"00", "01"}, {"01", "11"}, {"11", "10"}, {"10", "00"}};
+        std::string rotated;
+        for (std::size_t i = 0; i + 1 < coded.size(); i += 2) rotated += rotate.at(coded.substr(i, 2));
+        const std::string received = "101" + noisy(rotated, 0.01);
+        ParamValues p = params(1, 2);
+        p.setText("sync", "0x1ACFFC1D");
+        const auto [out, report] = run(received, p);
+        INFO(report);
+        CHECK(report.find("Tested 736 combinations") != std::string::npos);
+        CHECK(report.find(" 1. 171, 133, puncturing 101,110, rotated 270 degrees (pairs from bit 1)") != std::string::npos);
+        CHECK(report.find("equally well; sync word hits") != std::string::npos);
+        CHECK(agreement(out) > 0.995);
+        CHECK(out.find(sync) != std::string::npos);
+    }
+
+    SECTION("rate 1/2 in the other output order, BPSK inverted") {
+        std::string coded = encode("133, 171", "");
+        for (char& c : coded) c = c == '1' ? '0' : '1';
+        const auto [out, report] = run("0" + noisy(coded, 0.005), params(1, 1));
+        INFO(report);
+        CHECK(report.find(" 1. 133, 171, puncturing none") != std::string::npos);
+        CHECK(report.find("as received, skipping 1 coded bit\n") != std::string::npos);
+        // Inverted coded bits decode to the data or to its inverse; without a sync word #1 is kept.
+        const std::string inv = [&] {
+            std::string s = out;
+            for (char& c : s) c = c == '1' ? '0' : '1';
+            return s;
+        }();
+        CHECK(std::max(agreement(out), agreement(inv)) > 0.995);
+    }
+
+    SECTION("an unlisted puncturing pattern is found by trying every pattern") {
+        const std::string coded = encode("171, 133", "110, 011"); // rate 3/4, not a DVB pattern
+        const auto [out, report] = run(noisy(coded, 0.005), params(3, 0));
+        INFO(report);
+        CHECK(report.find(" 1. 171, 133, puncturing 011,101") != std::string::npos); // 110, 011 rotated
+        CHECK(agreement(out) > 0.995);
+    }
+
+    SECTION("data that is not this code, and limits") {
+        std::string random;
+        for (int i = 0; i < 8000; ++i) random += (rng() & 1) ? '1' : '0';
+        const auto [out, report] = run(random, params(1, 0));
+        CHECK(report.find("No combination decodes clearly better than random data") != std::string::npos);
+        CHECK(out.empty());
+        ParamValues big = params(3, 2);
+        big.set("period", 8);
+        big.set("trial", 200000);
+        CHECK(run(random, big).second.rfind("Too many combinations", 0) == 0);
+        ParamValues bad = params(2, 0);
+        bad.setText("patterns", "10, 1x");
+        CHECK(run(random, bad).second.rfind("Puncturing \"", 0) == 0);
+    }
 }

@@ -86,6 +86,14 @@ the Qt and Microsoft C++ runtimes. They are attached to each
   - **Convolutional Encode** and **Viterbi Decode**: rate 1/2–1/8 codes in octal notation, puncturing, inverted
     outputs, presets (NASA/CCSDS K=7, IEEE 802.11, DVB-S 2/3–7/8, GSM, 3GPP K=9, LTE); hard or 8-bit soft input;
     automatic alignment; the report estimates the channel error rate. About 7 Mbit/s for K=7 on one core.
+  - **Convolutional Code Search**: finds how a code was sent when you only know the mother code (171, 133 by
+    default). It tries both output orders (and optionally an inverted output), the puncturing pattern (none, the
+    DVB-S rates, your own list, or every pattern up to a period, e.g. 4), every start within the puncturing
+    period, and the demodulator's phase ambiguity: BPSK inversion, or QPSK's 4 rotations × I/Q swap with both
+    bit-pair alignments. Each combination is Viterbi decoded on a short stretch and ranked by its re-encoding error
+    rate against what random data gives for that code. Variants that decode equally well (for 171, 133 a 180°
+    rotation gives the inverted data without errors) are told apart by a sync word in the decoded data, if you
+    give one. Opens the best decode and says how to reproduce it by hand.
 - **Rank Analysis (Gaussian Elimination)** (Tools → Analysis): every row is a row of a binary matrix over GF(2);
   columns never move. Two forms:
   - **Column elimination** (default): from left to right, each column has the earlier independent columns XORed

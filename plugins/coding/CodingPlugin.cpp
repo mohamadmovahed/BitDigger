@@ -13,6 +13,7 @@
 #include <sstream>
 #include <functional>
 #include <map>
+#include <random>
 #include <set>
 
 using namespace bd;
@@ -1160,6 +1161,376 @@ public:
     }
 };
 
+// ---- convolutional code search ------------------------------------------------------------------------
+
+/// Decodes sym[skip, skip + count) and counts the received bits that disagree with the re-encoded result.
+struct TrialResult {
+    std::uint64_t errors = 0, compared = 0;
+    double rate() const { return compared ? double(errors) / double(compared) : 1.0; }
+};
+
+TrialResult viterbiTrial(const ConvCode& code, const std::vector<std::uint8_t>& sym, std::size_t skip, std::size_t count, bool soft,
+                         std::vector<std::uint8_t>* decoded) {
+    ViterbiDecoder::Options o;
+    o.soft = soft;
+    o.startInZero = false;
+    ViterbiDecoder dec(code, o);
+    ConvEncoder enc(code);
+    TrialResult t;
+    std::vector<std::uint8_t> bits, coded;
+    const std::size_t end = std::min(sym.size(), skip + count);
+    std::size_t received = skip;
+    auto check = [&](std::size_t from) {
+        for (std::size_t i = from; i < bits.size(); ++i) {
+            coded.clear();
+            enc.encode(bits[i] != 0, coded);
+            for (auto c : coded) {
+                if (received < end) {
+                    const std::uint8_t hard = soft ? (sym[received] >= 128 ? 1 : 0) : sym[received];
+                    t.errors += c != hard;
+                    ++t.compared;
+                }
+                ++received;
+            }
+            if (decoded) decoded->push_back(bits[i]);
+        }
+    };
+    for (std::size_t i = skip; i < end; ++i) {
+        const std::size_t before = bits.size();
+        dec.push(sym[i], bits);
+        if (bits.size() != before) {
+            check(before);
+            bits.clear();
+        }
+    }
+    dec.finish(bits, false);
+    check(0);
+    return t;
+}
+
+class ConvCodeSearchTool final : public ITool {
+public:
+    ToolInfo info() const override {
+        return {"coding.conv_search", "Convolutional Code Search", "Channel Coding",
+                "Finds how a convolutional code was sent: the output order of the generators, the puncturing pattern "
+                "and its phase, where the coded bits start, and the BPSK / QPSK phase ambiguity of the demodulator "
+                "(inversion, 4 rotations, I/Q swap and the bit-pair alignment). Each combination is Viterbi decoded on "
+                "a short stretch and ranked by how many received bits disagree with the re-encoded result, compared "
+                "with what random data gives for that code. Opens the best decode."};
+    }
+    std::vector<ParamDef> params() const override {
+        ParamDef sync;
+        sync.id = "sync";
+        sync.label = "Sync word in the decoded data (optional)";
+        sync.type = ParamDef::Type::Pattern;
+        sync.tooltip = "Chooses between variants that decode equally well (a 180 degree rotation of the K=7 code gives the "
+                       "inverted data with no errors).";
+        return {text("generators", "Generators, octal", "171, 133", "The mother code, most significant bit = current input"),
+                boolean("order", "Also try the outputs in the other order", true, "e.g. 133, 171 as well as 171, 133"),
+                boolean("invert", "Also try with one output inverted", false, "As CCSDS does with G2"),
+                choice("puncture", "Puncturing",
+                       {"None (the mother code's rate)", "None and the DVB-S rates 2/3, 3/4, 5/6, 7/8", "Listed below",
+                        "Every pattern up to the period below"},
+                       1),
+                text("patterns", "Puncturing patterns (listed)", "10, 11; 101, 110",
+                     "Patterns separated by ';', one row per generator, 1 = sent (e.g. 101, 110 for rate 3/4)"),
+                integer("period", "Every pattern up to period", 4, 2, 8),
+                choice("mod", "Demodulator ambiguity", {"None (already resolved)", "BPSK: as received or inverted",
+                                                        "QPSK, Gray: 4 rotations x I/Q swap, both bit-pair alignments"},
+                       2),
+                choice("input", "Input format", {"Hard bits (1 bit per coded bit)", "Soft, 8-bit unsigned (0 = surely 0, 255 = surely 1)",
+                                                 "Soft, 8-bit signed (-127 = surely 0, +127 = surely 1)"}),
+                integer("trial", "Coded bits per trial", 4000, 500, 200000, "More bits separate close candidates better but take longer"),
+                sync};
+    }
+
+    struct Code {
+        ConvCode code;
+        std::string label; ///< generators, inversion
+        std::string pattern; ///< puncturing as text ("none" or rows)
+    };
+
+    std::vector<std::string> patternTexts(const ParamValues& v, unsigned n) const {
+        std::vector<std::string> out{""};
+        const auto kind = v.integer("puncture", 1);
+        if (kind == 1 && n == 2)
+            for (const char* p : {"10,11", "101,110", "10101,11010", "1000101,1111010"}) out.push_back(p);
+        if (kind == 2) {
+            std::stringstream ss(v.text("patterns"));
+            for (std::string item; std::getline(ss, item, ';');)
+                if (item.find_first_not_of(" \t") != std::string::npos) out.push_back(item);
+        }
+        if (kind == 3) {
+            // Every pattern of each period (each column sends something; not everything is sent), one per rotation,
+            // without patterns that repeat a shorter one.
+            const unsigned maxP = static_cast<unsigned>(v.integer("period", 4));
+            const unsigned colValues = (1u << n) - 1;
+            for (unsigned p = 2; p <= maxP; ++p) {
+                std::vector<unsigned> cols(p, 1);
+                std::set<std::vector<unsigned>> seen;
+                while (true) {
+                    unsigned sent = 0;
+                    for (unsigned c : cols) sent += static_cast<unsigned>(std::popcount(c));
+                    bool primitive = true;
+                    for (unsigned d = 1; d < p && primitive; ++d)
+                        if (p % d == 0) {
+                            bool repeats = true;
+                            for (unsigned i = d; i < p && repeats; ++i) repeats = cols[i] == cols[i - d];
+                            primitive = !repeats;
+                        }
+                    if (sent < n * p && sent > p && primitive) {
+                        std::vector<unsigned> canon = cols;
+                        for (unsigned r = 1; r < p; ++r) {
+                            std::vector<unsigned> rot(cols.begin() + r, cols.end());
+                            rot.insert(rot.end(), cols.begin(), cols.begin() + r);
+                            canon = std::min(canon, rot);
+                        }
+                        if (seen.insert(canon).second) {
+                            std::string t;
+                            for (unsigned g = 0; g < n; ++g) {
+                                if (g) t += ",";
+                                for (unsigned c : canon) t += ((c >> (n - 1 - g)) & 1) ? '1' : '0';
+                            }
+                            out.push_back(t);
+                        }
+                    }
+                    unsigned i = 0;
+                    while (i < p && cols[i] == colValues) cols[i++] = 1;
+                    if (i == p) break;
+                    ++cols[i];
+                }
+            }
+        }
+        return out;
+    }
+
+    std::vector<Code> codes(const ParamValues& v, std::string* error) const {
+        std::vector<Code> out;
+        auto base = parseCode(v.text("generators"), "", "", error);
+        if (!base) return out;
+        std::vector<std::vector<std::uint32_t>> orders{base->generators};
+        if (v.integer("order", 1) && base->n() > 1) {
+            auto rev = base->generators;
+            std::reverse(rev.begin(), rev.end());
+            if (rev != base->generators) orders.push_back(rev);
+        }
+        std::vector<std::string> inversions{""};
+        if (v.integer("invert", 0))
+            for (unsigned g = 0; g < base->n(); ++g) {
+                std::string m(base->n(), '0');
+                m[g] = '1';
+                inversions.push_back(m);
+            }
+        auto octal = [](std::uint32_t g) {
+            std::ostringstream s;
+            s << std::oct << g;
+            return s.str();
+        };
+        for (const std::string& pat : patternTexts(v, base->n())) {
+            for (const auto& gens : orders) {
+                std::string gtext;
+                for (std::size_t i = 0; i < gens.size(); ++i) gtext += (i ? ", " : "") + octal(gens[i]);
+                for (const std::string& inv : inversions) {
+                    std::string err;
+                    auto c = parseCode(gtext, pat, inv, &err);
+                    if (!c) {
+                        if (error && error->empty() && !pat.empty()) *error = "Puncturing \"" + pat + "\": " + err;
+                        continue;
+                    }
+                    Code code{*c, gtext + (inv.empty() ? "" : " (output " + std::to_string(inv.find('1') + 1) + " inverted)"),
+                              pat.empty() ? "none" : pat};
+                    out.push_back(std::move(code));
+                }
+            }
+        }
+        return out;
+    }
+
+    static unsigned variants(std::int64_t mod) { return mod == 0 ? 1 : mod == 1 ? 2 : 8; }
+
+    std::uint64_t combinations(const ParamValues& v, const std::vector<Code>& cs) const {
+        const auto mod = v.integer("mod", 2);
+        std::uint64_t n = 0;
+        for (const Code& c : cs) n += std::uint64_t{c.code.symbolsPerPeriod()} * variants(mod) * (mod == 2 ? 2 : 1);
+        return n;
+    }
+
+    std::string validate(const ParamValues& v, const ToolInput&) const override {
+        std::vector<std::uint8_t> a, c;
+        if (!v.text("sync").empty() && (!parseToolPattern(v.text("sync"), a, c) || a.size() > 64))
+            return "The sync word must be up to 64 bits in binary or hex.";
+        std::string error;
+        const auto cs = codes(v, &error);
+        if (cs.empty()) return error.empty() ? "No code to try." : error;
+        if (!error.empty()) return error;
+        const std::uint64_t n = combinations(v, cs);
+        if (n * static_cast<std::uint64_t>(v.integer("trial", 4000)) > 400'000'000ull)
+            return "Too many combinations (" + std::to_string(n) + "): lower the period, the trial length or the options.";
+        return {};
+    }
+
+    /// Variant k of the received stream: BPSK inverts; QPSK (pairs from `align`) rotates by k % 4 steps of 90
+    /// degrees (Gray mapping) and swaps I and Q for k >= 4.
+    static std::vector<std::uint8_t> transform(const std::vector<std::uint8_t>& in, std::int64_t mod, unsigned k, unsigned align, bool soft) {
+        auto inv = [soft](std::uint8_t s) { return static_cast<std::uint8_t>(soft ? 255 - s : s ^ 1); };
+        std::vector<std::uint8_t> out = in;
+        if (mod == 1) {
+            if (k == 1)
+                for (auto& s : out) s = inv(s);
+            return out;
+        }
+        if (mod != 2 || k == 0) return out;
+        for (std::size_t i = align; i + 1 < in.size(); i += 2) {
+            std::uint8_t b0 = in[i], b1 = in[i + 1], o0 = b0, o1 = b1;
+            switch (k % 4) {
+            case 1: o0 = b1, o1 = inv(b0); break;
+            case 2: o0 = inv(b0), o1 = inv(b1); break;
+            case 3: o0 = inv(b1), o1 = b0; break;
+            default: break;
+            }
+            if (k >= 4) std::swap(o0, o1);
+            out[i] = o0;
+            out[i + 1] = o1;
+        }
+        return out;
+    }
+
+    static std::string variantName(std::int64_t mod, unsigned k) {
+        if (mod == 0) return "as received";
+        if (mod == 1) return k ? "inverted" : "as received";
+        static const char* rot[] = {"not rotated", "rotated 90 degrees", "rotated 180 degrees", "rotated 270 degrees"};
+        return std::string(rot[k % 4]) + (k >= 4 ? ", I/Q swapped" : "");
+    }
+
+    void run(const ToolInput& in, const ParamValues& v, ToolOutput& out, JobControl& control) const override {
+        std::string error;
+        const auto cs = codes(v, &error);
+        const auto mod = v.integer("mod", 2);
+        const auto inputKind = v.integer("input", 0);
+        const bool soft = inputKind != 0;
+        const unsigned symBits = soft ? 8 : 1;
+        std::vector<std::uint8_t> sv, sc;
+        const bool haveSync = !v.text("sync").empty() && parseToolPattern(v.text("sync"), sv, sc);
+
+        // All received symbols (coded bits, hard or soft).
+        const std::uint64_t symbols = (in.end - in.begin) / symBits;
+        std::vector<std::uint8_t> sym(static_cast<std::size_t>(symbols));
+        for (std::uint64_t i = 0; i < symbols; ++i) {
+            const BitPos pos = in.begin + i * symBits;
+            if (!soft) sym[i] = readBit(in.source, pos) ? 1 : 0;
+            else {
+                const auto b = static_cast<std::uint8_t>(readBits(in.source, pos, 8));
+                sym[i] = inputKind == 2 ? static_cast<std::uint8_t>(std::clamp(static_cast<int>(static_cast<std::int8_t>(b)) + 128, 0, 255)) : b;
+            }
+        }
+        const std::size_t trial = static_cast<std::size_t>(std::min<std::uint64_t>(symbols, static_cast<std::uint64_t>(v.integer("trial", 4000))));
+        if (trial < 100) {
+            out.report = "Select more data: at least 100 coded bits.";
+            return;
+        }
+
+        struct Result {
+            std::size_t code;
+            unsigned variant, align, offset;
+            double rate, noise, score;
+        };
+        std::vector<Result> results;
+        control.setTotal(combinations(v, cs));
+        // What random data gives for each code: a wrong guess decodes about that badly.
+        std::mt19937 rng(7);
+        std::vector<std::uint8_t> noise(trial);
+        for (auto& s : noise) s = soft ? static_cast<std::uint8_t>((rng() & 1) ? 255 : 0) : static_cast<std::uint8_t>(rng() & 1);
+        const unsigned aligns = mod == 2 ? 2 : 1;
+        for (std::size_t ci = 0; ci < cs.size(); ++ci) {
+            const ConvCode& code = cs[ci].code;
+            const double noiseRate = std::max(1e-3, viterbiTrial(code, noise, 0, trial, soft, nullptr).rate());
+            for (unsigned k = 0; k < variants(mod); ++k)
+                for (unsigned a = 0; a < aligns; ++a) {
+                    // A short head is enough: each trial decodes `trial` coded bits after the start offset.
+                    const std::size_t head = std::min<std::size_t>(sym.size(), trial + code.symbolsPerPeriod() + 2);
+                    const std::vector<std::uint8_t> part(sym.begin(), sym.begin() + static_cast<std::ptrdiff_t>(head));
+                    const auto t = transform(part, mod, k, a, soft);
+                    for (unsigned off = 0; off < code.symbolsPerPeriod(); ++off) {
+                        if (control.cancelled()) return;
+                        const double rate = viterbiTrial(code, t, off, trial, soft, nullptr).rate();
+                        results.push_back({ci, k, a, off, rate, noiseRate, rate / noiseRate});
+                        control.advance(1);
+                    }
+                }
+        }
+        std::stable_sort(results.begin(), results.end(), [](const Result& x, const Result& y) { return x.score < y.score; });
+
+        std::ostringstream r;
+        r << std::fixed << std::setprecision(4);
+        r << "Tested " << results.size() << " combinations (" << cs.size() << " codes x puncturing patterns";
+        if (mod) r << ", " << variants(mod) << " demodulator variants" << (mod == 2 ? " x 2 bit-pair alignments" : "");
+        r << ", every start in the puncturing period) on " << trial << " coded bits each.\n"
+          << "Error rate = received bits that disagree with the re-encoded decode; random data gives the \"random\" rate.\n\n";
+        auto describeResult = [&](const Result& x) {
+            std::ostringstream s;
+            s << std::fixed << std::setprecision(4) << cs[x.code].label << ", puncturing " << cs[x.code].pattern << ", "
+              << variantName(mod, x.variant);
+            if (mod == 2 && x.variant) s << " (pairs from bit " << x.align << ")";
+            s << ", skipping " << x.offset << " coded bit" << (x.offset == 1 ? "" : "s");
+            return s.str();
+        };
+        for (std::size_t i = 0; i < results.size() && i < 15; ++i) {
+            const Result& x = results[i];
+            r << std::setw(2) << i + 1 << ". " << describeResult(x) << "\n     error rate " << x.rate << " (random " << x.noise << ")\n";
+        }
+        if (results.empty() || results.front().score > 0.5) {
+            r << "\nNo combination decodes clearly better than random data: the code, the bit order, the puncturing or the "
+                 "symbol format may be different (or the data is not this code).";
+            out.report = r.str();
+            return;
+        }
+        // Variants that decode as well as the best (e.g. inverted data from a 180 degree rotation) cannot be told apart
+        // by the error rate; a sync word in the decoded data can.
+        std::vector<std::size_t> ties;
+        const double best = results.front().score;
+        for (std::size_t i = 0; i < results.size() && ties.size() < 16; ++i)
+            if (results[i].score <= best + 0.05 && results[i].rate <= results.front().rate + 0.005) ties.push_back(i);
+        std::size_t chosen = 0;
+        if (ties.size() > 1) {
+            r << '\n' << ties.size() << " combinations decode equally well";
+            if (haveSync) {
+                std::uint64_t bestHits = 0;
+                r << "; sync word hits in their decoded data:\n";
+                for (std::size_t i : ties) {
+                    const Result& x = results[i];
+                    std::vector<std::uint8_t> decoded;
+                    const std::size_t n = std::min<std::size_t>(sym.size(), 200000);
+                    const std::vector<std::uint8_t> part(sym.begin(), sym.begin() + static_cast<std::ptrdiff_t>(n));
+                    viterbiTrial(cs[x.code].code, transform(part, mod, x.variant, x.align, soft), x.offset, n, soft, &decoded);
+                    const std::uint64_t hits = countPattern(decoded, sv, sc);
+                    r << "  #" << i + 1 << ": " << hits << '\n';
+                    if (hits > bestHits) {
+                        bestHits = hits;
+                        chosen = i;
+                    }
+                }
+                if (bestHits == 0) r << "The sync word is in none of them: kept #1.\n";
+            } else {
+                r << " (e.g. a 180 degree rotation gives the inverted data with no errors): kept #1. Give the sync word to "
+                     "choose by it, or check the output for inversion.\n";
+            }
+        }
+        const Result& x = results[chosen];
+        r << "\nOutput: the whole input decoded with #" << chosen + 1 << ": " << describeResult(x) << ".\n"
+          << "To do the same by hand: ";
+        if (mod && x.variant) r << "Resolve BPSK / QPSK Phase Ambiguity (" << variantName(mod, x.variant) << "), then ";
+        r << "Viterbi Decode with generators " << cs[x.code].label << ", puncturing " << cs[x.code].pattern << ", skipping "
+          << x.offset << " coded bits.";
+        std::vector<std::uint8_t> decoded;
+        decoded.reserve(sym.size());
+        const TrialResult all = viterbiTrial(cs[x.code].code, transform(sym, mod, x.variant, x.align, soft), x.offset, sym.size(), soft, &decoded);
+        for (auto b : decoded) out.bits.writeBit(b != 0);
+        r << "\nWhole input: " << decoded.size() << " bits decoded, error rate " << all.rate() << ".";
+        out.report = r.str();
+        out.outputName = "Viterbi decoded";
+    }
+};
+
 // ---- rank analysis ----------------------------------------------------------------------------------
 
 std::uint64_t reverse64(std::uint64_t v) {
@@ -1367,6 +1738,7 @@ BD_PLUGIN_EXPORT void bitdigger_register_tools(ToolSink& sink) {
     sink.add(std::make_unique<FindPolynomialTool>());
     sink.add(std::make_unique<ConvEncodeTool>());
     sink.add(std::make_unique<ViterbiTool>());
+    sink.add(std::make_unique<ConvCodeSearchTool>());
     sink.add(std::make_unique<RankTool>());
     registerEccTools(sink);
     registerAnalysisTools(sink);
