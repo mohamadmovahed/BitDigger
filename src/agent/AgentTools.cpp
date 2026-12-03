@@ -555,6 +555,8 @@ ToolRun runTool(const ToolCallSetup& setup, const TabSnapshot& tab, JobControl& 
     run.rowLengths = std::move(out.rowLengths);
     if (!control.cancelled() && writer.bitCount() > 0)
         run.bits = writer.finish(out.outputName.empty() ? setup.tool->info().name : out.outputName);
+    // Counted, so tools agents write and keep using can be offered as permanent tools.
+    recordToolRun(QString::fromStdString(setup.tool->info().id), true, !control.cancelled(), tab.title);
     return run;
 }
 
@@ -952,7 +954,9 @@ QJsonArray toolDefinitions() {
             QStringLiteral(
                 "Saves a Python tool script in the user's scripts folder and loads it, so it appears in BitDigger's "
                 "Tools menu and in list_analysis_tools (run it with run_analysis_tool or open_tool_output). The user "
-                "always reviews the code first. API:\n"
+                "always reviews the code first. Look in list_analysis_tools first: tools marked \"written by an AI "
+                "agent\" came from earlier sessions; reuse one, or improve it under the same name (that replaces its "
+                "script). Tools the user made permanent cannot be replaced. API:\n"
                 "import numpy as np\nimport bitdigger as bd\n"
                 "@bd.tool(\"agent.my_tool\", \"My Tool\", \"Agent tools\", \"What it does.\", params=[bd.Int(\"n\", \"N\", 8, 1, 64)])\n"
                 "def my_tool(bits, params, ctx):  # bits: NumPy uint8 array of 0/1; ctx.start, ctx.end, ctx.frame_bits, "
@@ -999,6 +1003,7 @@ QString serverInstructions() {
         "- Suggested path: list_tabs -> tab_summary -> bit_statistics / autocorrelation (frame period) -> "
         "search_pattern (sync words, spacing) -> read_rows / column_statistics with row_bits = frame length -> "
         "list_analysis_tools and run_analysis_tool to test hypotheses (descramble, CRC, decode).\n"
+        "- Before writing a Python tool (add_python_tool), check list_analysis_tools for one an earlier session wrote.\n"
         "- Back claims with tool results and quote bit offsets so the user can check them in BitDigger.\n"
         "- The user chooses how much raw data you may read; when a call is refused, use statistics instead.\n"
         "- Actions (switch_tab, set_view, select, go_to, set_fields, add_bookmark, open_tool_output, "
@@ -1114,11 +1119,14 @@ std::variant<CallResult, CallJob, ActionRequest> prepareCall(const QString& name
         }
         const QString q = args.value("query").toString().trimmed();
         std::map<QString, QStringList> byCategory;
+        const auto usage = loadToolUsage();
         int n = 0;
         for (const ITool* t : ws.analysisTools()) {
             const ToolInfo i = t->info();
-            const QString line = QStringLiteral("  %1 — %2: %3").arg(QString::fromStdString(i.id), QString::fromStdString(i.name),
-                                                                    QString::fromStdString(i.description).section(QStringLiteral(". "), 0, 0));
+            QString line = QStringLiteral("  %1 — %2: %3").arg(QString::fromStdString(i.id), QString::fromStdString(i.name),
+                                                              QString::fromStdString(i.description).section(QStringLiteral(". "), 0, 0));
+            if (const auto u = usage.find(QString::fromStdString(i.id)); u != usage.end() && u->second.agentWritten)
+                line += QStringLiteral(" [%1]").arg(u->second.describe());
             if (!q.isEmpty() && !(QString::fromStdString(i.id) + QString::fromStdString(i.name) +
                                   QString::fromStdString(i.category) + QString::fromStdString(i.description))
                                      .contains(q, Qt::CaseInsensitive))

@@ -201,6 +201,20 @@ TEST_CASE("Agent tools read tabs, respect the data policy and find structure", "
         CHECK_FALSE(r.isError);
         CHECK(has(r, "Output: 64 bits"));
         CHECK(has(r, "preview (first 64 bits, hex): B8 FE FF EF"));
+
+        // Runs are counted; tools an agent wrote say so (and how much they are used) in the list.
+        const auto usage = loadToolUsage();
+        REQUIRE(usage.count("bits.xor"));
+        CHECK(usage.at("bits.xor").agentRuns >= 1);
+        CHECK_FALSE(has(l, "written by an AI agent"));
+        updateToolUsage("bits.xor", [](ToolUsage& u) {
+            u.agentWritten = true;
+            u.written = "2026-12-01T10:00:00";
+        });
+        const auto l2 = call("list_analysis_tools", {{"query", "xor"}}, ws);
+        INFO(l2.text.toStdString());
+        CHECK(has(l2, "[written by an AI agent on 2026-12-01; used "));
+        CHECK(has(l2, " by agents on 1 file"));
         const auto bad = call("run_analysis_tool", {{"tool", "bits.xor"}, {"params", QJsonObject{{"nope", 1}}}}, ws);
         CHECK(bad.isError);
         CHECK(bad.text.contains(QLatin1String("Unknown parameter \"nope\"")));
@@ -954,6 +968,34 @@ TEST_CASE("Agents learn formats and keep notes", "[agent][knowledge]") {
     CHECK(r.text.contains("No notes with tab 3"));
     CHECK(r.text.contains("Captures from unit X are LSB first")); // lessons are for every file
     CHECK(act("add_note", {{"tab", 1}, {"text", ""}}, ws).isError);
+}
+
+TEST_CASE("Tool usage: counts, description, promotion readiness", "[agent][knowledge]") {
+    QFile::remove(QDir(knowledgeFolder()).filePath("tool_usage.json"));
+    recordToolRun("x.tool", true, true, "a.bin");
+    recordToolRun("x.tool", false, true, "b.bin");
+    recordToolRun("x.tool", true, false, "c.bin");
+    auto u = loadToolUsage().at("x.tool");
+    CHECK(u.agentRuns == 2);
+    CHECK(u.userRuns == 1);
+    CHECK(u.failures == 1);
+    CHECK(u.files == QStringList{"a.bin", "b.bin"}); // failed runs do not count a file
+    CHECK_FALSE(u.readyForPromotion());                // not written by an agent
+    updateToolUsage("x.tool", [](ToolUsage& v) { v.agentWritten = true; });
+    CHECK_FALSE(loadToolUsage().at("x.tool").readyForPromotion()); // 2 good runs
+    recordToolRun("x.tool", true, true, "a.bin");
+    u = loadToolUsage().at("x.tool");
+    CHECK(u.readyForPromotion());
+    CHECK(u.describe() == "written by an AI agent; used 4 times (1 by the user) on 2 files, 1 failed");
+    updateToolUsage("x.tool", [](ToolUsage& v) { v.dontSuggest = true; });
+    CHECK_FALSE(loadToolUsage().at("x.tool").readyForPromotion());
+    updateToolUsage("x.tool", [](ToolUsage& v) {
+        v.dontSuggest = false;
+        v.promoted = "2026-12-03T12:00:00";
+    });
+    u = loadToolUsage().at("x.tool");
+    CHECK_FALSE(u.readyForPromotion());
+    CHECK(u.describe().endsWith("; made a permanent tool on 2026-12-03"));
 }
 
 int main(int argc, char* argv[]) {

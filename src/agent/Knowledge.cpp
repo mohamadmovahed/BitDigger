@@ -10,6 +10,8 @@
 #include <QStandardPaths>
 #include <QUuid>
 
+#include <mutex>
+
 namespace bd::agent {
 
 namespace {
@@ -206,6 +208,97 @@ Lesson addLesson(const QString& text, const QString& author) {
     lessons.push_back(l);
     saveLessons(lessons);
     return l;
+}
+
+namespace {
+std::mutex& usageMutex() {
+    static std::mutex m;
+    return m;
+}
+QString usagePath() { return QDir(knowledgeFolder()).filePath(QStringLiteral("tool_usage.json")); }
+} // namespace
+
+bool ToolUsage::readyForPromotion() const {
+    return agentWritten && promoted.isEmpty() && !dontSuggest && goodRuns() >= 3 && files.size() >= 2;
+}
+
+QString ToolUsage::describe() const {
+    QStringList parts;
+    if (agentWritten) parts << (written.isEmpty() ? QStringLiteral("written by an AI agent") : QStringLiteral("written by an AI agent on %1").arg(written.left(10)));
+    if (runs() > 0) {
+        QString u = runs() == 1 ? QStringLiteral("used once") : QStringLiteral("used %1 times").arg(runs());
+        if (userRuns > 0 && agentRuns > 0) u += QStringLiteral(" (%1 by the user)").arg(userRuns);
+        else if (userRuns > 0) u += QStringLiteral(" by the user");
+        else u += QStringLiteral(" by agents");
+        if (!files.isEmpty()) u += files.size() == 1 ? QStringLiteral(" on 1 file") : QStringLiteral(" on %1 files").arg(files.size());
+        if (failures > 0) u += QStringLiteral(", %1 failed").arg(failures);
+        parts << u;
+    } else if (agentWritten) {
+        parts << QStringLiteral("not used yet");
+    }
+    if (!promoted.isEmpty()) parts << QStringLiteral("made a permanent tool on %1").arg(promoted.left(10));
+    return parts.join(QStringLiteral("; "));
+}
+
+std::map<QString, ToolUsage> loadToolUsage() {
+    std::map<QString, ToolUsage> out;
+    const auto doc = readJson(usagePath(), nullptr);
+    if (!doc) return out;
+    for (const QJsonValue& v : doc->object().value("tools").toArray()) {
+        const QJsonObject o = v.toObject();
+        ToolUsage u;
+        u.id = o.value("id").toString();
+        if (u.id.isEmpty()) continue;
+        u.userRuns = o.value("userRuns").toInt();
+        u.agentRuns = o.value("agentRuns").toInt();
+        u.failures = o.value("failures").toInt();
+        for (const QJsonValue& f : o.value("files").toArray()) u.files << f.toString();
+        u.firstUsed = o.value("firstUsed").toString();
+        u.lastUsed = o.value("lastUsed").toString();
+        u.agentWritten = o.value("agentWritten").toBool();
+        u.script = o.value("script").toString();
+        u.written = o.value("written").toString();
+        u.promoted = o.value("promoted").toString();
+        u.dontSuggest = o.value("dontSuggest").toBool();
+        out[u.id] = u;
+    }
+    return out;
+}
+
+bool saveToolUsage(const std::map<QString, ToolUsage>& usage, QString* error) {
+    QJsonArray list;
+    for (const auto& [id, u] : usage) {
+        QJsonObject o{{"id", u.id}, {"userRuns", u.userRuns}, {"agentRuns", u.agentRuns}, {"failures", u.failures},
+                      {"files", QJsonArray::fromStringList(u.files)}, {"firstUsed", u.firstUsed}, {"lastUsed", u.lastUsed}};
+        if (u.agentWritten) o["agentWritten"] = true;
+        if (!u.script.isEmpty()) o["script"] = u.script;
+        if (!u.written.isEmpty()) o["written"] = u.written;
+        if (!u.promoted.isEmpty()) o["promoted"] = u.promoted;
+        if (u.dontSuggest) o["dontSuggest"] = true;
+        list.append(o);
+    }
+    return writeJson(usagePath(), QJsonDocument(QJsonObject{{"app", "BitDigger"}, {"kind", "tool usage"}, {"tools", list}}), error);
+}
+
+void updateToolUsage(const QString& id, const std::function<void(ToolUsage&)>& change) {
+    if (id.isEmpty()) return;
+    std::lock_guard lock(usageMutex());
+    auto usage = loadToolUsage();
+    ToolUsage& u = usage[id];
+    u.id = id;
+    change(u);
+    saveToolUsage(usage);
+}
+
+void recordToolRun(const QString& id, bool byAgent, bool ok, const QString& file) {
+    updateToolUsage(id, [&](ToolUsage& u) {
+        (byAgent ? u.agentRuns : u.userRuns) += 1;
+        if (!ok) ++u.failures;
+        const QString now = QDateTime::currentDateTime().toString(Qt::ISODate);
+        if (u.firstUsed.isEmpty()) u.firstUsed = now;
+        u.lastUsed = now;
+        if (ok && !file.isEmpty() && !u.files.contains(file) && u.files.size() < 20) u.files << file;
+    });
 }
 
 } // namespace bd::agent

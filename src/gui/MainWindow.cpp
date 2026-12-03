@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gui/MainWindow.h"
+
+#include "agent/Knowledge.h"
 #include "agent/AgentServer.h"
 #include "gui/ReportDialog.h"
 #include "gui/NotesPanel.h"
@@ -3655,6 +3657,7 @@ void MainWindow::buildToolsMenu() {
     }
     python->addAction(tr("&Run Python Script..."), this, &MainWindow::runPythonScript);
     python->addAction(tr("Re&load Python Tools"), this, &MainWindow::reloadPythonTools);
+    python->addAction(tr("&Agent-Written Tools..."), this, &MainWindow::manageAgentTools);
     python->addAction(tr("Open &Scripts Folder"), this, [this] {
         const QString dir = scriptFolders().value(1);
         QDir().mkpath(dir);
@@ -3788,7 +3791,10 @@ void MainWindow::runTool(const ITool* tool) {
         output->lengths = makePacketLengths(out.rowBits ? out.rowBits : frames.rowBits, std::move(out.rowLengths));
         return r;
     };
-    task->done = [this, output, toolName, docTitle, recipe](const JobResult& r, double seconds) {
+    task->done = [this, output, toolName, docTitle, recipe, toolId = QString::fromStdString(tool->info().id)](const JobResult& r, double seconds) {
+        // Counted, so agent-written tools that keep being used can be offered as permanent tools.
+        agent::recordToolRun(toolId, false, r.error.empty() && !r.cancelled, docTitle);
+        QTimer::singleShot(0, this, &MainWindow::suggestPromotions);
         if (!r.error.empty()) {
             QMessageBox::warning(this, toolName, QString::fromStdString(r.error));
             return;
@@ -4013,6 +4019,7 @@ void MainWindow::reloadPythonTools() {
         }
     }
     m_tools->addMessages(messages);
+    syncAgentToolRecords();
     if (m_toolsMenu) {
         buildToolsMenu();
         // Name the files, so a tool that is still there can be traced to its script.

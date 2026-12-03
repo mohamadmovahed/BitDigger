@@ -2,6 +2,8 @@
 // AI agent access (MCP): MainWindow as the agents' workspace, and the AI Agents panel.
 
 #include "gui/MainWindow.h"
+#include "agent/Knowledge.h"
+#include "gui/ToolPromotion.h"
 
 #include "agent/AgentServer.h"
 #include "gui/AgentPanel.h"
@@ -20,6 +22,8 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDir>
+#include <QDateTime>
+#include <QTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QRegularExpression>
@@ -121,7 +125,10 @@ void MainWindow::createAgentPanel() {
     connect(m_agentServer.get(), &agent::AgentServer::clientsChanged, this, update);
     connect(m_agentServer.get(), &agent::AgentServer::runningChanged, this, update);
     // An agent may have written a lesson.
-    connect(m_agentServer.get(), &agent::AgentServer::callFinished, this, [this] { m_notesPanel->refreshLessons(); });
+    connect(m_agentServer.get(), &agent::AgentServer::callFinished, this, [this] {
+        m_notesPanel->refreshLessons();
+        QTimer::singleShot(0, this, &MainWindow::suggestPromotions); // an agent may have used an agent-written tool
+    });
     connect(m_agentPanel, &AgentPanel::approvalNeeded, this, [this](const QString& title) {
         if (title.isEmpty()) {
             statusBar()->clearMessage();
@@ -528,6 +535,14 @@ std::variant<agent::CallResult, agent::ActionRequest> MainWindow::prepareAction(
         if (!QRegularExpression(QStringLiteral("^[A-Za-z0-9_]{1,64}$")).match(file).hasMatch())
             return fail(tr("name must be 1 to 64 letters, digits or _."));
         if (code.trimmed().isEmpty() || code.size() > 200000) return fail(tr("code must be 1 to 200000 characters."));
+        {
+            // Tools the user made permanent stay as they are.
+            const auto usage = agent::loadToolUsage();
+            for (const QString& id : toolIdsInScript(code))
+                if (const auto it = usage.find(id); it != usage.end() && !it->second.promoted.isEmpty())
+                    return fail(tr("%1 is a permanent tool the user kept (%2); give your tool another id.")
+                                    .arg(id, QDir::toNativeSeparators(it->second.script)));
+        }
         if (!PythonEngine::instance().isAvailable()) return fail(tr("Python is not available in this BitDigger."));
         const QString dir = scriptFolders().value(1);
         const QString path = QDir(dir).filePath(QStringLiteral("agent_%1.py").arg(file));
@@ -543,6 +558,13 @@ std::variant<agent::CallResult, agent::ActionRequest> MainWindow::prepareAction(
             if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) return fail(tr("Cannot write %1: %2").arg(path, out.errorString()));
             out.write(code.toUtf8());
             out.close();
+            const QString now = QDateTime::currentDateTime().toString(Qt::ISODate);
+            for (const QString& id : toolIdsInScript(code))
+                agent::updateToolUsage(id, [&](agent::ToolUsage& u) {
+                    u.agentWritten = true;
+                    u.script = path;
+                    u.written = now;
+                });
             const std::vector<std::string> before = self->m_pythonToolIds;
             const qsizetype messagesBefore = self->m_tools->messages().size();
             self->reloadPythonTools();

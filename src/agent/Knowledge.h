@@ -10,6 +10,10 @@
 #include <QJsonObject>
 #include <QString>
 
+#include <QStringList>
+
+#include <functional>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -50,5 +54,33 @@ struct Lesson {
 std::vector<Lesson> loadLessons();
 bool saveLessons(const std::vector<Lesson>& lessons, QString* error = nullptr);
 Lesson addLesson(const QString& text, const QString& author);
+
+/// How often a tool has been used, and whether an AI agent wrote it (tool_usage.json). Agent-written Python tools that
+/// keep proving useful are offered for promotion to permanent tools.
+struct ToolUsage {
+    QString id;
+    int userRuns = 0, agentRuns = 0, failures = 0;
+    QStringList files;         ///< titles of the tabs it ran on (distinct, at most 20)
+    QString firstUsed, lastUsed;
+    bool agentWritten = false; ///< saved by add_python_tool
+    QString script;            ///< its script file, when known
+    QString written;           ///< when the agent wrote it
+    QString promoted;          ///< when the user made it a permanent tool (empty: not promoted)
+    bool dontSuggest = false;  ///< the user said not to suggest promoting it
+
+    int runs() const { return userRuns + agentRuns; }
+    int goodRuns() const { return runs() - failures; }
+    /// Written by an agent, not promoted, used successfully 3 times on 2 files or more, and not declined.
+    bool readyForPromotion() const;
+    /// e.g. "written by an AI agent on 2026-12-03; used 5 times (2 by you) on 3 files; promoted 2026-12-04"
+    QString describe() const;
+};
+
+std::map<QString, ToolUsage> loadToolUsage();
+bool saveToolUsage(const std::map<QString, ToolUsage>& usage, QString* error = nullptr);
+/// Changes one tool's record (created when missing) and saves; thread safe.
+void updateToolUsage(const QString& id, const std::function<void(ToolUsage&)>& change);
+/// Counts a run (thread safe). file: the tab's title.
+void recordToolRun(const QString& id, bool byAgent, bool ok, const QString& file);
 
 } // namespace bd::agent

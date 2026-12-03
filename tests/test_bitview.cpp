@@ -39,6 +39,8 @@
 #include <QToolButton>
 #include "core/Audio.h"
 #include "gui/MainWindow.h"
+#include "agent/Knowledge.h"
+#include "gui/ToolPromotion.h"
 #include "gui/FieldPanel.h"
 #include <QAction>
 #include <QTabBar>
@@ -66,6 +68,9 @@
 #include <random>
 #include <set>
 #include <QSettings>
+#include <QAbstractButton>
+#include <QMessageBox>
+#include <QStandardPaths>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -3667,4 +3672,136 @@ TEST_CASE("Notes are kept with the file; Recognise Format lays data out", "[gui]
     const QStringList again = w2.findChild<NotesPanel*>()->fileNotes();
     REQUIRE(again.size() == 2);
     CHECK(again[1].endsWith("agent: Payload looks encrypted"));
+}
+
+TEST_CASE("Promoting agent tools: decorators are rewritten", "[gui][promotion]") {
+    const QString code = "import bitdigger as bd\n"
+                         "@bd.tool(\"agent.demo\", 'Demo, first try', \"Agent tools\", \"Says (hi), twice.\",\n"
+                         "         params=[bd.Int(\"n\", \"N, count\", 8, 1, 64)])  # a comment, with (parens)\n"
+                         "def demo(bits, params, ctx):\n    return \"hi\"\n"
+                         "@bd.tool(id=\"agent.other\", name=\"Other\")\n"
+                         "def other(bits, params, ctx):\n    return None\n";
+    const auto tools = toolsInScript(code);
+    REQUIRE(tools.size() == 2);
+    CHECK(tools[0].id == "agent.demo");
+    CHECK(tools[0].name == "Demo, first try");
+    CHECK(tools[0].category == "Agent tools");
+    CHECK(tools[0].description == "Says (hi), twice.");
+    CHECK(tools[1].id == "agent.other");
+    CHECK(tools[1].name == "Other");
+    CHECK(tools[1].category.isEmpty());
+    CHECK(toolIdsInScript(code) == QStringList{"agent.demo", "agent.other"});
+
+    // Positional values replaced; params and the other tool untouched.
+    auto out = rewriteToolDecorator(code, "agent.demo", "Demo Decoder", "My \"Tools\"", "Decodes demo frames.");
+    REQUIRE(out);
+    CHECK(out->contains("@bd.tool(\"agent.demo\", \"Demo Decoder\", \"My \\\"Tools\\\"\", \"Decodes demo frames.\",\n"
+                        "         params=[bd.Int(\"n\", \"N, count\", 8, 1, 64)])"));
+    auto again = toolsInScript(*out);
+    CHECK(again[0].category == "My \"Tools\"");
+    CHECK(again[1].name == "Other");
+
+    // Keywords, and missing values added as keywords.
+    out = rewriteToolDecorator(code, "agent.other", "Other Tool", "Framing", "Line 1\nline 2");
+    REQUIRE(out);
+    CHECK(out->contains("@bd.tool(id=\"agent.other\", name=\"Other Tool\", category=\"Framing\", description=\"Line 1\\nline 2\")"));
+    again = toolsInScript(*out);
+    CHECK(again[1].description == "Line 1\nline 2");
+
+    QString error;
+    CHECK_FALSE(rewriteToolDecorator(code, "agent.none", "x", "y", "z", &error));
+    CHECK(error.contains("No @bd.tool(\"agent.none\""));
+    CHECK_FALSE(rewriteToolDecorator("@bd.tool(\"a.b\", NAME)\ndef f(b, p, c): pass\n", "a.b", "x", "y", "z", &error));
+    CHECK(error.contains("not a plain string"));
+
+    CHECK(promotedScriptName("agent_ccsds.py") == "ccsds.py");
+    CHECK(promotedScriptName("ccsds.py") == "ccsds.py");
+    CHECK(promotedScriptName("agent_.py") == "agent_.py");
+}
+
+TEST_CASE("Agent tools used often are offered as permanent tools", "[gui][promotion]") {
+    QFile::remove(QDir(agent::knowledgeFolder()).filePath("tool_usage.json"));
+    MainWindow w;
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/scripts";
+    QDir().mkpath(dir);
+    const QString agentPath = dir + "/agent_demo.py", promotedPath = dir + "/demo.py";
+    QFile::remove(agentPath);
+    QFile::remove(promotedPath);
+    {
+        QFile f(agentPath);
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write("import bitdigger as bd\n@bd.tool(\"agent.demo\", \"Demo Tool\", \"Agent tools\", \"Demo.\")\n"
+                "def demo(bits, params, ctx):\n    return 1 - bits\n");
+    }
+    w.syncAgentToolRecords();
+    auto usage = agent::loadToolUsage();
+    REQUIRE(usage.count("agent.demo"));
+    CHECK(usage.at("agent.demo").agentWritten);
+    CHECK(QFileInfo(usage.at("agent.demo").script) == QFileInfo(agentPath));
+
+    // Not used enough: nothing is asked.
+    w.suggestPromotions();
+    CHECK_FALSE(w.findChild<QMessageBox*>("promoteSuggestion"));
+    agent::recordToolRun("agent.demo", true, true, "a.bin");
+    agent::recordToolRun("agent.demo", true, true, "b.bin");
+    agent::recordToolRun("agent.demo", false, true, "b.bin");
+    w.suggestPromotions();
+    auto* box = w.findChild<QMessageBox*>("promoteSuggestion");
+    REQUIRE(box);
+    CHECK(box->isVisible());
+    CHECK(box->text().contains("Demo Tool"));
+    CHECK(box->text().contains("used 3 times (1 by the user) on 2 files"));
+    for (QAbstractButton* b : box->buttons())
+        if (b->text() == "Not Now") b->click();
+    QApplication::processEvents();
+    QApplication::processEvents();
+    w.suggestPromotions(); // asked once per session
+    CHECK_FALSE(w.findChild<QMessageBox*>("promoteSuggestion"));
+
+    // Promote: new name and menu, file without the agent_ prefix, id kept.
+    QString error;
+    REQUIRE(w.promoteAgentTool("agent.demo", "Demo Inverter", "My Tools", "Inverts demo bits.", &error));
+    CHECK_FALSE(QFile::exists(agentPath));
+    REQUIRE(QFile::exists(promotedPath));
+    QFile f(promotedPath);
+    REQUIRE(f.open(QIODevice::ReadOnly));
+    const QString code = QString::fromUtf8(f.readAll());
+    f.close();
+    CHECK(code.startsWith("# Made a permanent BitDigger tool on "));
+    CHECK(code.contains("@bd.tool(\"agent.demo\", \"Demo Inverter\", \"My Tools\", \"Inverts demo bits.\")"));
+    usage = agent::loadToolUsage();
+    CHECK_FALSE(usage.at("agent.demo").promoted.isEmpty());
+    CHECK(QFileInfo(usage.at("agent.demo").script) == QFileInfo(promotedPath));
+    CHECK_FALSE(usage.at("agent.demo").readyForPromotion());
+    CHECK_FALSE(w.promoteAgentTool("agent.demo", "", "My Tools", "", &error));
+
+    // Agents cannot replace a permanent tool.
+    agent::Workspace& ws = w;
+    auto p = agent::prepareCall("add_python_tool",
+                                {{"name", "demo2"}, {"code", "import bitdigger as bd\n@bd.tool('agent.demo', 'X')\ndef f(b, p, c): pass\n"}}, ws);
+    REQUIRE(std::holds_alternative<agent::CallResult>(p));
+    CHECK(std::get<agent::CallResult>(p).isError);
+    CHECK(std::get<agent::CallResult>(p).text.contains("permanent tool"));
+
+    // The list shows it as permanent.
+    QTimer closer;
+    int rows = -1;
+    QString status;
+    QObject::connect(&closer, &QTimer::timeout, [&] {
+        auto* d = w.findChild<QDialog*>("agentToolsDialog");
+        if (!d || !d->isVisible()) return;
+        auto* table = d->findChild<QTableWidget*>("agentTools");
+        rows = table->rowCount();
+        if (rows > 0) status = table->item(0, 4)->text();
+        CHECK_FALSE(d->findChild<QPushButton*>("promoteButton")->isEnabled());
+        CHECK(d->findChild<QPlainTextEdit*>("agentToolCode")->toPlainText().contains("Demo Inverter"));
+        d->accept();
+    });
+    closer.start(50);
+    w.manageAgentTools();
+    CHECK(rows == 1);
+    CHECK(status == "permanent");
+
+    QFile::remove(promotedPath);
+    QFile::remove(QDir(agent::knowledgeFolder()).filePath("tool_usage.json"));
 }

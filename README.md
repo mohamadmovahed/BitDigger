@@ -488,6 +488,13 @@ you can read, edit, back up or share; `BITDIGGER_DATA_DIR` points it elsewhere.
   project file) and *lessons* that apply to every file ("this customer's captures are LSB first", "0x55AA in column
   0 means test frames"). Agents read them with `get_notes` before they start and add to them with `add_note`, so
   each session builds on the ones before.
+- **Tools that prove useful become permanent.** BitDigger counts how often each tool runs, by you and by agents,
+  and on which files (`tool_usage.json`). Agents see the Python tools earlier sessions wrote, marked *written by an
+  AI agent* with how much they have been used, in `list_analysis_tools`, so they reuse them instead of writing new
+  ones. Once an agent-written tool has worked 3 times on 2 different files, BitDigger asks whether to keep it.
+  **Make Permanent** lets you choose its name, menu and description. Its id stays, so recipes that use it keep
+  working, and its script loses the `agent_` prefix, so agents can no longer replace it. **Tools → Python →
+  Agent-Written Tools...** lists them all with their code and use, to make permanent or delete.
 - **Benchmark.** `bitdigger-mcp --benchmark` runs BitDigger's own analysis on generated captures with known answers
   (MPEG-TS plain, LSB first and NRZ-I coded, scrambled CCSDS frames, a custom telemetry format, GPS subframes,
   HDLC, NMEA, random data) and prints a score; it is part of the tests, so a change that makes analysis worse is

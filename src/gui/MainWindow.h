@@ -15,6 +15,9 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMainWindow>
+#include <QMessageBox>
+#include <QSet>
+#include <QPointer>
 
 #include <functional>
 #include <map>
@@ -66,6 +69,16 @@ public:
 
     bool openFile(const QString& path);
     BitView* view() const { return m_view; }
+
+    // Python tools written by AI agents (MainWindowAgentTools.cpp).
+    void manageAgentTools();
+    /// Gives the tool this name, menu and description and makes its script permanent (drops the agent_ prefix).
+    bool promoteAgentTool(const QString& id, const QString& name, const QString& category, const QString& description,
+                          QString* error = nullptr);
+    bool promoteAgentToolDialog(const QString& id);
+    /// Asks (once per session and tool) whether to keep an agent-written tool that has proved useful.
+    void suggestPromotions();
+    void syncAgentToolRecords();
 
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
@@ -346,6 +359,8 @@ private:
     ConsolePanel* m_console = nullptr;
     QDockWidget* m_consoleDock = nullptr;
     std::vector<std::string> m_pythonToolIds;
+    QPointer<QMessageBox> m_promotionBox;
+    QSet<QString> m_promotionAsked; ///< tools asked about in this session
     int m_rowBits = 128; ///< frame width, shared by all formats
     FieldPanel* m_fieldPanel = nullptr;
     QDockWidget* m_fieldDock = nullptr;
